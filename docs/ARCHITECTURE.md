@@ -2,6 +2,8 @@
 
 Read-only viewer for a local Silver Palace install. .NET 10 backend, React + three.js UI in WebView2.
 
+How to add a feature or another game: [EXTENDING.md](EXTENDING.md) (Thai).
+
 ## Rules
 - The game folder is read-only. Refuse any output/cache path inside it.
 - No AES key, game data or game-derived names in git. Key sources, in order: env `DEDUCER_AES_KEY`, `aes_key`, then `key_from`
