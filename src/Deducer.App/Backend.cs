@@ -74,6 +74,7 @@ internal sealed class Backend : IDisposable
     {
         try
         {
+            if (route == "setup") return Setup(request);
             if (TryHandleControlRoute(request, route, out var controlReply))
                 return controlReply;
 
@@ -81,17 +82,22 @@ internal sealed class Backend : IDisposable
             if (services == null)
             {
                 var st = _orchestrator.GetStatus();
+                var setupView = DeducerSettings.Setup(_root);
+                var needsSetup = st.State == PipelineState.WAITING_FOR_INPUT
+                    || (st.State == PipelineState.FAILED && (!setupView.GameFound || !setupView.KeySet));
                 return route == "status"
+                    // A missing or unconfigured setup on first start shows the first-run screen cleanly.
                     ? Reply.Json(new
                     {
                         ready = false,
+                        setup = needsSetup,
                         gameDir = st.GameDir,
                         version = st.GameBuild == "unassociated" ? "" : st.GameBuild,
                         counts = new Counts(0, 0, 0, 0, 0),
                         pipelineState = st.State.ToString(),
                         hasMainKey = st.HasMainKey,
                         hasKnownIndex = st.HasKnownIndex,
-                        error = st.State == PipelineState.FAILED ? st.DetailEn : null,
+                        error = st.State == PipelineState.FAILED && !needsSetup ? st.DetailEn : null,
                     })
                     : Reply.Error(503, st.State == PipelineState.WAITING_FOR_INPUT ? st.DetailEn : "Pipeline is initializing or waiting for game folder");
             }
@@ -507,6 +513,25 @@ internal sealed class Backend : IDisposable
         return false;
     }
 
+    /// <summary>
+    /// <c>GET setup</c> reads the first-run values; <c>POST setup</c> saves them and starts opening the game again.
+    /// Both work before the game is open, which is when they are needed.
+    /// </summary>
+    private Reply Setup(Request request)
+    {
+        if (request.Method != "POST") return Reply.Json(DeducerSettings.Setup(_root));
+        try
+        {
+            DeducerSettings.SaveSetup(_root, JsonSerializer.Deserialize<SetupChange>(request.Body, Reply.JsonOptions) ?? new SetupChange());
+            DeducerSettings.LoadOptional(_root, strictKeyFromErrors: true);
+            lock (_servicesGate) { _services = null; }
+            _ = _orchestrator.RestartAfterSettingsChangeAsync();
+            return Reply.Json(new { ready = true });
+        }
+        catch (Exception e) when (e is ConfigException or JsonException) { return Reply.Json(new { ready = false, error = e.Message }); }
+        catch (Exception e) { return Reply.Json(new { ready = false, error = $"{e.GetType().Name}: {e.Message}" }); }
+    }
+
     private Reply RunGameRoute(GameServices s, Request request, string route)
     {
         string? Text(string name) => request.Query.GetValueOrDefault(name) is { Length: > 0 } v ? v : null;
@@ -522,6 +547,7 @@ internal sealed class Backend : IDisposable
                 return Reply.Json(new
                 {
                     ready = true,
+                    setup = false,
                     gameDir = s.Library.GameDir,
                     version = s.Library.Version,
                     counts = new
@@ -622,10 +648,26 @@ internal sealed class Backend : IDisposable
                     if (modelParam == null)
                         return Reply.Json(new { total = 0, items = Array.Empty<object>() });
                 }
-                return Reply.Json(s.Media.Anims(modelParam, q, offset, limit));
+                var anims = s.Media.Anims(modelParam, q, offset, limit);
+                return Reply.Json(new
+                {
+                    anims.Total,
+                    Items = anims.Items.Select(a => new
+                    {
+                        a.Path,
+                        a.Name,
+                        a.Duration,
+                        a.Frames,
+                        a.Additive,
+                        a.Skeleton,
+                        a.Error,
+                        Timeline = s.Timelines.ForAnim(a.Path),
+                    }),
+                });
             }
             case ("GET", "anim"): return Reply.Bytes(s.Media.Anim(Need("path")));
             case ("GET", "sequences"): return Reply.Json(s.Media.Sequences(q, offset, limit));
+            case ("GET", "timelines"): return Reply.Json(s.Timelines.Page(q, Text("group"), Text("role"), Text("sound"), offset, limit));
             case ("GET", "sequence"): return Reply.Bytes(s.Media.Sequence(Need("path")), "application/json; charset=utf-8");
             case ("GET", "videos"): return Reply.Json(s.Videos.List());
             case ("GET", "video"): return Reply.Ranged(s.Videos.Webm(Need("path")), "video/webm", request.Range);
@@ -654,6 +696,9 @@ internal sealed class Backend : IDisposable
                 return Reply.Json(s.Audio.SequenceCues(sequence, events.Select(e => new SequenceEvent(e.Time, e.Id)).ToArray(), start, fps,
                     Text("voice"), Text("text") ?? s.Settings.Language));
 
+            // A recorded timeline, sent in pieces because it can be hundreds of megabytes.
+            case ("POST", "video"):
+                return Reply.Json(new { path = s.Exporter.Append($"videos/{Need("name")}.mp4", request.Body, (Number("part") ?? 0) == 0) });
             case ("POST", "cache/clear"): return Reply.Json(new { freedBytes = s.Media.ClearCache() + s.Audio.ClearCache() });
 
             case ("GET", "poses") when Text("name") is { } name:
@@ -666,6 +711,10 @@ internal sealed class Backend : IDisposable
         return Reply.Error(404, $"no such route: {request.Method} {route}");
     }
 
+    /// <summary>
+    /// Opens Explorer at an exported file, or at the export folder. Only places inside that folder can be shown, so a
+    /// page cannot make Explorer open anything else.
+    /// </summary>
     private static void Reveal(string outputDir, string? path)
     {
         var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(outputDir));
@@ -674,6 +723,7 @@ internal sealed class Backend : IDisposable
             throw new ArgumentException("only files in the export folder can be shown");
         if (full == root) Directory.CreateDirectory(root);
         else if (!File.Exists(full) && !Directory.Exists(full)) throw new FileNotFoundException("the exported file is no longer there");
+        // A Windows path cannot hold a quote, so quoting it is safe.
         var arguments = File.Exists(full) ? $"/select,\"{full}\"" : $"\"{full}\"";
         System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", arguments) { UseShellExecute = false })?.Dispose();
     }

@@ -3,6 +3,8 @@ export type Page<T> = { total: number; items: T[] }
 export type FileItem = { path: string; size: number; ext: string; patches: Patch[] }
 export type Status = {
   ready: boolean; gameDir: string; version: string; error?: string | null
+  /** True when the game folder or key is missing or wrong: the first-run screen is shown. */
+  setup?: boolean
   pipelineState?: PipelineState; hasMainKey?: boolean; hasKnownIndex?: boolean
   counts: { paks: number; utocs: number; lockedPaks: number; lockedUtocs: number; files: number; rawCopiesBeforeDedupe?: number }
 }
@@ -903,7 +905,8 @@ export type ExportResult = { written: string[]; errors: { path: string; error: s
 export type PoseInfo = { model: string; name: string; saved: string }
 export type PartRole = 'body' | 'face' | 'hair' | 'hat' | 'other'
 export type CharacterInfo = { parts: { path: string; role: PartRole }[]; skeleton: string }
-export type AnimItem = { path: string; name: string; duration: number; frames: number; additive: 'none' | 'local' | 'mesh' | boolean | null }
+/** `timeline`: the scene this clip plays in and where, when it is part of one. */
+export type AnimItem = { path: string; name: string; duration: number; frames: number; additive: 'none' | 'local' | 'mesh' | boolean | null; timeline?: { scene: string; at: number } | null }
 export type VideoItem = { path: string; name?: string; size?: number; encrypted?: boolean }
 export type Settings = {
   language: 'th' | 'en'; outputDir: string; cacheDir: string; cacheBytes: number
@@ -924,6 +927,8 @@ export type Sequence = {
 export type AudioCue = {
   time: number; duration: number; kind: 'voice' | 'sound' | 'music'; label: string; text?: string | null
   path?: string | null; readable: boolean; approximate: boolean; how: string
+  /** Repeats until the end; `after` is the path of the intro it follows. */
+  loop?: boolean; after?: string | null
   status?: string | null; container?: string | null; reason?: string | null
 }
 export type CueSheet = { scenario?: string | null; candidates: string[]; voice: string; voices: string[]; timing: Record<string, number>; cues: AudioCue[] }

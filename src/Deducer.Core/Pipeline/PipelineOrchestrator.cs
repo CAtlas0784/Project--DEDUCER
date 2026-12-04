@@ -327,6 +327,8 @@ public sealed class PipelineOrchestrator : IDisposable
         }
     }
 
+    public Task RestartAfterSettingsChangeAsync() => RestartAfterChangeAsync();
+
     public SettingsView UpdateSettings(SettingsUpdate update)
     {
         var previousGameDir = _settings.GameDir;

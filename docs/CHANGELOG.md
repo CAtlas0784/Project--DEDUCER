@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.6.0 (2026-12-04)
+
+- Timeline: Export video saves the whole timeline as MP4 (H.264 and AAC) into `output/videos`, at 720p to 4K and 24, 30 or 60 fps, through the camera in use and with the sound that is switched on. Frames are drawn one by one rather than captured while playing, so none are dropped; a 22-second scene at 720p takes about 5 seconds. Encoding runs inside WebView2 (WebCodecs, with mediabunny writing the MP4), so no ffmpeg is needed.
+- Body proportions: a Butt slider for characters that have buttock bones (Munin, Ashley, Cynthia, Lisa, Alf).
+- Body proportions: a Crotch slider. No skeleton in the game has a bone there, so the viewer makes its own shape key: it swells the skin at the front of the crotch that the pelvis and thighs move, and fades out over about half the hip width. Poses save it.
+- Sliders for bones that move no skin are no longer shown (Firtho has buttock bones with nothing on them).
+- The logo is the standard Windows Forms window icon again, on the exe, shortcuts, installer, window tab and sidebar.
+
+## 0.5.0 (2026-12-04)
+
+- The MSI now shows install screens: the licence, Install, and a last page that can open DEDUCER. It adds a desktop shortcut as well as the Start menu one.
+- The program has its own icon (window, taskbar, shortcuts, Apps list) and a logo in the sidebar.
+- First start: when the game folder or the key is missing, a setup screen asks for them (game folder, AES key or a JSON file holding it, and vgmstream if wanted) instead of showing an error. It checks the folder, saves `config/settings.json` and opens the game without a restart. The key is never sent back to the screen.
+- The packaging workflow installs the MSI on a clean Windows machine, starts the installed program, checks that the setup screen and logo appear and that the key stays hidden, then uninstalls it. A package that fails this is not released.
+
 ## 0.4.0 (2026-12-04)
 
 - Automatic pipeline (`PipelineOrchestrator`) starting on launch: auto-detects the game folder (saved setting, registry/launcher config, standard paths) with a native Folder Picker fallback, scans `.pak`/`.utoc/.ucas` containers, auto-loads `locked_known_names.tsv`, discovers and validates multi-GUID keys, extracts and verifies outputs under `output/Library/SilverPalace/<Build>/Extracted/`, and supports incremental fingerprints, checkpoints, low-disk preflight, and Pause/Resume/Cancel/Retry.
@@ -7,6 +22,13 @@
 - Upgraded **Needs attention / Locked** (`#/locked`): full paginated/virtualized Known Asset Browser (`57,568` rows) with Container/Category/Status filters, copy actions, atomic TSV importer with build-mismatch detection, and secure key import.
 - Multi-GUID key discovery and local per-user Windows DPAPI keystore (`crypt32.dll`, zero new NuGet packages) validated with `IAesVfsReader.TestAesKey` and redacted from logs and reports.
 - Timeline, Audio, and MCP (`status`, `find kind="locked"`, `info`) now distinguish `KNOWN_PATH_ONLY`, `KEY_MISSING`, `INDEX_LOCKED`, and `FILE_MISSING` without crashing or showing fake previews.
+- Expanded Asset Inspector & 3D Viewers (Rounds 3–4): full-asset inspection (`GET asset/inspect`), read-only Lua 5.4 bytecode disassembler, interactive 3D Material previewer with real character/model target selection, 3D PhysicsAsset collision shape viewer, full-screen **World Scene** (`#/world`) `.umap` explorer, Animation resolver (`#/models` + skeleton-only rig fallback), Texture2DArray slice viewer, and Wwise SoundBank (`audio/bank-wem`) / Niagara / binary asset inspection.
+- The Timeline list shows the scenes the game plays (from its sequence table) by default, grouped by folder: story chapter, character show, ultimate, character creation, team. Shots and layers inside a scene, and other working files, are a choice away.
+- Each scene shows which sound it has (voice, music, effects, and how many are locked), and the list can be filtered by it. The hero version of a scene is marked H. Scenes the game plays but whose files are locked are counted.
+- On the Models page, a clip used in a scene is marked, and a button opens that scene on the Timeline at the moment the clip starts.
+- The first time on a new game version, sorting the timelines takes a few minutes in the background; the list works meanwhile.
+- A GitHub Actions workflow (`.github/workflows/package.yml`) builds Windows packages that need no .NET or Node.js: a zip (one `Deducer.exe` with `web/` and `config/`) and a per-user MSI (`installer/`, WiX 5) that installs into `%LocalAppData%\Programs\DEDUCER` without administrator rights. It runs by hand or on a `v*` tag, and a tag also makes a release with both files. On first start the program makes `config/settings.json` from the example.
+- Hair no longer cuts off at the brows. Its colour texture keeps a shading mask in alpha, not opacity, so hair ignores that alpha; bangs that fall over the eyes now show.
 
 ## 0.3.0 (2026-12-04)
 
@@ -15,6 +37,8 @@
 - A Sound page lists Wwise events with their files and voice lines in every language, each playable.
 - `.wem` is decoded by vgmstream (`audio_decoder`) and cached in `cache/audio`.
 - Sound in locked packs shows as dashed bars and is counted, not hidden.
+- Cutscene music: a music state event plays the matching `Mus_` track of the music player (or its intro, then its loop). The state's own file is the sound bed and counts as an effect.
+- Tick boxes for voice, effects and music on the Timeline and Videos pages; the choice is kept between runs.
 - After an export, a button opens Explorer at the saved file (in the message and beside the glTF button); Settings can open the export folder.
 
 ## 0.2.0 (2026-12-04)

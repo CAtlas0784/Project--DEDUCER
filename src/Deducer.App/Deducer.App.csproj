@@ -7,6 +7,8 @@
     <Nullable>enable</Nullable>
     <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>enable</ImplicitUsings>
+    <!-- The standard Windows Forms window icon; web/public/icon.png is its 64 px image. -->
+    <ApplicationIcon>deducer.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>

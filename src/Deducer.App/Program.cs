@@ -20,6 +20,10 @@ static class Program
             MessageBox.Show("ไม่พบ web/dist: เปิดด้วย DEDUCER.bat\nweb/dist was not found: start with DEDUCER.bat.", "DEDUCER");
             return 2;
         }
+        // A fresh copy from a release has only the example; start from it so the app can say what to fill in.
+        var settings = Path.Combine(root, "config", "settings.json");
+        var example = Path.Combine(root, "config", "settings.example.json");
+        if (!File.Exists(settings) && File.Exists(example)) File.Copy(example, settings);
         // The first scan fills the thread pool; spare threads keep the window answering meanwhile.
         ThreadPool.SetMinThreads(64, 64);
         var selfTest = SelfTest.FromArgs(args);

@@ -4,6 +4,8 @@ export type CueKind = AudioCue['kind']
 
 /** The voice language the user picked last. */
 export const voiceKey = 'deducer.voice'
+const mutedKey = 'deducer.muted'
+export const cueKinds: CueKind[] = ['voice', 'sound', 'music']
 
 /**
  * Plays the cues of a timeline or video in step with its own clock. The clock stays the master: each frame says
@@ -11,7 +13,8 @@ export const voiceKey = 'deducer.voice'
  */
 export class CuePlayer {
   cues: AudioCue[] = []
-  muted = new Set<CueKind>()
+  /** Kinds switched off; kept between runs. */
+  muted = new Set<CueKind>((JSON.parse(localStorage.getItem(mutedKey) ?? '[]') as CueKind[]).filter((k) => cueKinds.includes(k)))
   /** Errors by path, for files that could not be decoded. */
   errors = new Map<string, string>()
   private ctx: AudioContext | null = null
@@ -49,10 +52,25 @@ export class CuePlayer {
     if (this.ctx) for (const cue of cues) this.load(cue)
   }
 
-  /** Seconds the cue lasts: the file's length once known, the table's until then. */
+  setMuted(kind: CueKind, muted: boolean) {
+    if (muted) this.muted.add(kind)
+    else this.muted.delete(kind)
+    localStorage.setItem(mutedKey, JSON.stringify([...this.muted]))
+  }
+
+  /** Seconds the cue lasts: the file's length once known, the table's until then. A loop never ends. */
   length(cue: AudioCue) {
+    if (cue.loop) return Infinity
     const buffer = cue.path ? this.buffers.get(cue.path) : null
-    return buffer ? buffer.duration : Math.max(cue.duration, 0.3)
+    return buffer ? buffer.duration : cue.duration > 0 ? cue.duration : Infinity
+  }
+
+  /** When the cue starts: a loop waits for its intro to end. Null while the intro's length is unknown. */
+  start(cue: AudioCue) {
+    if (!cue.after) return cue.time
+    const intro = this.cues.find((c) => c.path === cue.after)
+    const buffer = intro?.path ? this.buffers.get(intro.path) : undefined
+    return intro && buffer ? intro.time + buffer.duration : intro ? null : cue.time
   }
 
   /** Call every frame with the clock's time; `rate` is its speed. */
@@ -64,7 +82,8 @@ export class CuePlayer {
     this.last = { time, at: now, rate, running }
     if (!running || !ctx || ctx.state !== 'running') return
     for (const cue of this.cues) {
-      const offset = time - cue.time
+      const begin = this.start(cue)
+      const offset = begin === null ? -1 : time - begin
       const inside = offset >= 0 && offset < this.length(cue) && !this.muted.has(cue.kind) && cue.readable && !!cue.path
       const source = this.sources.get(cue)
       if (!inside) {
@@ -75,17 +94,43 @@ export class CuePlayer {
       if (source || !buffer) continue
       const node = ctx.createBufferSource()
       node.buffer = buffer
+      node.loop = !!cue.loop
       node.playbackRate.value = rate
       node.connect(this.gain!)
       node.onended = () => { if (this.sources.get(cue) === node) this.sources.delete(cue) }
-      node.start(0, offset)
+      node.start(0, cue.loop ? offset % buffer.duration : offset)
       this.sources.set(cue, node)
     }
   }
 
+  /**
+   * Mixes what is heard between two clock times, with the current mutes, into one buffer. Waits for every file
+   * first; the live player only loads them as it goes.
+   */
+  async mix(from: number, to: number, rate = 48000) {
+    this.resume()
+    for (const cue of this.cues) this.load(cue)
+    await Promise.all([...this.loading.values()])
+    const ctx = new OfflineAudioContext(2, Math.max(1, Math.ceil((to - from) * rate)), rate)
+    for (const cue of this.cues) {
+      const buffer = cue.path ? this.buffers.get(cue.path) : null, begin = this.start(cue)
+      if (this.muted.has(cue.kind) || !cue.readable || !buffer || begin === null) continue
+      const end = begin + this.length(cue)
+      if (end <= from || begin >= to) continue
+      const node = ctx.createBufferSource()
+      node.buffer = buffer
+      node.loop = !!cue.loop
+      node.connect(ctx.destination)
+      const when = Math.max(0, begin - from), offset = Math.max(0, from - begin)
+      node.start(when, cue.loop ? offset % buffer.duration : offset)
+      if (Number.isFinite(end)) node.stop(Math.max(when, end - from))
+    }
+    return ctx.startRendering()
+  }
+
   /** Cues sounding now, for subtitles and the lanes. */
   active(time: number) {
-    return this.cues.filter((c) => time >= c.time && time < c.time + this.length(c))
+    return this.cues.filter((c) => { const s = this.start(c); return s !== null && time >= s && time < s + this.length(c) })
   }
 
   stopAll() {

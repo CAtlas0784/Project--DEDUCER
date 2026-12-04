@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react'
-import { Pause, Play, Repeat, Square, StepBack, StepForward } from 'lucide-react'
+import { Clapperboard, Pause, Play, Repeat, Square, StepBack, StepForward } from 'lucide-react'
 import { get, type AnimItem, type Page } from '@/lib/api'
-import { useDebounced, usePaged } from '@/lib/hooks'
+import { go, useDebounced, usePaged } from '@/lib/hooks'
 import { useLang } from '@/lib/lang'
-import { baseName, clock, errorText, isAbort } from '@/lib/util'
+import { baseName, clock, errorText, isAbort, stem } from '@/lib/util'
 import { Badge, Button, Check, Count, ListRow, PagedList, SearchBox, Select, toast } from '@/ui'
 import type { Studio } from '@/viewer/studio'
 
@@ -15,7 +15,10 @@ export function AnimationPanel({ studio }: { studio: Studio }) {
   const q = useDebounced(text), model = studio.path
   const data = usePaged<AnimItem>((offset, limit, signal) => get<Page<AnimItem>>('anims', { model, q, offset, limit }, signal), [model, q])
   const { player } = studio
+  const [picked, setPicked] = useState<AnimItem | null>(null)
+  const scene = picked?.path === studio.basePath ? picked.timeline : null
   const open = async (a: AnimItem) => {
+    setPicked(a)
     try {
       if (!isAdditive(a)) return await studio.playBase(a.path)
       if (!player.base) return toast(t('เลือกท่าหลักก่อน แล้วค่อยซ้อนท่าเสริม', 'Pick a base animation first'), true)
@@ -28,10 +31,15 @@ export function AnimationPanel({ studio }: { studio: Studio }) {
       <PagedList data={data} empty={t('ไม่มีท่าที่ใช้กับโครงนี้', 'No animation fits this skeleton')} render={(a) => (
         <ListRow active={a.path === studio.basePath || player.additive.some((l) => l.path === a.path)} title={a.path} onClick={() => void open(a)}>
           <span className="min-w-0 flex-1 truncate">{a.name}</span>
+          {a.timeline && <Badge tone="blue" title={t(`ใช้ในไทม์ไลน์ ${stem(a.timeline.scene)}`, `Used in the timeline ${stem(a.timeline.scene)}`)}>{t('ไทม์ไลน์', 'Timeline')}</Badge>}
           {isAdditive(a) && <Badge tone="amber" title={t('ซ้อนบนท่าหลัก', 'Layered on the base')}>+</Badge>}
           <span className="font-mono text-[10px] text-neutral-500">{a.duration.toFixed(2)}s</span>
         </ListRow>
       )} />
+      {scene && <div className="flex items-center gap-2 rounded-lg bg-well p-2">
+        <span className="min-w-0 flex-1 truncate text-neutral-400" title={scene.scene}>{t('ท่านี้อยู่ใน', 'Part of')} {stem(scene.scene)} · {clock(scene.at)}</span>
+        <Button icon={<Clapperboard />} onClick={() => go('timeline', { path: scene.scene, at: String(scene.at) })}>{t('ไปไทม์ไลน์', 'Open timeline')}</Button>
+      </div>}
       {player.additive.length > 0 && <div className="flex flex-col gap-1 rounded-lg bg-well p-2">
         <span className="text-neutral-500">{t('ท่าเสริม', 'Additive layers')}</span>
         {player.additive.map((l) => (

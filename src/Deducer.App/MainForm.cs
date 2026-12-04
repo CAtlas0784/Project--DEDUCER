@@ -18,6 +18,7 @@ internal sealed class MainForm : Form
     {
         (_dist, _backend, _selfTest) = (Path.Combine(root, "web", "dist"), backend, selfTest);
         Text = "DEDUCER";
+        Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         BackColor = Color.FromArgb(23, 23, 26);
         var (area, scale) = (Screen.PrimaryScreen!.WorkingArea, DeviceDpi / 96f);
         Size = new Size(Math.Min((int)(1520 * scale), area.Width * 95 / 100), Math.Min((int)(940 * scale), area.Height * 95 / 100));

@@ -1,0 +1,94 @@
+# Builds DEDUCER for Windows as a portable zip and an MSI; neither needs .NET or Node.js on the user's machine.
+# Runs on GitHub, where the Gitea repository is mirrored. The packages hold no key and no game data.
+name: package
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+jobs:
+  windows-x64:
+    # Gitea reads this folder too but has no Windows runner here; leave the job to GitHub.
+    if: github.server_url == 'https://github.com'
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Version
+        # v1.2.3 from a tag; a hand-started run gets 0.0.<run number>. An MSI needs plain numbers.
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then v="${GITHUB_REF_NAME#v}"; else v="0.0.$GITHUB_RUN_NUMBER"; fi
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+
+      - name: Test
+        run: |
+          dotnet test -c Release
+          cd web && npm ci --no-audit --no-fund && npm run build && npm run test:mock
+
+      - name: Build the program
+        run: >
+          dotnet publish src/Deducer.App -c Release -r win-x64 --self-contained true
+          -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none -o package/DEDUCER
+
+      - name: Put the package together
+        run: |
+          rm -f package/DEDUCER/*.xml
+          mkdir -p package/DEDUCER/web package/DEDUCER/config
+          cp -r web/dist package/DEDUCER/web/
+          cp config/settings.example.json package/DEDUCER/config/
+          cp LICENSE package/DEDUCER/
+          cp docs/INSTALL.txt package/DEDUCER/README.txt
+          test ! -e package/DEDUCER/config/settings.json
+
+      - name: Zip and MSI
+        run: |
+          mkdir -p out
+          pwsh -NoProfile -Command "Compress-Archive -Path package/DEDUCER -DestinationPath out/DEDUCER-$VERSION-win-x64.zip"
+          dotnet build installer -c Release -p:Version=$VERSION
+          cp installer/bin/Release/DEDUCER-$VERSION-win-x64.msi out/
+
+      - name: Install the MSI and open the program
+        # What a user does: install, start, see the first-run screen, uninstall. A failure here stops the release.
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          $msi = (Resolve-Path "out/DEDUCER-$env:VERSION-win-x64.msi").Path
+          $p = Start-Process msiexec -ArgumentList "/i `"$msi`" /qn /l*v `"$PWD\msi-install.log`"" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content msi-install.log -Tail 40; throw "install failed: $($p.ExitCode)" }
+          $dir = "$env:LOCALAPPDATA\Programs\DEDUCER"
+          foreach ($f in "$dir\Deducer.exe", "$dir\web\dist\index.html", "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\DEDUCER.lnk") {
+            if (-not (Test-Path $f)) { throw "missing after install: $f" }
+          }
+          $t = Start-Process "$dir\Deducer.exe" -ArgumentList "--selftest `"$PWD\smoke`" --script `"$PWD\installer\smoke.js`"" -Wait -PassThru
+          Get-Content smoke/selftest.log
+          if ($t.ExitCode -ne 0) { throw "the installed program failed its check: $($t.ExitCode)" }
+          $u = Start-Process msiexec -ArgumentList "/x `"$msi`" /qn" -Wait -PassThru
+          if ($u.ExitCode -ne 0) { throw "uninstall failed: $($u.ExitCode)" }
+          if (Test-Path "$dir\Deducer.exe") { throw "uninstall left the program behind" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DEDUCER-${{ env.VERSION }}-win-x64
+          path: out/
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          notes="Windows x64. The MSI installs for the current user; the zip runs from any folder you can write to. See README.txt inside."
+          gh release create "$GITHUB_REF_NAME" out/* --title "DEDUCER $VERSION" --notes "$notes"

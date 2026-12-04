@@ -1,10 +1,11 @@
-import { lazy, Suspense, useEffect, type ComponentType } from 'react'
+import { lazy, Suspense, useEffect, useState, type ComponentType } from 'react'
 import { Activity, AudioLines, Box, CircleDot, Clapperboard, Files, Film, FolderCheck, GitCompare, Globe, Lock, Network, Settings, Stethoscope, Table } from 'lucide-react'
 import { get, type PipelineStatus, type Status } from './lib/api'
 import { go, useLoad, useRoute } from './lib/hooks'
 import { useLang } from './lib/lang'
 import { cn, num } from './lib/util'
 import { ErrorBoundary, Spinner } from './ui'
+import { Setup } from './pages/Setup'
 
 export type PageProps = { params: URLSearchParams }
 type Entry = { id: string; th: string; en: string; icon: ComponentType<{ className?: string }>; page: ComponentType<PageProps> }
@@ -62,13 +63,16 @@ export function App() {
     return () => clearTimeout(timer)
   }, [pipe.data, pipe.loading])
 
+  const [setupSkipped, setSetupSkipped] = useState(false)
   const ok = status.data?.ready && !status.data.error
   const waiting = pipe.data?.state === 'WAITING_FOR_INPUT'
   const problem = status.error ?? status.data?.error
+  // Nothing set up yet is not a fault: show the setup screen, not an error.
+  const setup = !!status.data?.setup && !setupSkipped
   return (
     <div className="flex h-full">
       <nav className="flex w-48 shrink-0 flex-col border-r border-white/[.04] bg-chrome select-none">
-        <div className="px-4 pt-4 pb-2 font-semibold tracking-wide">DEDUCER</div>
+        <div className="flex items-center gap-2 px-4 pt-4 pb-2 font-semibold tracking-wide"><img src="icon.png" alt="" className="size-5" />DEDUCER</div>
         <div className="flex flex-1 flex-col gap-3 overflow-y-auto p-2">
           {pages.map((section) => (
             <div key={section.en} className="flex flex-col gap-0.5">
@@ -83,18 +87,21 @@ export function App() {
           ))}
         </div>
         <button type="button" onClick={() => { status.reload(); pipe.reload() }} title={problem ?? status.data?.gameDir} className="flex items-center gap-2 border-t border-white/[.04] px-4 py-3 text-left text-[11px] text-neutral-400">
-          <CircleDot className={cn('size-2.5 shrink-0', problem ? 'text-rose-400' : waiting ? 'text-amber-400' : ok ? 'text-emerald-400' : 'animate-pulse text-amber-400')} />
+          <CircleDot className={cn('size-2.5 shrink-0', setup ? 'text-amber-400' : problem ? 'text-rose-400' : waiting ? 'text-amber-400' : ok ? 'text-emerald-400' : 'animate-pulse text-amber-400')} />
           <span className="truncate">
-            {problem ? t('มีปัญหา', 'Problem')
-              : waiting ? t('รอเลือกโฟลเดอร์เกม', 'Needs game folder')
-                : ok ? `${status.data!.version || pipe.data?.gameBuild || 'ready'} · ${num(status.data!.counts.files)} ${t('ไฟล์', 'files')}`
-                  : t('กำลังทำงาน', 'Working')}
+            {setup ? t('รอตั้งค่า', 'Needs setup')
+              : problem ? t('มีปัญหา', 'Problem')
+                : waiting ? t('รอเลือกโฟลเดอร์เกม', 'Needs game folder')
+                  : ok ? `${status.data!.version || pipe.data?.gameBuild || 'ready'} · ${num(status.data!.counts.files)} ${t('ไฟล์', 'files')}`
+                    : t('กำลังทำงาน', 'Working')}
           </span>
         </button>
       </nav>
       <main className="min-w-0 flex-1 bg-canvas">
-        {problem && <div className="bg-rose-950/60 px-3 py-2 break-words text-rose-200">{problem}</div>}
-        <ErrorBoundary key={current.id}><Suspense fallback={<Spinner />}><current.page params={params} /></Suspense></ErrorBoundary>
+        {setup ? <Setup reason={problem ?? ''} done={() => location.reload()} skip={() => setSetupSkipped(true)} /> : <>
+          {problem && <div className="bg-rose-950/60 px-3 py-2 break-words text-rose-200">{problem}</div>}
+          <ErrorBoundary key={current.id}><Suspense fallback={<Spinner />}><current.page params={params} /></Suspense></ErrorBoundary>
+        </>}
       </main>
     </div>
   )

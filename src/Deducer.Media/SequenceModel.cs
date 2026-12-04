@@ -47,3 +47,10 @@ public interface ISequenceSource
     string? ModelByName(string name);
     PackageDiagnostic? Diagnose(string objectPath) => null;
 }
+
+/// <summary>A place in a scene: the scene's file and seconds on its clock.</summary>
+public sealed record SceneLink(string Scene, double At);
+
+/// <param name="Parts">Inner sequences by file.</param>
+/// <param name="Anims">Clips by file.</param>
+public sealed record SceneMap(Dictionary<string, SceneLink> Parts, Dictionary<string, SceneLink> Anims);

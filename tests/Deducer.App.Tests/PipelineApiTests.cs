@@ -107,4 +107,40 @@ public sealed class PipelineApiTests : IDisposable
         var missing = await backend.Handle(new Request("GET", "api/library/file", new Dictionary<string, string> { ["path"] = "UI/missing.svg" }, [], null), "library/file");
         Assert.Equal(404, missing.Status);
     }
+
+    [Fact]
+    public async Task Backend_handles_first_run_setup_and_status_without_exposing_secrets()
+    {
+        var secret = new string('e', 64);
+        var fakeGame = Path.Combine(_root, "MockGame");
+        Directory.CreateDirectory(Path.Combine(fakeGame, "SilverPalace", "Content", "Paks"));
+
+        using var backend = new Backend(_root);
+
+        var statusReply = await backend.Handle(new Request("GET", "api/status", new Dictionary<string, string>(), [], null), "status");
+        Assert.Equal(200, statusReply.Status);
+        using (var stDoc = JsonDocument.Parse(statusReply.Body))
+            Assert.False(stDoc.RootElement.GetProperty("ready").GetBoolean());
+
+        var filesReply = await backend.Handle(new Request("GET", "api/files", new Dictionary<string, string>(), [], null), "files");
+        Assert.Equal(503, filesReply.Status);
+
+        var badFolderBody = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { gameDir = Path.Combine(_root, "Nowhere"), aesKey = secret }));
+        var badFolderReply = await backend.Handle(new Request("POST", "api/setup", new Dictionary<string, string>(), badFolderBody, null), "setup");
+        Assert.Equal(200, badFolderReply.Status);
+        Assert.False(JsonDocument.Parse(badFolderReply.Body).RootElement.GetProperty("ready").GetBoolean());
+
+        var okSetupBody = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { gameDir = fakeGame, aesKey = secret, keyFrom = "", audioDecoder = "" }));
+        var okSetupReply = await backend.Handle(new Request("POST", "api/setup", new Dictionary<string, string>(), okSetupBody, null), "setup");
+        Assert.Equal(200, okSetupReply.Status);
+        Assert.True(JsonDocument.Parse(okSetupReply.Body).RootElement.GetProperty("ready").GetBoolean());
+
+        var getSetupReply = await backend.Handle(new Request("GET", "api/setup", new Dictionary<string, string>(), [], null), "setup");
+        Assert.Equal(200, getSetupReply.Status);
+        var setupText = Encoding.UTF8.GetString(getSetupReply.Body.Span);
+        Assert.DoesNotContain(secret, setupText, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("\"aesKey\"", setupText, StringComparison.Ordinal);
+        Assert.True(JsonDocument.Parse(getSetupReply.Body).RootElement.GetProperty("keySet").GetBoolean());
+        Assert.True(JsonDocument.Parse(getSetupReply.Body).RootElement.GetProperty("gameFound").GetBoolean());
+    }
 }

@@ -56,6 +56,12 @@ public sealed record SettingsUpdate(
     bool? AutoExtractAllOnLaunch = null,
     int? MaxConcurrency = null);
 
+/// <summary>What the first-run screen shows. The key itself is never sent back, only whether one is set.</summary>
+public sealed record SetupView(string GameDir, bool GameFound, bool KeySet, string KeyFrom, string AudioDecoder, bool DecoderFound);
+
+/// <param name="AesKey">Null or empty keeps the key already in the file.</param>
+public sealed record SetupChange(string? GameDir = null, string? AesKey = null, string? KeyFrom = null, string? AudioDecoder = null);
+
 public sealed class DeducerSettings
 {
     private static readonly string[] DefaultGameDirs =
@@ -138,6 +144,40 @@ public sealed class DeducerSettings
         if (keyText != null) s.KeyOrNull = ArchiveKey.Parse(keyText);
         s.AudioDecoder = FindDecoder(Text(json, "audio_decoder"), keyFrom);
         return s;
+    }
+
+    /// <summary>The values the first-run screen asks for, read from the file without opening the game.</summary>
+    public static SetupView Setup(string root)
+    {
+        var json = new DeducerSettings(root).ReadFile();
+        var game = Text(json, "game_dir");
+        var found = TryFindGame(game);
+        var decoder = Text(json, "audio_decoder") ?? "";
+        return new SetupView(found ?? game ?? "", found != null, Text(json, "aes_key") != null || Text(json, "key_from") != null,
+            Text(json, "key_from") ?? "", decoder, decoder != "" && File.Exists(decoder));
+    }
+
+    /// <summary>Checks and writes the first-run values; other values in the file stay as they are.</summary>
+    public static void SaveSetup(string root, SetupChange change)
+    {
+        var settings = new DeducerSettings(root);
+        var json = settings.ReadFile();
+        if (NonEmpty(change.GameDir) is { } game)
+            json["game_dir"] = TryFindGame(game.Trim().Trim('"')) ?? throw new ConfigException("that folder does not hold Silver Palace: pick the folder that has SilverPalace inside");
+        if (NonEmpty(change.AesKey) is { } key)
+        {
+            ArchiveKey.Parse(key);
+            json["aes_key"] = key.Trim();
+        }
+        if (change.KeyFrom != null) json["key_from"] = change.KeyFrom.Trim().Trim('"');
+        if (change.AudioDecoder != null)
+        {
+            var decoder = change.AudioDecoder.Trim().Trim('"');
+            if (decoder != "" && !File.Exists(decoder)) throw new ConfigException("vgmstream-cli.exe was not found at that path");
+            json["audio_decoder"] = decoder;
+        }
+        Directory.CreateDirectory(Path.GetDirectoryName(settings._file)!);
+        File.WriteAllText(settings._file, json.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
     }
 
     public SettingsView View() => new(Language, OutputDir, CacheDir, FolderSize(CacheDir), GameDir, AutoProcessOnLaunch, AutoExtractAllOnLaunch, MaxConcurrency);
@@ -368,6 +408,17 @@ public sealed class DeducerSettings
             }
         }
         catch (IOException) { }
+        return null;
+    }
+
+    private static string FindGame(string? configured) =>
+        TryFindGame(configured) ?? throw new ConfigException("Silver Palace was not found: set game_dir in config/settings.json");
+
+    /// <summary>The configured folder, or the launcher's usual folders when none is set; null when none holds the game.</summary>
+    private static string? TryFindGame(string? configured)
+    {
+        foreach (var dir in configured != null ? [configured] : DefaultGameDirs)
+            if (NormalizeGameDir(dir) is { } found) return found;
         return null;
     }
 

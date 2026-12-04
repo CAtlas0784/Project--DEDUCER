@@ -20,7 +20,7 @@ A Windows app for browsing the files of your own detective game install: tables,
 | Patch diff | See row by row what each patch added, removed or changed |
 | Protocol | Search the commands and message definitions used with the server |
 | Models | View characters with their weapons and items, play animations, move and resize every bone including the face, save poses, export glTF |
-| Timeline | Play cutscenes with voice, music and sound effects, through the game camera or a free camera |
+| Timeline | Play cutscenes with voice, music and sound effects, through the game camera or a free camera. Scenes the game plays are kept apart from their parts, with the sound each has. Export to MP4 video with sound |
 | Videos | Play cutscene videos with their voices (the game's video files are silent) |
 | Sound | Listen to sound effects, music and voice lines in 4 languages |
 | Diagnostics | Inspect container metadata, Key GUID mappings, pipeline history, redacted logs, and export diagnostic reports |
@@ -34,7 +34,13 @@ A Windows app for browsing the files of your own detective game install: tables,
 - The game's AES key (not included here)
 - For sound: [vgmstream](https://vgmstream.org) (`vgmstream-cli.exe`)
 
-**Steps**
+**Without building:** download from the GitHub Releases page. .NET and Node.js are not needed.
+- `DEDUCER-x.y.z-win-x64.msi` installs for the current user into `%LocalAppData%\Programs\DEDUCER`, with no administrator rights, shows install screens, and adds Start menu and desktop shortcuts. On first start the program asks for the game folder and the key.
+- `DEDUCER-x.y.z-win-x64.zip` runs from any folder you can write to.
+
+The first start makes `config/settings.json`. Fill in the values below and start it again. Uninstalling keeps settings, cache and output.
+
+**Steps (building yourself)**
 1. Copy `config/settings.example.json` to `config/settings.json`.
 2. Fill in the values below.
 3. Double-click `DEDUCER.bat`.
@@ -92,7 +98,7 @@ Replies are short text with a length limit. Large results are written to `output
 - Hair and cloth do not swing by themselves, but their bones can be posed.
 - Cutscenes lack scenery, lights and effects that are locked or not supported. Missing files are listed beside the picture.
 - Cutscene sound belongs to the cutscene's main file (ending in `MAINSEQ`); a shot opened on its own is silent. Sound in locked packs shows as dashed bars. Dialogue subtitles are locked, so there are none yet.
-- In the game, cutscene music follows live sound states. The app plays the first file of that state, so it may not match everywhere.
+- In the game, cutscene music follows live sound states. The app plays the `Mus_` track named after the state; when that track is locked or missing there is no music, and changes may not land exactly where the game makes them.
 - ImageSharp 3.1.12 has known vulnerabilities, and CUE4Parse-Conversion does not allow a fixed version yet. Only open files from your own install.
 
 ## Development

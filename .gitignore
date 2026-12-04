@@ -20,3 +20,8 @@ dist/
 *.user
 .vs/
 *.tsbuildinfo
+
+# Built by the package workflow
+package/
+out/
+smoke/

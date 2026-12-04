@@ -1,22 +1,26 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { Eye, EyeOff, Maximize2, Minimize2, Pause, Play, Redo2, SkipBack, Undo2, Video, Volume2, VolumeX } from 'lucide-react'
+import { AudioLines, Eye, EyeOff, Loader2, Mic, Music, Maximize2, Minimize2, Pause, Play, Redo2, SkipBack, Undo2, Video, Volume2, VolumeX } from 'lucide-react'
 import { Vector3 } from 'three'
 import type { PageProps } from '@/App'
-import { asPage, get, type CueSheet, type Page as Paging, type Section, type Sequence } from '@/lib/api'
+import { get, type CueSheet, type Section, type Sequence } from '@/lib/api'
 import { go, useDebounced, usePaged } from '@/lib/hooks'
 import { useLang } from '@/lib/lang'
 import { baseName, clock, cn, errorText, stem } from '@/lib/util'
 import { Badge, Button, Count, ListRow, Note, PagedList, Panel, SearchBox, Select, Spinner } from '@/ui'
 import { CameraBar, spots } from './models/CameraBar'
+import { ExportVideo } from './TimelineExport'
 import { CuePlayer, voiceKey, type CueKind } from '@/viewer/audio'
+import { SoundKinds } from './SoundKinds'
 import { cameraKey, typing } from '@/viewer/navigator'
 import { SequencePlayer, type Level } from '@/viewer/sequence'
 import { TextureStore } from '@/viewer/textures'
 import { Viewport } from '@/viewer/viewport'
 
 type Snapshot = { time: number; hidden: string[] }
-type Item = { path: string; name?: string }
+type TimelineSound = { voice: number; sound: number; music: number; locked: number }
+type TimelineItem = { path: string; name?: string; group: string; role: 'scene' | 'part' | 'other'; hero: boolean; scene?: string; at?: number; sound?: TimelineSound | null }
+type TimelinePage = { ready: boolean; lockedScenes: number; total: number; groups: { name: string; scenes: number; all: number }[]; items: TimelineItem[] }
 type Bar = { start: number; end: number; label: string; path?: string; title?: string; dim?: boolean }
 type Lane = { key: string; label: string; type: string; depth: number; bars: Bar[]; binding?: string; sound?: CueKind }
 
@@ -51,14 +55,15 @@ function makeLanes(level: Level, depth = 0, prefix = '', map = (time: number) =>
 }
 
 /** One lane per kind of sound, above the sequence's own tracks. */
-function soundLanes(sheet: CueSheet | null, t: (th: string, en: string) => string): Lane[] {
+function soundLanes(sheet: CueSheet | null, end: number, t: (th: string, en: string) => string): Lane[] {
   const names: Record<CueKind, string> = { voice: `${t('เสียงพูด', 'Voice')} · ${sheet?.voice ?? ''}`, sound: t('เสียงประกอบ', 'Sound effects'), music: t('เพลง', 'Music') }
   return (['voice', 'sound', 'music'] as const).flatMap((kind) => {
     const cues = sheet?.cues.filter((c) => c.kind === kind) ?? []
     return cues.length ? [{
       key: `sound-${kind}`, label: names[kind], type: kind, depth: 0, sound: kind,
       bars: cues.map((c) => ({
-        start: c.time, end: c.time + Math.max(c.duration, 0.3), label: c.text ?? (kind === 'voice' ? '' : c.label), dim: !c.readable,
+        // Music without a known length plays on to the end of the timeline.
+        start: c.time, end: c.loop || (kind === 'music' && c.duration <= 0) ? end : c.time + Math.max(c.duration, 0.3), label: c.text ?? (kind === 'voice' ? '' : c.label), dim: !c.readable,
         title: [c.text, c.label, c.readable ? '' : t('ไฟล์อยู่ในแพ็กที่ล็อก', 'The file is in a locked pack'), c.approximate ? t('เกมสุ่มเลือกไฟล์ตอนเล่น นี่คือไฟล์แรก', 'The game picks a file at run time; this is the first') : ''].filter(Boolean).join('\n'),
       })),
     }] : []
@@ -78,6 +83,7 @@ export default function Timeline({ params }: PageProps) {
   /** `name` or `name|bone`; kept as a name because every shot has its own copy of an actor. */
   /** Only the picture and the transport. */
   const [wide, setWide] = useState(false)
+  const [recording, setRecording] = useState(false)
   const [lock, setLock] = useState('none')
   const history = useRef<{ past: Snapshot[]; future: Snapshot[] }>({ past: [], future: [] })
   const audio = useRef<CuePlayer>(null)
@@ -132,7 +138,8 @@ export default function Timeline({ params }: PageProps) {
       try {
         const sequence = await get<Sequence>('sequence', { path }, abort.signal)
         await p.load(sequence, (done, total) => { if (!abort.signal.aborted) setState({ progress: [done, total] }) })
-        c.time = sequence.start
+        const at = Number(params.get('at'))
+        c.time = Number.isFinite(at) && at > sequence.start ? Math.min(at, sequence.end) : sequence.start
         p.evaluate(c.time)
         await v.show(p.group)
         abort.signal.throwIfAborted()
@@ -307,7 +314,7 @@ export default function Timeline({ params }: PageProps) {
           <>
             <div className="flex flex-wrap items-center gap-1.5">
               <Button title={t('กลับต้น', 'To start')} icon={<SkipBack />} onClick={() => { remember(); seek(root.sequence.start) }} />
-              <Button variant="primary" title={c.playing ? t('หยุด', 'Pause') : t('เล่น', 'Play')} icon={c.playing ? <Pause /> : <Play />} onClick={play} />
+              <Button variant="primary" title={c.playing ? t('หยุด', 'Pause') : t('เล่น', 'Play')} icon={c.playing ? <Pause /> : <Play />} disabled={recording} onClick={play} />
               <span className="font-mono text-neutral-300">{clock(c.time)} / {clock(root.sequence.end)} · {Math.round(c.time * root.sequence.fps)}</span>
               <Select aria-label={t('ความเร็ว', 'Speed')} value={c.speed} onChange={(e) => { c.speed = +e.target.value; refresh() }}>
                 {[0.25, 0.5, 1, 2].map((s) => <option key={s} value={s}>{s}×</option>)}
@@ -321,14 +328,16 @@ export default function Timeline({ params }: PageProps) {
                   <Select aria-label={t('ภาษาเสียงพูด', 'Voice language')} value={sheet.voice} onChange={(e) => { localStorage.setItem(voiceKey, e.target.value); setVoice(e.target.value) }}>
                     {sheet.voices.map((v) => <option key={v} value={v}>{v}</option>)}
                   </Select>
+                  <SoundKinds audio={audio.current} sheet={sheet} refresh={refresh} />
                   <Button active={!!audio.current && audio.current.volume > 0} title={t('เปิด/ปิดเสียง', 'Sound on/off')} icon={audio.current && audio.current.volume > 0 ? <Volume2 /> : <VolumeX />}
                     onClick={() => { const a = audio.current; if (a) { a.resume(); a.volume = a.volume > 0 ? 0 : 1 } refresh() }} />
                 </>
               )}
+              {viewport.current && <ExportVideo path={path} viewport={viewport.current} player={player} clock={c} audio={audio.current} busy={setRecording} />}
               {wide && <input type="range" aria-label={t('เวลา', 'Time')} className="min-w-40 flex-1" min={root.sequence.start} max={root.sequence.end} step={0.001} value={c.time} onPointerDown={remember} onChange={(e) => seek(+e.target.value)} />}
               {c.gameCamera && !player.camera && <span className="text-amber-300">{t('ช่วงนี้ไม่มีกล้องเกม', 'No game camera here')}</span>}
             </div>
-            {!wide && <Lanes key={path} player={player} time={c.time} seek={seek} remember={remember} refresh={refresh} extra={soundLanes(sheet, t)} audio={audio.current} />}
+            {!wide && <Lanes key={path} player={player} time={c.time} seek={seek} remember={remember} refresh={refresh} extra={soundLanes(sheet, root.sequence.end, t)} audio={audio.current} />}
           </>
         )}
       </div>
@@ -390,21 +399,91 @@ function Subtitle({ audio, time }: { audio: CuePlayer | null; time: number }) {
 function SequenceList({ path }: { path: string }) {
   const { t } = useLang()
   const [text, setText] = useState('')
+  const [group, setGroup] = useState(() => localStorage.getItem('deducer.timelineGroup') ?? '')
+  const [role, setRole] = useState(() => localStorage.getItem('deducer.timelineRole') ?? 'scene')
+  const [sound, setSound] = useState('')
+  const [info, setInfo] = useState<Omit<TimelinePage, 'items' | 'total'> | null>(null)
+  const [poll, setPoll] = useState(0)
   const q = useDebounced(text)
-  const data = usePaged<Item>(async (offset, limit, signal) => {
-    const page = asPage(await get<Item[] | Paging<Item>>('sequences', { q, offset, limit }, signal))
-    // A host that ignores paging sends the whole list.
-    return page.items.length > limit ? { total: page.items.length, items: page.items.slice(offset, offset + limit) } : page
-  }, [q])
+  const data = usePaged<TimelineItem>(async (offset, limit, signal) => {
+    const page = await get<TimelinePage>('timelines', { q, group, role, sound, offset, limit }, signal)
+    if (offset === 0) setInfo(page)
+    return page
+  }, [q, group, role, sound, poll])
+  // Parts and sound are worked out in the background; ask again until they are done.
+  useEffect(() => {
+    if (!info || info.ready) return
+    const timer = setTimeout(() => setPoll((n) => n + 1), 3000)
+    return () => clearTimeout(timer)
+  }, [info])
+  const keep = (key: string, set: (v: string) => void) => (v: string) => { localStorage.setItem(key, v); set(v) }
+  const groups = info?.groups ?? []
   return (
-    <Panel className="w-60 shrink-0">
+    <Panel className="w-72 shrink-0">
       <SearchBox value={text} onChange={setText} placeholder={t('ค้นหาไทม์ไลน์', 'Search timelines')} />
+      <div className="grid grid-cols-2 gap-1">
+        <Select aria-label={t('หมวด', 'Group')} className="col-span-2" value={group} onChange={(e) => keep('deducer.timelineGroup', setGroup)(e.target.value)}>
+          <option value="">{t('ทุกหมวด', 'All groups')}</option>
+          {groups.map((g) => <option key={g.name} value={g.name}>{groupName(g.name, t)} ({role === 'scene' ? g.scenes : g.all})</option>)}
+        </Select>
+        <Select aria-label={t('ชนิด', 'Kind')} value={role} onChange={(e) => keep('deducer.timelineRole', setRole)(e.target.value)}>
+          <option value="scene">{t('ฉากที่เกมเล่น', 'Game scenes')}</option>
+          <option value="part">{t('ชิ้นส่วนของฉาก', 'Scene parts')}</option>
+          <option value="other">{t('ไฟล์ทำงานอื่น', 'Other files')}</option>
+          <option value="">{t('ทั้งหมด', 'Everything')}</option>
+        </Select>
+        <Select aria-label={t('เสียง', 'Sound')} value={sound} onChange={(e) => setSound(e.target.value)}>
+          <option value="">{t('เสียงอะไรก็ได้', 'Any sound')}</option>
+          <option value="voice">{t('มีเสียงพูด', 'Has voice')}</option>
+          <option value="music">{t('มีเพลง', 'Has music')}</option>
+          <option value="sound">{t('มีเสียงประกอบ', 'Has effects')}</option>
+          <option value="none">{t('ไม่มีเสียง', 'No sound')}</option>
+        </Select>
+      </div>
+      {info && !info.ready && <span className="flex items-center gap-1.5 px-1 text-[11px] text-neutral-500"><Loader2 className="size-3 animate-spin" />{t('กำลังหาชิ้นส่วนและเสียงของแต่ละฉาก…', 'Finding each scene’s parts and sound…')}</span>}
       <PagedList data={data} empty={t('ไม่พบไทม์ไลน์', 'No timelines')} render={(s) => (
-        <ListRow active={s.path === path} title={s.path} onClick={() => go('timeline', { path: s.path })}><span className="truncate">{s.name ?? stem(s.path)}</span></ListRow>
+        <ListRow active={s.path === path} title={s.path} onClick={() => go('timeline', { path: s.path })}>
+          <span className="min-w-0 flex-1 truncate">{shortName(s.name ?? stem(s.path))}</span>
+          {s.hero && <Badge title={t('ฉบับฮีโร่ (_H)', 'Hero version (_H)')}>H</Badge>}
+          <SoundBadges sound={s.sound} role={s.role} ready={!!info?.ready} />
+        </ListRow>
       )} />
-      <Count value={data.total} />
+      <span className="flex justify-between px-1 text-[11px] text-neutral-500">
+        <Count value={data.total} />
+        {!!info?.lockedScenes && <span title={t('ฉากที่เกมเล่นแต่ไฟล์อยู่ในแพ็กที่ล็อก จึงไม่อยู่ในรายการ', 'Scenes the game plays whose files are locked, so they are not listed')}>{t(`ล็อก ${info.lockedScenes} ฉาก`, `${info.lockedScenes} scenes locked`)}</span>}
+      </span>
     </Panel>
   )
+}
+
+/** The chapter is in the group and the hero mark is a badge, so story scenes read as `A001 S001 · Cut004`. */
+const shortName = (name: string) => name.replace(/^Chapter[^_]+_/i, '').replace(/(_H)?_MAINSEQ$/i, '').replace(/^Act(\d+)_Sec(\d+)_/i, 'A$1 S$2 · ')
+
+function SoundBadges({ sound, role, ready }: { sound?: TimelineSound | null; role: string; ready: boolean }) {
+  const { t } = useLang()
+  if (role !== 'scene') return null
+  if (!sound) return ready ? <Badge title={t('อ่านเสียงของฉากนี้ไม่ได้', 'Could not read this scene’s sound')}>?</Badge> : null
+  const playable = (n: number) => n > 0
+  return (
+    <>
+      {playable(sound.voice) && <Badge tone="red" title={t(`เสียงพูด ${sound.voice}`, `${sound.voice} voice lines`)}><Mic className="size-3" /></Badge>}
+      {playable(sound.music) && <Badge tone="blue" title={t('เพลง', 'Music')}><Music className="size-3" /></Badge>}
+      {playable(sound.sound) && <Badge tone="green" title={t(`เสียงประกอบ ${sound.sound}`, `${sound.sound} effects`)}><AudioLines className="size-3" /></Badge>}
+      {sound.locked > 0 && <Badge tone="amber" title={t(`${sound.locked} เสียงอยู่ในแพ็กที่ล็อก`, `${sound.locked} sounds are locked`)}>🔒{sound.locked}</Badge>}
+    </>
+  )
+}
+
+/** Folder words the game uses, said in the app's language; others are shown as they are. */
+function groupName(name: string, t: (th: string, en: string) => string) {
+  const chapter = /^Chapter(\w+)$/i.exec(name)
+  if (chapter) return t(`เนื้อเรื่อง บท ${chapter[1]}`, `Story, chapter ${chapter[1]}`)
+  const known: Record<string, [string, string]> = {
+    characterShow: ['โชว์ตัวละคร', 'Character show'], ultimate: ['ท่าไม้ตาย', 'Ultimate'], characterCreation: ['สร้างตัวละคร', 'Character creation'],
+    team: ['ทีม', 'Team'], plot: ['เนื้อเรื่องอื่น', 'Other story'], battleRepeatShow: ['ฉากต่อสู้', 'Battle show'],
+  }
+  const hit = known[name.charAt(0).toLowerCase() + name.slice(1)]
+  return hit ? t(hit[0], hit[1]) : name
 }
 
 const labelWidth = 190, rowHeight = 24
@@ -469,7 +548,7 @@ function Lanes({ player, time, seek, remember, refresh, extra, audio }: {
               <div key={lane.key} className="absolute left-0 flex w-full border-b border-white/[.03]" style={{ top: row.start + 24, height: rowHeight }}>
                 <div className="sticky left-0 z-10 flex shrink-0 items-center gap-1 bg-chrome pr-1" style={{ width: labelWidth, paddingLeft: 8 + lane.depth * 12 }} title={lane.label}>
                   <span className={cn('min-w-0 flex-1 truncate text-[11px]', played.has(lane.type) ? 'text-neutral-300' : 'text-neutral-600')}>{lane.label}</span>
-                  {lane.sound && <button type="button" aria-label={hidden ? t('เปิดเสียง', 'Unmute') : t('ปิดเสียง', 'Mute')} className="text-neutral-500 hover:text-white" onClick={() => { audio?.resume(); if (audio && !audio.muted.delete(lane.sound!)) audio.muted.add(lane.sound!); refresh() }}>{hidden ? <VolumeX className="size-3.5" /> : <Volume2 className="size-3.5" />}</button>}
+                  {lane.sound && <button type="button" aria-label={hidden ? t('เปิดเสียง', 'Unmute') : t('ปิดเสียง', 'Mute')} className="text-neutral-500 hover:text-white" onClick={() => { audio?.resume(); audio?.setMuted(lane.sound!, !audio.muted.has(lane.sound!)); refresh() }}>{hidden ? <VolumeX className="size-3.5" /> : <Volume2 className="size-3.5" />}</button>}
                   {lane.binding && <button type="button" aria-label={hidden ? t('แสดง', 'Show') : t('ซ่อน', 'Hide')} className="text-neutral-500 hover:text-white" onClick={() => toggle(lane.binding!)}>{hidden ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}</button>}
                 </div>
                 <div className="relative" style={{ width }}>

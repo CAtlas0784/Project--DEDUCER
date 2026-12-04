@@ -44,6 +44,8 @@ internal sealed record GameServices(
     ContainerScanResult? Scan = null,
     Func<string, PackageAvailabilityDetail>? Diagnose = null)
 {
+    public TimelineCatalog Timelines { get; } = new(Media, Audio);
+
     public static GameServices Open(string root)
     {
         var settings = DeducerSettings.Load(root);
