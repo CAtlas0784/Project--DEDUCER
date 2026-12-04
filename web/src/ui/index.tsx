@@ -173,22 +173,29 @@ export function Page({ title, actions, children }: { title: string; actions?: Re
   )
 }
 
-type ToastItem = { id: number; text: string; error: boolean }
+type ToastAction = { label: string; run: () => void }
+type ToastItem = { id: number; text: string; error: boolean; action?: ToastAction }
 let pushToast: (item: ToastItem) => void = () => {}
 let toastId = 0
-export const toast = (text: string, error = false) => pushToast({ id: ++toastId, text, error })
+export const toast = (text: string, error = false, action?: ToastAction) => pushToast({ id: ++toastId, text, error, action })
 
 export function Toasts() {
   const [items, set] = useState<ToastItem[]>([])
   useEffect(() => {
     pushToast = (item) => {
       set((list) => [...list, item])
-      setTimeout(() => set((list) => list.filter((x) => x.id !== item.id)), 4500)
+      // A message with a button stays longer, so there is time to press it.
+      setTimeout(() => set((list) => list.filter((x) => x.id !== item.id)), item.action ? 9000 : 4500)
     }
   }, [])
   return (
     <div role="status" className="pointer-events-none fixed right-4 bottom-4 z-50 flex max-w-md flex-col gap-2">
-      {items.map((item) => <div key={item.id} className={cn('rounded-xl px-3 py-2 break-words shadow-lg', item.error ? 'bg-rose-950 text-rose-200' : 'bg-neutral-700 text-white')}>{item.text}</div>)}
+      {items.map((item) => (
+        <div key={item.id} className={cn('flex items-center gap-3 rounded-xl px-3 py-2 break-words shadow-lg', item.error ? 'bg-rose-950 text-rose-200' : 'bg-neutral-700 text-white')}>
+          <span className="min-w-0 flex-1">{item.text}</span>
+          {item.action && <button type="button" className="pointer-events-auto shrink-0 rounded-lg bg-white px-2 py-1 text-xs font-semibold text-neutral-950 hover:bg-neutral-200" onClick={item.action.run}>{item.action.label}</button>}
+        </div>
+      ))}
     </div>
   )
 }

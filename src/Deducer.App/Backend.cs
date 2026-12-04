@@ -14,6 +14,7 @@ internal sealed class Backend : IDisposable
 {
     private sealed record ExportRequest(string[]? Paths, string Kind, string? Anim = null);
     private sealed record LanguageChange(string? Language);
+    private sealed record RevealRequest(string? Path);
 
     private readonly Task<GameServices> _services;
 
@@ -101,6 +102,8 @@ internal sealed class Backend : IDisposable
                 return Reply.Json(s.Audio.SequenceCues(sequence, events.Select(e => new SequenceEvent(e.Time, e.Id)).ToArray(), start, fps,
                     Text("voice"), Text("text") ?? s.Settings.Language));
 
+            case ("POST", "reveal"): Reveal(s.Settings.OutputDir, Body<RevealRequest>().Path); return Reply.Json(new { shown = true });
+
             case ("GET", "settings"): return Reply.Json(s.Settings.View());
             case ("PUT", "settings"): return Reply.Json(s.Settings.Update(new SettingsUpdate(Body<LanguageChange>().Language)));
             case ("POST", "cache/clear"): return Reply.Json(new { freedBytes = s.Media.ClearCache() + s.Audio.ClearCache() });
@@ -113,6 +116,23 @@ internal sealed class Backend : IDisposable
                 return s.Poses.Delete(Need("model"), Need("name")) ? Reply.Json(new { deleted = true }) : Reply.Error(404, "no such pose");
         }
         return Reply.Error(404, $"no such route: {request.Method} {route}");
+    }
+
+    /// <summary>
+    /// Opens Explorer at an exported file, or at the export folder. Only places inside that folder can be shown, so a
+    /// page cannot make Explorer open anything else.
+    /// </summary>
+    private static void Reveal(string outputDir, string? path)
+    {
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(outputDir));
+        var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(string.IsNullOrEmpty(path) ? root : path));
+        if (!full.Equals(root, StringComparison.OrdinalIgnoreCase) && !full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("only files in the export folder can be shown");
+        if (full == root) Directory.CreateDirectory(root);
+        else if (!File.Exists(full) && !Directory.Exists(full)) throw new FileNotFoundException("the exported file is no longer there");
+        // A Windows path cannot hold a quote, so quoting it is safe.
+        var arguments = File.Exists(full) ? $"/select,\"{full}\"" : $"\"{full}\"";
+        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", arguments) { UseShellExecute = false })?.Dispose();
     }
 
     private static object TextPage(TableService tables, string lang, string? q, int offset, int limit)

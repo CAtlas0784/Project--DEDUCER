@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react'
-import { Trash2 } from 'lucide-react'
+import { FolderOpen, Trash2 } from 'lucide-react'
 import { get, send, type Settings as Data, type Status } from '@/lib/api'
 import { useLoad } from '@/lib/hooks'
 import { useLang } from '@/lib/lang'
@@ -28,7 +28,7 @@ export default function Settings() {
         {settings.error ? <Note error>{settings.error}</Note> : !s ? <Spinner /> : <>
           <Line label={t('แคช', 'Cache')}><span className="font-mono">{bytes(s.cacheBytes)}</span><Button variant="danger" loading={busy} icon={<Trash2 />} onClick={() => void clear()}>{t('ล้างแคช', 'Clear cache')}</Button></Line>
           <Line label={t('โฟลเดอร์แคช', 'Cache folder')}><span className="break-all text-neutral-400">{s.cacheDir}</span></Line>
-          <Line label={t('โฟลเดอร์ส่งออก', 'Export folder')}><span className="break-all text-neutral-400">{s.outputDir}</span></Line>
+          <Line label={t('โฟลเดอร์ส่งออก', 'Export folder')}><span className="break-all text-neutral-400">{s.outputDir}</span><Button icon={<FolderOpen />} onClick={() => { send('POST', 'reveal', {}).catch((error) => toast(errorText(error), true)) }}>{t('เปิด', 'Open')}</Button></Line>
         </>}
         {status.data && <Line label={t('โฟลเดอร์เกม', 'Game folder')}><span className="break-all text-neutral-400">{status.data.gameDir}</span></Line>}
         {c && <Line label={t('เปิดได้', 'Readable')}><span className="text-neutral-400">{num(c.files)} {t('ไฟล์', 'files')} · {num(c.paks)} pak · {num(c.utocs)} utoc</span></Line>}
