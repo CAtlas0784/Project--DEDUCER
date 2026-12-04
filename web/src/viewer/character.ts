@@ -95,6 +95,8 @@ export class Character {
     for (const p of loaded) {
       const { json } = p.file
       const materials = await Promise.all(json.materials.map((m) => buildMaterial(m, this.textures)))
+      // Hair keeps a shading mask in the colour texture's alpha, not opacity: cutting on it clips bangs at the brows.
+      if (p.role === 'hair') materials.forEach((m, i) => { if (json.materials[i].opacity === json.materials[i].baseColor) m.alphaTest = 0 })
       const part: LoadedPart = {
         path: p.path, role: p.role, name: json.name, visible: true, lod: -1, json, file: p.file, mesh: null, group: new THREE.Group(),
         materials: materials.length ? materials : [new THREE.MeshStandardMaterial()],
