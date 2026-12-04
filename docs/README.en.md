@@ -1,57 +1,97 @@
 # DEDUCER
 
-A read-only viewer for a local Silver Palace install on Windows. It never changes game files and never touches the running game or its anti-cheat.
+A Windows app for browsing the files of your own Silver Palace install: tables, text, 3D models, animations, cutscenes, videos and sound, plus what each patch changed.
 
-[ภาษาไทย](../README.md) · [Changelog](CHANGELOG.md) · [Private server handoff](PS_HANDOFF.md) · [Architecture](ARCHITECTURE.md)
+**[ภาษาไทย](../README.md)** · [Changelog](CHANGELOG.md) · [Architecture](ARCHITECTURE.md)
+
+> [!IMPORTANT]
+> - This is a fan project. It is not affiliated with the game's developer or publisher.
+> - This repository contains **no game files, keys or data taken from the game**. You need your own install and your own key.
+> - The app is **read-only**. It never changes game files and never touches the running game or its anti-cheat.
+> - Locked packs stay locked. The app does not open them and does not look for their keys.
 
 ## Pages
 
 | Page | Use |
 |---|---|
-| Files | Search, preview, export, and see which patch a file came from |
-| Locked packs | See which packs cannot be opened |
-| Tables & text | Game tables, and text in 13 languages |
-| Patch diff | What each patch added, removed or changed |
-| Protocol | Search commands and message definitions |
-| Models | View characters, play animations, move bones and faces, save poses, export glTF |
-| Timeline | Play cutscenes with voice, music and sound effects, with the game camera or a free camera |
-| Videos | Play cutscene videos with the voices of their dialogue (the video files are silent) |
-| Sound | Listen to sound events and voice lines in every readable language |
+| Files | Search, preview and export files, and see which patch each came from |
+| Locked packs | See which packs cannot be opened, and the names known to be inside |
+| Tables & text | Read the game's data tables, and its text in 13 languages |
+| Patch diff | See row by row what each patch added, removed or changed |
+| Protocol | Search the commands and message definitions used with the server |
+| Models | View characters with their weapons and items, play animations, move and resize every bone including the face, save poses, export glTF |
+| Timeline | Play cutscenes with voice, music and sound effects, through the game camera or a free camera |
+| Videos | Play cutscene videos with their voices (the game's video files are silent) |
+| Sound | Listen to sound effects, music and voice lines in 4 languages |
 
-## Start
+## Setup
 
-You need Windows 10/11, the [.NET 10 SDK](https://dotnet.microsoft.com/download), [Node.js](https://nodejs.org), an installed game, and the WebView2 Runtime (included in Windows 11).
+**You need**
+- Windows 10 or 11 with the WebView2 Runtime (included in Windows 11)
+- The [.NET 10 SDK](https://dotnet.microsoft.com/download) and [Node.js](https://nodejs.org)
+- An installed copy of Silver Palace
+- The game's AES key (not included here)
+- For sound: [vgmstream](https://vgmstream.org) (`vgmstream-cli.exe`)
 
+**Steps**
 1. Copy `config/settings.example.json` to `config/settings.json`.
-2. Set `game_dir` to the folder that contains `SilverPalace`.
-3. Give the AES key in one of three ways: environment variable `DEDUCER_AES_KEY`, `aes_key`, or `key_from` (path of a JSON file with `aes_keys.SilverPalace`).
-   - For sound, set `audio_decoder` to `vgmstream-cli.exe`. When `key_from` points at Audio Diff's settings, its decoder is used. Without one the app still opens, only silent.
-4. Double-click `DEDUCER.bat`. It builds the first time. After code changes run `DEDUCER.bat build`.
+2. Fill in the values below.
+3. Double-click `DEDUCER.bat`.
 
-No key is included. Git ignores `config/settings.json`, `output/` and `cache/`.
+It builds itself the first time and opens at once after that. After changing code, run `DEDUCER.bat build`.
 
-## Keys on the Models page
+| Setting | Value |
+|---|---|
+| `game_dir` | The game folder (the one that contains `SilverPalace`) |
+| `aes_key` | The AES key as 64 hex digits. The environment variable `DEDUCER_AES_KEY` works too |
+| `key_from` | Instead of `aes_key`: path of a JSON file with `aes_keys.SilverPalace` |
+| `audio_decoder` | Path of `vgmstream-cli.exe`. Without it the app still opens, only silent |
+| `output_dir` | Where exports go (default `output`) |
 
-`E` rotate, `W` move, `R` scale, `Space` play or pause, `Ctrl+Z` undo, `Ctrl+Y` redo, `Esc` deselect.
+Git ignores `config/settings.json`, `output/` and `cache/`, so your key and anything taken from the game stay on your machine.
+The app refuses an output or cache folder inside the game folder.
+
+## Shortcuts
+
+**Camera** (Models and Timeline)
+
+| Input | Action |
+|---|---|
+| Left drag / middle drag / wheel | Orbit / pan / zoom |
+| Hold right button + `W` `A` `S` `D` `Q` `E` | Fly (the wheel changes speed while flying) |
+| `F` | Frame the character |
+| `L` | Lock the camera to the character |
+| `Home` | Back to the start view |
+| `Alt+Z` | Previous camera view |
+| `Numpad 1` `3` `7` `9` | Front / right / top / back |
+
+**Models:** `W` move · `E` rotate · `R` scale · `Esc` deselect bone · `Space` play/pause · `Ctrl+Z` undo · `Ctrl+Y` redo
+
+**Timeline:** `Space` play/pause · `X` large picture · `Ctrl+Z` / `Ctrl+Y` undo/redo seeking and hiding tracks
+
+Shortcuts work with any keyboard layout.
 
 ## MCP server for AI assistants
+
+An MCP server lets an assistant such as Claude Code read the game data on your machine. No port is opened.
 
 ```
 dotnet build src/Deducer.Mcp -c Release
 claude mcp add deducer -- "<project folder>\src\Deducer.Mcp\bin\Release\net10.0\Deducer.Mcp.exe"
 ```
 
-Tools: `status`, `find`, `table`, `text`, `patch`, `proto`, `info`, `export`. Replies are short text with a length limit. Large results go to `output/` and only the path is returned. No port is opened.
+Tools: `status`, `find`, `table`, `text`, `patch`, `proto`, `info`, `export`.
+Replies are short text with a length limit. Large results are written to `output/` and only the path is returned.
 
 ## Limits
 
-- Only unlocked files open.
-- Colours and light differ from the game, because standard materials are used. Parts with no known colour are grey.
-- Hair and cloth do not swing by themselves.
-- Cutscenes lack scenery, lights and effects that are locked or not supported. Missing items are listed.
-- Cutscene sound comes from the dialogue tied to the timeline. Only the first chapter is readable; the rest is in locked sound packs (shown dashed). Dialogue subtitles are locked too.
-- In the game, cutscene music is mixed live from Wwise states. The app plays the first file of that state, so it may differ.
-- ImageSharp 3.1.12 has known vulnerabilities. CUE4Parse-Conversion does not allow a fixed version yet. Only open files from your own install.
+- Only unlocked files open. Most scenery, characters and sound of later chapters are in locked packs.
+- Colours and light differ from the game: its shaders cannot run outside it, so standard materials are used. Parts with no known colour are grey.
+- Hair and cloth do not swing by themselves, but their bones can be posed.
+- Cutscenes lack scenery, lights and effects that are locked or not supported. Missing files are listed beside the picture.
+- Cutscene sound belongs to the cutscene's main file (ending in `MAINSEQ`); a shot opened on its own is silent. Sound in locked packs shows as dashed bars. Dialogue subtitles are locked, so there are none yet.
+- In the game, cutscene music follows live sound states. The app plays the first file of that state, so it may not match everywhere.
+- ImageSharp 3.1.12 has known vulnerabilities, and CUE4Parse-Conversion does not allow a fixed version yet. Only open files from your own install.
 
 ## Development
 
@@ -61,4 +101,11 @@ cd web && npm run build && npm run test:mock
 src\Deducer.App\bin\Release\net10.0-windows\Deducer.exe --selftest <picture folder>
 ```
 
-One rule is left for you to write: which row differences count as real changes (`src/Deducer.Core/Patches/RowDiff.cs`).
+- Backend: C# (.NET 10) with [CUE4Parse](https://github.com/FabianFG/CUE4Parse) for Unreal files.
+- Frontend: React, TypeScript, Tailwind and three.js inside WebView2, with no local port.
+- Tests use synthetic files only; no game is needed.
+- Structure and API: [ARCHITECTURE.md](ARCHITECTURE.md).
+
+## License
+
+[AGPL-3.0](../LICENSE), for the code in this repository only. It does not cover any game files or data, which belong to their owners.

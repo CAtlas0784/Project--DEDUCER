@@ -5,7 +5,7 @@
 - Sound. Sequences hold no sound tracks; their sound comes from the dialogue graph that the sequence's own event keys drive. Timelines now play its voices, music state and sound effects in step with the clock, with a lane per kind, mute per lane, and a voice language (Chinese, English, Japanese, Korean).
 - Videos play the voices of the dialogue graph that names them.
 - A Sound page lists Wwise events with their files and voice lines in every language, each playable.
-- `.wem` is decoded by vgmstream (`audio_decoder`, or the one Audio Diff uses through `key_from`) and cached in `cache/audio`.
+- `.wem` is decoded by vgmstream (`audio_decoder`) and cached in `cache/audio`.
 - Sound in locked packs shows as dashed bars and is counted, not hidden.
 
 ## 0.2.0 (2026-12-04)
