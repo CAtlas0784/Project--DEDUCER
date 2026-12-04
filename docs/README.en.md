@@ -2,7 +2,7 @@
 
 A Windows app for browsing the files of your own detective game install: tables, text, 3D models, animations, cutscenes, videos and sound, plus what each patch changed.
 
-**[ภาษาไทย](../README.md)** · [Changelog](CHANGELOG.md) · [Architecture](ARCHITECTURE.md)
+**[ภาษาไทย](../README.md)** · [Changelog](CHANGELOG.md) · [Architecture](ARCHITECTURE.md) · [Auto Pipeline & Locked Index](LOCKED_AND_AUTO_PIPELINE.md)
 ## Prototype (only support 1game for now)
 > [!IMPORTANT]
 > - This is a fan project. It is not affiliated with the game's developer or publisher.
@@ -12,8 +12,10 @@ A Windows app for browsing the files of your own detective game install: tables,
 
 | Page | Use |
 |---|---|
+| Home | Beginner-friendly landing page that auto-detects the install, scans containers, validates keys, and runs checkpointed extraction with Pause/Resume/Cancel |
+| Library | Browse extracted and verified outputs (`EXTRACTED_VERIFIED` / `EXTRACTED_UNVERIFIED`) separately from locked paths |
+| Needs attention | Inspect locked packs, search/filter the Known Asset Index (`57,568` paths), import `locked_known_names.tsv`, and add authorized keys |
 | Files | Search, preview and export files, and see which patch each came from |
-| Locked packs | See which packs cannot be opened, and the names known to be inside |
 | Tables & text | Read the game's data tables, and its text in 13 languages |
 | Patch diff | See row by row what each patch added, removed or changed |
 | Protocol | Search the commands and message definitions used with the server |
@@ -21,6 +23,7 @@ A Windows app for browsing the files of your own detective game install: tables,
 | Timeline | Play cutscenes with voice, music and sound effects, through the game camera or a free camera |
 | Videos | Play cutscene videos with their voices (the game's video files are silent) |
 | Sound | Listen to sound effects, music and voice lines in 4 languages |
+| Diagnostics | Inspect container metadata, Key GUID mappings, pipeline history, redacted logs, and export diagnostic reports |
 
 ## Setup
 
@@ -47,6 +50,7 @@ It builds itself the first time and opens at once after that. After changing cod
 | `output_dir` | Where exports go (default `output`) |
 
 Git ignores `config/settings.json`, `output/` and `cache/`, so your key and anything taken from the game stay on your machine.
+If `game_dir` or keys are not configured yet, the app still opens Home so you can pick the game folder once or import authorized keys securely (stored encrypted per-user via Windows DPAPI in `%LOCALAPPDATA%\Deducer\`).
 The app refuses an output or cache folder inside the game folder.
 
 ## Shortcuts
@@ -102,7 +106,7 @@ src\Deducer.App\bin\Release\net10.0-windows\Deducer.exe --selftest <picture fold
 - Backend: C# (.NET 10) with [CUE4Parse](https://github.com/FabianFG/CUE4Parse) for Unreal files.
 - Frontend: React, TypeScript, Tailwind and three.js inside WebView2, with no local port.
 - Tests use synthetic files only; no game is needed.
-- Structure and API: [ARCHITECTURE.md](ARCHITECTURE.md).
+- Structure and API: [ARCHITECTURE.md](ARCHITECTURE.md) and [LOCKED_AND_AUTO_PIPELINE.md](LOCKED_AND_AUTO_PIPELINE.md).
 
 ## License
 

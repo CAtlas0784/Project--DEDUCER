@@ -5,7 +5,7 @@ Read-only viewer for a local Silver Palace install. .NET 10 backend, React + thr
 ## Rules
 - The game folder is read-only. Refuse any output/cache path inside it. Never touch the running game or its anti-cheat (ACE).
 - No AES key, game data or game-derived names in git. Key sources, in order: env `DEDUCER_AES_KEY`, `aes_key`, then `key_from`
-  (another JSON file, `aes_keys.SilverPalace`) in `config/settings.json`. Never log or return the key.
+  (another JSON file, `aes_keys.SilverPalace` and optional `aes_keys_by_guid`) in `config/settings.json`, Windows DPAPI keystore (`%LOCALAPPDATA%\Deducer\keystore.dpapi` via `crypt32.dll`), and optional `config/keys.json`. Never log or return the key.
 - No listening port. The UI talks to the host through WebView2 `WebResourceRequested` on `https://deducer.local/`.
 - Packages only from nuget.org / npm (the approved list in the plan). No Oodle DLL: never call `OodleHelper.DownloadOodleDll*`;
   CUE4Parse falls back to the managed OodleSharp.
@@ -112,3 +112,4 @@ typical questions against reading the same data through `raw`/`table` routes.
 - `StaticMesh` index order is kept as stored; mirroring into three.js space already makes faces point outward.
 - A second hair mesh is the version without a hat, so it is left out when a hat is present.
 - Always take the game path from `game_dir`; installs move.
+- Auto Pipeline, Known Asset Index & Container Diagnostics routes (`pipeline/*`, `system/*`, `known-assets*`, `containers`, `keys*`, `library/*`) documented in [LOCKED_AND_AUTO_PIPELINE.md](LOCKED_AND_AUTO_PIPELINE.md).
