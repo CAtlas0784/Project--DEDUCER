@@ -54,6 +54,7 @@ public sealed class AudioService(GameLibrary library, TableService tables, WemDe
     private readonly object _gate = new();
 
     public bool CanDecode => decoder.Available;
+    public long ClearCache() => decoder.Clear();
 
     /// <summary>Builds the lookups ahead of the first timeline.</summary>
     public void Warm()

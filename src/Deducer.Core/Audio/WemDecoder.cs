@@ -26,6 +26,15 @@ public sealed class WemDecoder
 
     public bool Available => _exe != null;
 
+    /// <summary>Deletes the decoded files; returns the bytes freed.</summary>
+    public long Clear()
+    {
+        long Size() => Directory.Exists(_folder) ? new DirectoryInfo(_folder).EnumerateFiles("*", SearchOption.AllDirectories).Sum(f => f.Length) : 0;
+        var before = Size();
+        try { Directory.Delete(_folder, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        return before - Size();
+    }
+
     /// <param name="key">Says which game file and copy the bytes are, so the cache can be reused.</param>
     public byte[] Wav(string key, Func<byte[]> wem)
     {

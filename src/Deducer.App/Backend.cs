@@ -103,7 +103,7 @@ internal sealed class Backend : IDisposable
 
             case ("GET", "settings"): return Reply.Json(s.Settings.View());
             case ("PUT", "settings"): return Reply.Json(s.Settings.Update(new SettingsUpdate(Body<LanguageChange>().Language)));
-            case ("POST", "cache/clear"): return Reply.Json(new { freedBytes = s.Media.ClearCache() });
+            case ("POST", "cache/clear"): return Reply.Json(new { freedBytes = s.Media.ClearCache() + s.Audio.ClearCache() });
 
             case ("GET", "poses") when Text("name") is { } name:
                 return s.Poses.Get(Need("model"), name) is { } pose ? Reply.Json(pose) : Reply.Error(404, "no such pose");

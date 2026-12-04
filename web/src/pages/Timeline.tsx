@@ -361,7 +361,7 @@ function SoundSummary({ sheet, error }: { sheet: CueSheet | null; error: string 
     <div className="flex flex-col gap-1 rounded-lg bg-well p-2 text-[11px] text-neutral-400">
       <span className="font-semibold text-neutral-200">{t('เสียง', 'Sound')} <Count value={sheet.cues.length} /></span>
       {sheet.scenario ? <span title={sheet.candidates.join(', ')}>{t('บทพูด', 'Dialogue')} {sheet.scenario}</span>
-        : <span>{t('ไม่พบบทพูดที่ผูกกับไทม์ไลน์นี้', 'No dialogue is tied to this timeline')}</span>}
+        : <span>{t('ไม่พบบทพูดที่ผูกกับไทม์ไลน์นี้ เสียงผูกกับไฟล์หลักของฉาก (ชื่อลงท้าย MAINSEQ) ลองเปิดไฟล์นั้นแทน', 'No dialogue is tied to this timeline. Sound is tied to the main file of a cutscene (ending in MAINSEQ); open that one')}</span>}
       {locked > 0 && <span className="text-amber-300">{locked} {t('ไฟล์อยู่ในแพ็กที่ล็อก', 'files are in locked packs')}</span>}
       {sheet.cues.length > 0 && !sheet.cues.some((c) => c.text) && <span>{t('คำบรรยายของบทพูดอยู่ในไฟล์ที่ล็อก จึงไม่มีตัวหนังสือ', 'The dialogue subtitles are in locked files, so no text is shown')}</span>}
     </div>
