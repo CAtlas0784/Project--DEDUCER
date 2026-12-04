@@ -1,0 +1,6 @@
+<Project>
+  <PropertyGroup>
+    <!-- MSB3246: CUE4Parse ships a native DLL beside its managed ones. MSB3277: WebView2 also references its unused WPF control. -->
+    <MSBuildWarningsAsMessages>$(MSBuildWarningsAsMessages);MSB3246;MSB3277</MSBuildWarningsAsMessages>
+  </PropertyGroup>
+</Project>

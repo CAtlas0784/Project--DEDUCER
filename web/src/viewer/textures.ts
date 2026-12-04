@@ -1,0 +1,82 @@
+import * as THREE from 'three'
+import { getBinary, url } from '@/lib/api'
+import { Container, type TextureJson } from './binary'
+
+/** Loads DTEX textures once per path and owns their GPU memory. */
+export class TextureStore {
+  private items = new Map<string, Promise<THREE.Texture | null>>()
+  private disposed = false
+  readonly failed = new Map<string, string>()
+  private renderer: THREE.WebGLRenderer
+  private maxSize: number
+
+  constructor(renderer: THREE.WebGLRenderer, maxSize = 2048) {
+    this.renderer = renderer
+    this.maxSize = maxSize
+  }
+
+  load(path: string, srgb: boolean) {
+    const key = `${path}|${srgb}`
+    let item = this.items.get(key)
+    if (!item) this.items.set(key, (item = this.fetch(path, srgb)))
+    return item
+  }
+
+  private async fetch(path: string, srgb: boolean): Promise<THREE.Texture | null> {
+    try {
+      const texture = (await this.native(path, srgb)) ?? (await this.png(path))
+      texture.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace
+      texture.wrapS = texture.wrapT = THREE.RepeatWrapping
+      texture.anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy())
+      texture.needsUpdate = true
+      if (this.disposed) { texture.dispose(); return null }
+      this.renderer.initTexture(texture)
+      return texture
+    } catch (error) {
+      this.failed.set(path, error instanceof Error ? error.message : String(error))
+      return null
+    }
+  }
+
+  private async native(path: string, srgb: boolean): Promise<THREE.Texture | null> {
+    const file = new Container<TextureJson>(await getBinary('texture', { path, maxSize: this.maxSize }), 'DTEX')
+    const { json } = file
+    const mips = json.mips.map((m) => ({ data: file.bytes(m.offset, m.length), width: m.width, height: m.height }))
+    if (json.format === 'rgba8') {
+      const texture = new THREE.DataTexture(mips[0].data, json.width, json.height, THREE.RGBAFormat)
+      if (mips.length > 1) texture.mipmaps = mips as unknown as typeof texture.mipmaps
+      else texture.generateMipmaps = true
+      texture.magFilter = THREE.LinearFilter
+      texture.minFilter = THREE.LinearMipmapLinearFilter
+      return texture
+    }
+    const ext = this.renderer.extensions
+    const s3tc = ext.has('WEBGL_compressed_texture_s3tc') && (!srgb || ext.has('WEBGL_compressed_texture_s3tc_srgb'))
+    const rgtc = ext.has('EXT_texture_compression_rgtc') && !srgb
+    const bptc = ext.has('EXT_texture_compression_bptc')
+    const formats: Record<string, [THREE.CompressedPixelFormat, boolean]> = {
+      bc1: [THREE.RGBA_S3TC_DXT1_Format, s3tc], bc3: [THREE.RGBA_S3TC_DXT5_Format, s3tc],
+      bc4: [THREE.RED_RGTC1_Format, rgtc], bc5: [THREE.RED_GREEN_RGTC2_Format, rgtc],
+      bc6h: [THREE.RGB_BPTC_UNSIGNED_Format, bptc], bc7: [THREE.RGBA_BPTC_Format, bptc],
+    }
+    const [format, supported] = formats[json.format]
+    // WebGL needs the top level to be a whole number of blocks; otherwise ask the host for a PNG.
+    if (!supported || json.width % 4 || json.height % 4) return null
+    const texture = new THREE.CompressedTexture(mips as unknown as THREE.CompressedTextureMipmap[], json.width, json.height, format)
+    texture.magFilter = THREE.LinearFilter
+    texture.minFilter = mips.length > 1 ? THREE.LinearMipmapLinearFilter : THREE.LinearFilter
+    return texture
+  }
+
+  private async png(path: string) {
+    const texture: THREE.Texture = await new THREE.TextureLoader().loadAsync(url('texture.png', { path }))
+    texture.flipY = false
+    return texture
+  }
+
+  dispose() {
+    this.disposed = true
+    for (const item of this.items.values()) item.then((t) => t?.dispose())
+    this.items.clear()
+  }
+}

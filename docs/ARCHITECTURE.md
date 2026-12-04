@@ -1,0 +1,110 @@
+# DEDUCER architecture and contract
+
+Read-only viewer for a local Silver Palace install. .NET 10 backend, React + three.js UI in WebView2.
+
+## Rules
+- The game folder is read-only. Refuse any output/cache path inside it. Never touch the running game or its anti-cheat (ACE).
+- No AES key, game data or game-derived names in git. Key sources, in order: env `DEDUCER_AES_KEY`, `aes_key`, then `key_from`
+  (another JSON file, `aes_keys.SilverPalace`) in `config/settings.json`. Never log or return the key.
+- No listening port. The UI talks to the host through WebView2 `WebResourceRequested` on `https://deducer.local/`.
+- Packages only from nuget.org / npm (the approved list in the plan). No Oodle DLL: never call `OodleHelper.DownloadOodleDll*`;
+  CUE4Parse falls back to the managed OodleSharp.
+
+## Facts measured on 1.0.63.6
+- Mount and parse with `EGame.GAME_UE5_4`. `GAME_SilverPalace` fails to mount the paks of this build (negative index offset).
+- 38 pak + 251 utoc open (global.utoc has no directory, so CUE4Parse reports 250), 376 pak + 153 utoc locked. 215,206 game paths.
+- The same path can exist in several archives. `_N_P` in the archive stem is the patch number (0 = base); the package folder
+  (`BaseSpecial-1.0.63.2-001`) carries the version. `Saved/Paks/BaseResource` holds duplicates of PersistentDownloadDir copies: dedupe.
+- `.data` = protobuf {1: string proto2 schema, 2: bytes payload, 3: repeated string, names of columns that hold lists}. Payload message is `<Name>_ARRAY { repeated <Name> items = 1; }`.
+- Reading all archives takes about a second; pak entries may be Zlib or Oodle.
+- SkeletalMesh, morph targets, ACL animation (CUE4Parse-Natives.dll ships in the package) and textures
+  parse with CUE4Parse as is. `AN_*` assets may also be montages or curves.
+- StaticMesh does not: the game adds ray tracing fields. Each LOD: strip(2 bytes) | int sections | per section 5 ints
+  (material, firstIndex, tris, minV, maxV) + 5 int bools | float maxDeviation | int cookedOut | int inlined |
+  **int hasRayTracing** | then, if not inlined: int bulkDataIndex | int depthOnlyTris | int packed | vertex metadata
+  (uvs, nv, fullUV, hiTangent) | position (stride 12, nv) | color (stride, nv) | 5 index metadata pairs | **24 bytes raw RT header** | 12 bytes sizes.
+  The bulk (or inline) block: strip | stride,nv,(elem,count) positions | strip | uvs,nv,fullUV,hiTangent,(8,nv) tangents,(4,nv*uvs) half UVs |
+  strip | color stride,nv[,bulk] | 4 index buffers: int is32, (1,byteCount) bytes, int shouldExpand | **24 bytes RT header** | (elem,count) RT bulk | samplers.
+  Strip flags are `05 00`. Because offsets before the LOD array vary, locate it by validated scan: every LOD must parse fully,
+  header nv == bulk nv and max(index) < nv.
+
+## Layout
+`src/Deducer.Core` (archives, tables, patches, protocol, video), `src/Deducer.Media` (models, textures, animation, timelines, cache),
+`src/Deducer.App` (WinForms + WebView2), `src/Deducer.Mcp` (AI tool server), `src/Shared` (compiled into both programs), `web` (UI), `tests/*`.
+
+
+## HTTP-like contract (`https://deducer.local/api/...`, JSON camelCase, errors `{ "error": "..." }` with 4xx/5xx)
+| Route | Result |
+|---|---|
+| GET `status` | `{ready, gameDir, version, counts:{paks,utocs,lockedPaks,lockedUtocs,files}, error?}` |
+| GET `files?q=&ext=&dir=&patch=&offset=&limit=` | `{total, items:[{path,size,ext,patches:[{patch,version,package}]}]}` |
+| GET `locked?q=` | `{packs:[{name,package,category,bytes,packages}], knownNames?:{total,items:[{pack,name}]}}` (known names from `output/reports/locked_known_names.tsv` if present) |
+| GET `raw?path=&patch=` | bytes; `POST export {paths,kind}` writes under output_dir, returns `{written:[...],errors:[...]}` |
+| GET `tables?q=&offset=&limit=` | `{total, items:[{path,name,patches}]}` |
+| GET `table?path=&patch=&offset=&limit=&q=` | `{name, schema, columns:[{name,type,repeated}], total, rows:[object]}` |
+| GET `text?lang=th&q=&offset=&limit=` | rows of the language table |
+| GET `patches` | `[{patch, version, files:[{path,kind:'added'\|'changed'}]}]` |
+| GET `patchdiff?path=&patch=` | `{path, from, to, key, added:[row], removed:[row], changed:[{key, fields:[{name,before,after}]}]}` ; text files give unified line hunks |
+| GET `protocol/commands?q=` | `[{id,name,direction,comment,message?}]` |
+| GET `protocol/files`, `protocol/file?path=` | list / text |
+| GET `models?q=&kind=static\|skeletal&offset=&limit=` | `{total, items:[{path,name,kind,size}]}` |
+| GET `model?path=` | binary DMDL (below) |
+| GET `model/character?path=` | `{parts:[{path,role:'body'\|'face'\|'hair'\|'hat'\|'other'}], skeleton}` auto-assembly |
+| GET `texture?path=&maxSize=` | binary DTEX (below); `texture.png?path=` PNG |
+| GET `anims?model=&q=&offset=&limit=` | `{total, items:[{path,name,duration,frames,additive}]}` compatible with that model's skeleton |
+| GET `anim?path=` | binary DANM |
+| GET `sequences?q=` / `sequence?path=` | list / JSON (below) |
+| GET `videos`, `video?path=` | list / WebM bytes with Range support, or 422 `{error,encrypted:true}` |
+| GET `settings`, PUT `settings` | `{language, outputDir, cacheDir, cacheBytes}` (never the key) |
+| POST `cache/clear` | `{freedBytes}` |
+| GET/PUT/DELETE `poses?model=&name=` | pose JSON stored under `output/poses` |
+
+### Binary formats (little endian): `magic[4] | u32 version=1 | u32 jsonLen | json (utf8, padded with spaces to 4) | blob`
+Arrays are described in JSON as `{offset,count,type}` into the blob (`f32,u32,u16,u8`), each 4-byte aligned.
+Coordinates are already converted to three.js: right-handed, Y up, metres. Conversion from Unreal (x,y,z cm) -> (x, z, y) / 100,
+quaternion (x,y,z,w) -> (-x,-z,-y,w), scale (x,z,y); triangle winding flipped as needed so faces point outward.
+- **DMDL** json: `{name,kind,bounds:{min,max},materials:[{name,baseColor,normal,orm,ormLayout,emissive,opacity,color:[r,g,b,a],metallic,roughness,blend,alphaCutoff,doubleSided}] (texture fields are package paths or null),
+  lods:[{vertexCount, position,normal,tangent(vec4),uvs:[..],color?,skinIndex(u16x4),skinWeight(f32x4),index,sections:[{material,first,count}]}],
+  bones:[{name,parent,t,r,s}], morphs:[{name,group:'eye'\|'brow'\|'mouth'\|'other', index(u32 vertex ids), delta(f32x3)}] (LOD0)}`
+- **DTEX** json: `{format:'bc1'\|'bc3'\|'bc4'\|'bc5'\|'bc6h'\|'bc7'\|'rgba8', srgb, normal, width, height, mips:[{offset,length,width,height}]}`
+- **DANM** json: `{name,duration,fps,frames,additive:'none'\|'local'\|'mesh',bones:[{name,t?,r?,s?}] (array refs, per frame or single key, parent-local), curves:[{name,times,values}] (drive morphs by name)}`
+- **sequence** json: `{path,name,fps,start,end,bindings:[{id,name,kind:'actor'\|'camera'\|'spawnable',model?,missing?}],tracks:[{id,binding?,type:'transform'\|'animation'\|'cameraCut'\|'shot'\|'visibility'\|'float'\|'attach'\|'other',rawType,name,
+  sections:[{start,end,anim?,model?,binding?,sequence?,startOffset?,playRate?,channels?:{name:[{t,v,interp}]}}]}],missing:[{path,reason:'locked'\|'notFound'}]}`, times in seconds.
+
+## MCP server for AI assistants (user requirement; built by the integration step only, after Core and Media are done)
+`src/Deducer.Mcp`: .NET console exe, MCP over stdio (newline-delimited JSON-RPC 2.0: `initialize`, `notifications/initialized`, `ping`,
+`tools/list`, `tools/call`), written by hand without an extra package. stdout carries protocol only; logs go to stderr. No port.
+Reuses Core and Media. Goal: let an AI answer questions about the game with as few tokens as possible.
+
+Token rules
+- Few tools, one-line descriptions, small schemas. Whole `tools/list` under 6 KB.
+- Plain text / TSV output, column names once, empty columns dropped, floats trimmed. No pretty JSON.
+- `limit` default 20, max 200; every reply is cut at `maxChars` (default 4000, max 20000) and ends with `more: offset=N total=M`.
+- Callers choose `fields`; `filter` (field=value, field~text, >, <) runs on the server. Counts and grouping run on the server too.
+- Bulky things (model, texture, raw file) are written to `output/` and only the path and a one-line summary are returned.
+
+Tools
+| Tool | Purpose |
+|---|---|
+| `status` | version, counts, what is locked |
+| `find` | q, kind (file, table, model, anim, sequence, video, locked), offset, limit |
+| `table` | path; schema only when no other argument; else fields, filter, groupBy, offset, limit |
+| `text` | lang, q or ids: localised strings |
+| `patch` | without path: changed files per patch; with path: row or line diff |
+| `proto` | q for commands, or message name for its definition only |
+| `info` | one-line facts of a model, anim, sequence or texture (bones, morphs, duration, bindings, missing files) |
+| `export` | paths, kind: writes under output_dir, returns paths |
+
+Rules above still apply: game folder read-only, the AES key is never returned, output paths checked with PathGuard.
+Test with a scripted stdio client: handshake, every tool, bad arguments, unknown tool, truncation, and non-ASCII (Thai) text.
+Document setup in README as a `claude mcp add` command; do not register it on the user's machine. Measure and report bytes for
+typical questions against reading the same data through `raw`/`table` routes.
+
+## Added while building
+- Routes: `GET text/languages` -> `[{lang,path}]`. `export` kinds: raw, json, webm, protocol, glb, png.
+- Integers above 2^53 are sent as text, because JavaScript cannot hold them exactly.
+- `Deducer.exe --selftest OUT [--script FILE.js]` drives the real window and saves pictures and a log. It uses its own browser folder.
+- Videos are not encrypted: all 13 decode in WebView2.
+- `StaticMesh` index order is kept as stored; mirroring into three.js space already makes faces point outward.
+- A second hair mesh is the version without a hat, so it is left out when a hat is present.
+- Always take the game path from `game_dir`; installs move.

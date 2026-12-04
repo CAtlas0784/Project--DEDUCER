@@ -1,0 +1,99 @@
+namespace Deducer.Media;
+
+public sealed record MaterialInfo(string Name, string? BaseColor, string? Normal, string? Orm, string? OrmLayout, string? Emissive,
+    string? Opacity, float[] Color, float Metallic, float Roughness, string Blend, float AlphaCutoff, bool DoubleSided);
+
+public sealed record MeshSection(int Material, int First, int Count);
+
+public sealed class MeshLod
+{
+    public required float[] Position { get; init; }
+    public required float[] Normal { get; init; }
+    /// <summary>xyz plus bitangent sign.</summary>
+    public required float[] Tangent { get; init; }
+    public required float[][] Uvs { get; init; }
+    public byte[]? Color { get; init; }
+    public ushort[]? SkinIndex { get; init; }
+    public float[]? SkinWeight { get; init; }
+    public required uint[] Index { get; init; }
+    public required MeshSection[] Sections { get; init; }
+    public int VertexCount => Position.Length / 3;
+}
+
+public sealed record MeshBone(string Name, int Parent, float[] T, float[] R, float[] S);
+public sealed record MeshMorph(string Name, string Group, uint[] Index, float[] Delta);
+
+public sealed class MeshData
+{
+    public required string Name { get; init; }
+    public required string Kind { get; init; }
+    public required IReadOnlyList<MaterialInfo> Materials { get; init; }
+    public required IReadOnlyList<MeshLod> Lods { get; init; }
+    public IReadOnlyList<MeshBone> Bones { get; init; } = [];
+    public IReadOnlyList<MeshMorph> Morphs { get; init; } = [];
+
+    public (float[] Min, float[] Max) Bounds()
+    {
+        float[] min = [float.MaxValue, float.MaxValue, float.MaxValue], max = [float.MinValue, float.MinValue, float.MinValue];
+        var p = Lods[0].Position;
+        for (var i = 0; i < p.Length; i++)
+        {
+            min[i % 3] = Math.Min(min[i % 3], p[i]);
+            max[i % 3] = Math.Max(max[i % 3], p[i]);
+        }
+        return p.Length == 0 ? (new float[3], new float[3]) : (min, max);
+    }
+
+    public byte[] ToDmdl()
+    {
+        var blob = new BlobBuilder();
+        var (min, max) = Bounds();
+        var lods = Lods.Select(l => new
+        {
+            l.VertexCount,
+            Position = blob.Add(l.Position),
+            Normal = blob.Add(l.Normal),
+            Tangent = blob.Add(l.Tangent),
+            Uvs = l.Uvs.Select(u => blob.Add(u)).ToArray(),
+            Color = l.Color == null ? null : blob.Add(l.Color),
+            SkinIndex = l.SkinIndex == null ? null : blob.Add(l.SkinIndex),
+            SkinWeight = l.SkinWeight == null ? null : blob.Add(l.SkinWeight),
+            Index = blob.Add(l.Index),
+            l.Sections,
+        }).ToArray();
+        var morphs = Morphs.Select(m => new { m.Name, m.Group, Index = blob.Add(m.Index), Delta = blob.Add(m.Delta) }).ToArray();
+        return Container.Pack("DMDL", new { Name, Kind, Bounds = new { min, max }, Materials, Lods = lods, Bones, Morphs = morphs }, blob);
+    }
+}
+
+/// <summary>
+/// Unreal's triangles are clockwise in its left-handed space. Mirroring into three.js space already makes them
+/// counter-clockwise, so the index order is kept.
+/// </summary>
+internal static class Winding
+{
+    /// <summary>Share of triangles whose counter-clockwise face normal agrees with the vertex normals.</summary>
+    public static double OutwardShare(MeshLod lod)
+    {
+        long agree = 0, total = 0;
+        for (var i = 0; i + 2 < lod.Index.Length; i += 3)
+        {
+            var d = Agreement(lod, i);
+            if (Math.Abs(d) < 1e-12) continue;
+            total++;
+            if (d > 0) agree++;
+        }
+        return total == 0 ? 1 : (double)agree / total;
+    }
+
+    private static double Agreement(MeshLod lod, int i)
+    {
+        int a = (int)lod.Index[i] * 3, b = (int)lod.Index[i + 1] * 3, c = (int)lod.Index[i + 2] * 3;
+        var p = lod.Position;
+        var n = lod.Normal;
+        double ux = p[b] - p[a], uy = p[b + 1] - p[a + 1], uz = p[b + 2] - p[a + 2];
+        double vx = p[c] - p[a], vy = p[c + 1] - p[a + 1], vz = p[c + 2] - p[a + 2];
+        double fx = uy * vz - uz * vy, fy = uz * vx - ux * vz, fz = ux * vy - uy * vx;
+        return fx * (n[a] + n[b] + n[c]) + fy * (n[a + 1] + n[b + 1] + n[c + 1]) + fz * (n[a + 2] + n[b + 2] + n[c + 2]);
+    }
+}

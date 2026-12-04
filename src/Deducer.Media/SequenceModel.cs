@@ -1,0 +1,46 @@
+using Newtonsoft.Json.Linq;
+
+namespace Deducer.Media;
+
+public sealed record SequenceKey(double T, double V, string Interp);
+
+/// <param name="Parent">Binding of the actor that owns this component.</param>
+/// <param name="ModelSource">Where the model came from: <c>level</c>, <c>blueprint</c>, or <c>name</c> (a guess from the file name).</param>
+/// <param name="Missing">Path of a model, level or actor that could not be read.</param>
+/// <param name="Assemble">False when the parts of this character are separate bindings, so no other parts must be added.</param>
+public sealed record SequenceBinding(string Id, string Name, string Kind, string? Parent, string? Model, string? ModelSource, string? Missing, bool Assemble);
+
+/// <param name="Reason"><c>locked</c> or <c>notFound</c>.</param>
+public sealed record SequenceMissing(string Path, string Reason);
+
+public sealed class SequenceSection
+{
+    public double Start { get; set; }
+    public double End { get; set; }
+    public string? Anim { get; set; }
+    public string? Model { get; set; }
+    public string? Binding { get; set; }
+    public string? Socket { get; set; }
+    public string? Sequence { get; set; }
+    /// <summary>Seconds into the clip, or for a shot seconds from the start of the inner sequence.</summary>
+    public double? StartOffset { get; set; }
+    public double? PlayRate { get; set; }
+    public Dictionary<string, List<SequenceKey>>? Channels { get; set; }
+}
+
+public sealed record SequenceTrack(string Id, string? Binding, string Type, string RawType, string Name, List<SequenceSection> Sections);
+
+public sealed record SequenceInfo(string Path, string Name, double Fps, double Start, double End, List<SequenceBinding> Bindings,
+    List<SequenceTrack> Tracks, List<SequenceMissing> Missing);
+
+/// <summary>What the reader needs from the game files. Packages are given as the JSON CUE4Parse writes for their exports.</summary>
+public interface ISequenceSource
+{
+    /// <summary>Exports of a package, or null when it cannot be read.</summary>
+    JArray? Exports(string packagePath);
+    PackageState State(string objectPath);
+    /// <summary>File path as the rest of the API uses it, or null when the file cannot be opened.</summary>
+    string? FilePath(string objectPath);
+    /// <summary>A model whose file name matches, or null.</summary>
+    string? ModelByName(string name);
+}

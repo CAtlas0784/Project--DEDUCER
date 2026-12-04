@@ -1,0 +1,462 @@
+import * as THREE from 'three'
+import { getBinary, type PartRole } from '@/lib/api'
+import { Container, type ArrayRef, type ModelJson, type MorphGroup } from './binary'
+import type { Clip } from './clip'
+import { buildMaterial } from './material'
+import { addClip, blendPose, clampScale, isIdentity, isLeft, mirrorName, mirrorOffset, newOffset, Pose, PoseEdits, resetOffset, sampleClip, sampleCurves, type EditKind, type Offset } from './pose'
+import type { TextureStore } from './textures'
+
+export type Part = {
+  path: string; role: PartRole; name: string; visible: boolean; lod: number
+  lods: { vertices: number; triangles: number }[]
+  morphs: { name: string; group: MorphGroup }[]
+  /** Material slots that have triangles. */
+  slots: { index: number; name: string; visible: boolean }[]
+}
+export type ModelFile = Container<ModelJson>
+export const loadModel = async (path: string, signal: AbortSignal): Promise<ModelFile> => new Container<ModelJson>(await getBinary('model', { path }, signal), 'DMDL')
+
+// Copies of one model, such as a prop used in many shots, share their buffers.
+const geometries = new WeakMap<ModelFile, Map<number, THREE.BufferGeometry>>()
+const users = new WeakMap<THREE.BufferGeometry, { count: number; forget: () => void }>()
+
+function acquireGeometry(file: ModelFile, lod: number, make: () => THREE.BufferGeometry) {
+  let lods = geometries.get(file)
+  if (!lods) geometries.set(file, (lods = new Map()))
+  let geometry = lods.get(lod)
+  if (!geometry) {
+    geometry = make()
+    lods.set(lod, geometry)
+    users.set(geometry, { count: 0, forget: () => lods.delete(lod) })
+  }
+  users.get(geometry)!.count++
+  return geometry
+}
+
+function releaseGeometry(geometry: THREE.BufferGeometry) {
+  const use = users.get(geometry)!
+  if (--use.count) return
+  use.forget()
+  geometry.dispose()
+}
+
+type LoadedPart = Part & {
+  json: ModelJson; file: Container<ModelJson>; skeleton: THREE.Skeleton | null
+  group: THREE.Group; materials: THREE.MeshStandardMaterial[]
+  /** Only the active LOD lives on the GPU. */
+  mesh: THREE.Mesh | THREE.SkinnedMesh | null
+}
+export type MasterBone = {
+  name: string; parent: number; node: THREE.Bone; children: number[]
+  /** Leaf under `node` that the mesh follows, so one bone can grow without its children. */
+  skin: THREE.Bone
+  /** 0-2: the local axis that runs along the bone. */
+  axis: number
+}
+export type Layer = { clip: Clip; time: number; weight: number }
+
+const matrix = new THREE.Matrix4(), position = new THREE.Vector3(), rotation = new THREE.Quaternion(), scale = new THREE.Vector3()
+
+/** A model made of one or more parts that share one skeleton by bone name. Also used for single static meshes. */
+export class Character {
+  readonly group = new THREE.Group()
+  parts: LoadedPart[] = []
+  bones: MasterBone[] = []
+  edits = new PoseEdits()
+  /** Keep each bone's length from the model; only the root and pelvis follow animated translation. */
+  keepLengths = false
+  private textures: TextureStore
+  private lengthMask = new Uint8Array()
+  private byName = new Map<string, number>()
+  private parents = new Int32Array()
+  private rest = new Pose(0)
+  private animated = new Pose(0)
+  private blend = new Pose(0)
+  private restWorld: { world: THREE.Quaternion; parent: THREE.Quaternion; position: THREE.Vector3 }[] = []
+  private clipMaps = new WeakMap<Clip, Int32Array>()
+  private morphValues = new Map<string, number>()
+
+  constructor(textures: TextureStore) { this.textures = textures }
+
+  /** Parts that fail to load are returned; it throws only when none loads. */
+  async load(parts: { path: string; role: PartRole }[], signal: AbortSignal, read = loadModel) {
+    const errors: { path: string; error: unknown }[] = []
+    const files = await Promise.all(parts.map(async (p) => {
+      try { return { ...p, file: await read(p.path, signal) } }
+      catch (error) { errors.push({ path: p.path, error }); return null }
+    }))
+    signal.throwIfAborted()
+    const loaded = files.filter((f) => f !== null)
+    if (!loaded.length) throw errors[0]?.error ?? new Error('no parts')
+    // The body decides the pose of bones that several parts share.
+    loaded.sort((x, y) => +(y.role === 'body') - +(x.role === 'body'))
+    for (const p of loaded) this.addBones(p.file.json)
+    this.finishSkeleton()
+    for (const p of loaded) {
+      const { json } = p.file
+      const materials = await Promise.all(json.materials.map((m) => buildMaterial(m, this.textures)))
+      const part: LoadedPart = {
+        path: p.path, role: p.role, name: json.name, visible: true, lod: -1, json, file: p.file, mesh: null, group: new THREE.Group(),
+        materials: materials.length ? materials : [new THREE.MeshStandardMaterial()],
+        lods: json.lods.map((l) => ({ vertices: l.vertexCount, triangles: l.index.count / 3 })),
+        slots: json.materials.flatMap((m, index) => (json.lods.some((l) => l.sections.some((s) => s.material === index && s.count)) ? [{ index, name: m.name, visible: true }] : [])),
+          morphs: (json.morphs ?? []).map(({ name, group }) => ({ name, group })),
+        skeleton: json.bones?.length ? this.partSkeleton(json) : null,
+      }
+      this.group.add(part.group)
+      this.parts.push(part)
+      if (signal.aborted) { this.dispose(); signal.throwIfAborted() }
+      try { this.setLod(part, 0) } catch (error) { errors.push({ path: p.path, error }) }
+    }
+    return errors
+  }
+
+  private addBones(json: ModelJson) {
+    json.bones?.forEach((b) => {
+      const key = b.name.toLowerCase()
+      if (this.byName.has(key)) return
+      const parent = b.parent < 0 ? -1 : this.byName.get(json.bones![b.parent].name.toLowerCase()) ?? -1
+      const node = new THREE.Bone()
+      node.name = b.name
+      node.position.fromArray(b.t)
+      node.quaternion.fromArray(b.r as [number, number, number, number]).normalize()
+      node.scale.fromArray(b.s)
+      const index = this.bones.length
+      const skin = new THREE.Bone()
+      node.add(skin)
+      this.bones.push({ name: b.name, parent, node, skin, axis: 0, children: [] })
+      this.byName.set(key, index)
+      if (parent < 0) this.group.add(node)
+      else {
+        this.bones[parent].node.add(node)
+        this.bones[parent].children.push(index)
+      }
+    })
+  }
+
+  private finishSkeleton() {
+    const n = this.bones.length
+    this.parents = Int32Array.from(this.bones, (b) => b.parent)
+    this.rest = new Pose(n)
+    this.animated = new Pose(n)
+    this.blend = new Pose(n)
+    this.lengthMask = Uint8Array.from(this.bones, (b) => +(b.parent >= 0 && !/^(root|pelvis|hips?)$/i.test(b.name)))
+    this.bones.forEach(({ node, parent }, i) => {
+      node.position.toArray(this.rest.t, i * 3)
+      node.quaternion.toArray(this.rest.r, i * 4)
+      node.scale.toArray(this.rest.s, i * 3)
+      const up = parent < 0 ? { world: new THREE.Quaternion(), position: new THREE.Vector3() } : this.restWorld[parent]
+      this.restWorld[i] = {
+        parent: up.world,
+        world: up.world.clone().multiply(node.quaternion),
+        position: node.position.clone().applyQuaternion(up.world).add(up.position),
+      }
+    })
+    this.animated.copy(this.rest)
+    this.findAxes()
+  }
+
+  /** The bone axis points at the child with the most bones below it; a leaf continues the line from its parent. */
+  private findAxes() {
+    const below = this.bones.map(() => 1)
+    for (let i = this.bones.length - 1; i >= 0; i--) if (this.bones[i].parent >= 0) below[this.bones[i].parent] += below[i]
+    const t = (k: number) => new THREE.Vector3().fromArray(this.rest.t, k * 3)
+    this.bones.forEach((bone, i) => {
+      const inverse = bone.node.quaternion.clone().invert()
+      const child = bone.children.filter((c) => t(c).length() > 1e-3).sort((x, y) => below[y] - below[x])[0]
+      const v = child !== undefined ? t(child) : t(i).applyQuaternion(inverse)
+      if (v.length() < 1e-4) v.set(0, 0, 0).setComponent(bone.parent < 0 ? 0 : this.bones[bone.parent].axis, 1).applyQuaternion(inverse)
+      const size = v.toArray().map(Math.abs)
+      bone.axis = size.indexOf(Math.max(...size))
+    })
+  }
+
+  /** Same bones for every part, but each part keeps the inverse of its own bind pose. */
+  private partSkeleton(json: ModelJson) {
+    const world: THREE.Matrix4[] = []
+    const inverses = json.bones!.map((b, i) => {
+      matrix.compose(position.fromArray(b.t), rotation.fromArray(b.r as [number, number, number, number]).normalize(), scale.fromArray(b.s))
+      world[i] = b.parent < 0 ? matrix.clone() : world[b.parent].clone().multiply(matrix)
+      return world[i].clone().invert()
+    })
+    return new THREE.Skeleton(json.bones!.map((b) => this.bones[this.boneIndex(b.name)].skin), inverses)
+  }
+
+  setLod(part: Part, lod: number) {
+    const p = part as LoadedPart
+    lod = Math.max(0, Math.min(lod, p.json.lods.length - 1))
+    if (lod === p.lod) return
+    const geometry = acquireGeometry(p.file, lod, () => this.geometry(p, lod))
+    this.freeMesh(p)
+    const skinned = p.skeleton && geometry.hasAttribute('skinIndex')
+    const mesh = skinned ? new THREE.SkinnedMesh(geometry, p.materials) : new THREE.Mesh(geometry, p.materials)
+    mesh.frustumCulled = false
+    if (mesh instanceof THREE.SkinnedMesh) mesh.bind(p.skeleton!, new THREE.Matrix4())
+    p.group.add(mesh)
+    p.mesh = mesh
+    p.lod = lod
+    this.applyMorphs()
+  }
+
+  private geometry(p: LoadedPart, index: number) {
+    const lod = p.json.lods[index], n = lod.vertexCount
+    const geometry = new THREE.BufferGeometry()
+    const set = (name: string, ref: ArrayRef | null | undefined, size: number) => {
+      if (ref) geometry.setAttribute(name, new THREE.BufferAttribute(p.file.array(ref, n * size), size))
+    }
+    set('position', lod.position, 3)
+    set('normal', lod.normal, 3)
+    lod.uvs?.slice(0, 4).forEach((ref, i) => set(i ? `uv${i}` : 'uv', ref, 2))
+    set('skinIndex', lod.skinIndex, 4)
+    set('skinWeight', lod.skinWeight, 4)
+    geometry.setIndex(new THREE.BufferAttribute(p.file.array(lod.index), 1))
+    for (const s of lod.sections) geometry.addGroup(s.first, s.count, Math.max(0, Math.min(s.material, p.materials.length - 1)))
+    if (!lod.normal) geometry.computeVertexNormals()
+    if (index === 0 && p.json.morphs?.length) {
+      geometry.morphTargetsRelative = true
+      geometry.morphAttributes.position = p.json.morphs.map((m) => {
+        const dense = new Float32Array(n * 3), ids = p.file.array(m.index), deltas = p.file.array(m.delta, m.index.count * 3)
+        for (let i = 0; i < ids.length; i++) for (let k = 0; k < 3; k++) dense[ids[i] * 3 + k] = deltas[i * 3 + k]
+        const attribute = new THREE.BufferAttribute(dense, 3)
+        attribute.name = m.name
+        return attribute
+      })
+    }
+    return geometry
+  }
+
+  private freeMesh(p: LoadedPart) {
+    if (!p.mesh) return
+    p.group.remove(p.mesh)
+    releaseGeometry(p.mesh.geometry)
+    p.mesh = null
+  }
+
+  /** Show and hide as `edits.hidden` says. */
+  applyVisible() {
+    const { hidden } = this.edits
+    for (const p of this.parts) {
+      p.visible = p.group.visible = !hidden.has(p.path)
+      for (const s of p.slots) s.visible = p.materials[s.index].visible = !hidden.has(`${p.path}|${s.index}`)
+    }
+  }
+  setHidden(key: string, hidden: boolean) {
+    if (hidden) this.edits.hidden.add(key)
+    else this.edits.hidden.delete(key)
+    this.edits.commit()
+  }
+  /** Make one slot glow, to show where it is. */
+  highlight(part: Part | null, index = -1) {
+    for (const p of this.parts) p.materials.forEach((m, i) => {
+      const on = p === part && i === index
+      if (on === !!m.userData.glow) return
+      m.userData.glow ??= on ? { color: m.emissive.getHex(), map: m.emissiveMap, intensity: m.emissiveIntensity } : null
+      if (on) { m.emissive.set(0x00c8ff); m.emissiveMap = null; m.emissiveIntensity = 0.7 }
+      else {
+        m.emissive.set(m.userData.glow.color)
+        m.emissiveMap = m.userData.glow.map
+        m.emissiveIntensity = m.userData.glow.intensity
+        m.userData.glow = null
+      }
+      m.needsUpdate = true
+    })
+  }
+  setWireframe(value: boolean) { for (const p of this.parts) for (const m of p.materials) m.wireframe = value }
+  boneIndex(name: string) { return this.byName.get(name.toLowerCase()) ?? -1 }
+
+  private clipMap(clip: Clip) {
+    let map = this.clipMaps.get(clip)
+    if (!map) this.clipMaps.set(clip, (map = Int32Array.from(clip.bones, (b) => this.boneIndex(b.name))))
+    return map
+  }
+  matchedBones(clip: Clip) { return this.clipMap(clip).reduce((n, i) => n + +(i >= 0), 0) }
+
+  /** Rest pose -> base clip -> crossfade -> additive layers -> user offsets -> bones and morphs. */
+  evaluate(base: Layer | null, previous: Layer | null = null, additive: Layer[] = []) {
+    const pose = this.animated.copy(this.rest)
+    const mask = this.keepLengths ? this.lengthMask : undefined
+    this.morphValues.clear()
+    if (base) {
+      sampleClip(base.clip, this.clipMap(base.clip), base.time, pose, mask)
+      sampleCurves(base.clip, base.time, base.weight, this.morphValues)
+    }
+    if (previous && base && base.weight < 1) {
+      this.blend.copy(this.rest)
+      sampleClip(previous.clip, this.clipMap(previous.clip), previous.time, this.blend, mask)
+      sampleCurves(previous.clip, previous.time, 1 - base.weight, this.morphValues)
+      blendPose(this.blend, pose, base.weight, pose)
+    }
+    for (const layer of additive) {
+      addClip(layer.clip, this.clipMap(layer.clip), layer.time, layer.weight, pose, this.parents)
+      sampleCurves(layer.clip, layer.time, layer.weight, this.morphValues)
+    }
+    this.writeBones()
+    this.applyMorphs()
+  }
+
+  /** Bones are always rebuilt from the animated pose, so offsets never accumulate. */
+  private writeBones() {
+    const { r, s } = this.animated
+    for (let i = 0; i < this.bones.length; i++) {
+      const { node, name, skin, axis } = this.bones[i]
+      this.basePosition(i, node.position)
+      skin.scale.set(1, 1, 1)
+      node.quaternion.fromArray(r, i * 4)
+      node.scale.fromArray(s, i * 3)
+      const o = this.edits.offsets.get(name)
+      if (o) {
+        node.position.add(o.t)
+        node.quaternion.multiply(o.r)
+        node.scale.multiply(o.s)
+        skin.scale.copy(o.l)
+        skin.scale.setComponent(axis, o.l.getComponent(axis) * o.len)
+      }
+    }
+  }
+
+  /** Animated position, moved along by the length edit of the parent. */
+  private basePosition(i: number, out: THREE.Vector3) {
+    out.fromArray(this.animated.t, i * 3)
+    const p = this.bones[i].parent
+    if (p < 0) return out
+    const { name, axis } = this.bones[p], len = this.edits.offsets.get(name)?.len ?? 1
+    return out.setComponent(axis, out.getComponent(axis) * len)
+  }
+
+  private applyMorphs() {
+    for (const p of this.parts) {
+      const influences = p.mesh?.morphTargetInfluences
+      if (!influences || p.lod !== 0) continue
+      p.morphs.forEach((m, i) => {
+        influences[i] = (this.morphValues.get(m.name.toLowerCase()) ?? 0) + (this.edits.morphs.get(m.name) ?? 0)
+      })
+    }
+  }
+
+  /** Turn a dragged local transform into an offset from the animated pose. */
+  setLocal(index: number, target: THREE.Object3D, only = false, both = false) {
+    const o = this.edits.offset(this.bones[index].name)
+    o.t.copy(target.position).sub(this.basePosition(index, position))
+    o.r.copy(rotation.fromArray(this.animated.r, index * 4).invert()).multiply(target.quaternion).normalize()
+    scale.fromArray(this.animated.s, index * 3)
+    const out = only ? o.l : o.s
+    for (let k = 0; k < 3; k++) out.setComponent(k, clampScale(target.scale.getComponent(k) / (scale.getComponent(k) || 1)))
+    if (both) this.mirrorBone(index)
+  }
+  /** What the scale gizmo should show for a bone. */
+  gizmoScale(index: number, only: boolean, out: THREE.Vector3) {
+    out.fromArray(this.animated.s, index * 3)
+    const o = this.edits.offsets.get(this.bones[index].name)
+    return o ? out.multiply(only ? o.l : o.s) : out
+  }
+
+  /** Change the edit of some bones, and of their twins when `both` is set. Commit separately. */
+  adjust(indices: readonly number[], change: (offset: Offset, bone: MasterBone) => void, both = false) {
+    for (const i of indices) {
+      const bone = this.bones[i], o = this.edits.offset(bone.name)
+      change(o, bone)
+      if (both) this.mirrorBone(i)
+      if (isIdentity(o)) this.edits.offsets.delete(bone.name)
+    }
+  }
+  /** World position of a bone; without one, the middle of the body. */
+  point(index: number, out: THREE.Vector3) {
+    this.group.updateMatrixWorld()
+    if (index < 0) index = this.bones.findIndex((b) => /^(pelvis|hips?)$/i.test(b.name))
+    if (index < 0 && this.bones.length) index = this.bones.reduce((best, b, i) => (b.children.length > this.bones[best].children.length ? i : best), 0)
+    return index < 0 ? this.bounds().getCenter(out).applyMatrix4(this.group.matrixWorld) : out.setFromMatrixPosition(this.bones[index].node.matrixWorld)
+  }
+  twin(index: number) {
+    const other = mirrorName(this.bones[index].name)
+    return other ? this.boneIndex(other) : -1
+  }
+  private mirrorBone(index: number) {
+    const j = this.twin(index), o = this.edits.offsets.get(this.bones[index].name)
+    if (j < 0 || !o) return
+    if (isIdentity(o)) this.edits.offsets.delete(this.bones[j].name)
+    else this.edits.offsets.set(this.bones[j].name, mirrorOffset(o, this.restWorld[index], this.restWorld[j], this.sideAxis()))
+  }
+  /** The bone and everything below it. */
+  branch(index: number): number[] { return [index, ...this.bones[index].children.flatMap((c) => this.branch(c))] }
+  reset(indices: readonly number[], kinds: readonly EditKind[] = ['t', 'r', 's'], both = false) {
+    const all = new Set(indices)
+    if (both) for (const i of indices) all.add(this.twin(i))
+    all.delete(-1)
+    this.adjust([...all], (o) => resetOffset(o, kinds))
+    this.edits.commit()
+  }
+  resetEvery(kinds: readonly EditKind[]) {
+    if (kinds.includes('s')) this.edits.size = 1
+    this.reset(this.bones.map((_, i) => i), kinds)
+  }
+
+  resetAll() {
+    this.edits.offsets.clear()
+    this.edits.morphs.clear()
+    this.edits.size = 1
+    this.edits.commit()
+  }
+
+  /** The left-right axis, measured from a pair of bones instead of assumed. */
+  private sideAxis() {
+    for (const [i, bone] of this.bones.entries()) {
+      const other = isLeft(bone.name) ? mirrorName(bone.name) : null
+      const j = other ? this.boneIndex(other) : -1
+      if (j < 0) continue
+      const d = this.restWorld[i].position.clone().sub(this.restWorld[j].position)
+      if (d.length() < 1e-3) continue
+      const size = d.toArray().map(Math.abs), k = size.indexOf(Math.max(...size))
+      return new THREE.Vector3(+(k === 0), +(k === 1), +(k === 2))
+    }
+    return new THREE.Vector3(1, 0, 0)
+  }
+
+  /** 'left' / 'right' copies that side onto the other; 'swap' flips the whole pose. */
+  mirror(source: 'left' | 'right' | 'swap') {
+    const axis = this.sideAxis()
+    const offsets = new Map<string, Offset>(), morphs = new Map<string, number>()
+    const takes = (name: string) => source === 'swap' || isLeft(name) === (source === 'left')
+    this.bones.forEach((bone, i) => {
+      const otherName = mirrorName(bone.name), j = otherName ? this.boneIndex(otherName) : -1
+      const offset = this.edits.offsets.get(bone.name) ?? newOffset()
+      if (isIdentity(offset)) return
+      if (j < 0) offsets.set(bone.name, source === 'swap' ? mirrorOffset(offset, this.restWorld[i], this.restWorld[i], axis) : offset)
+      else if (takes(bone.name)) {
+        if (source !== 'swap') offsets.set(bone.name, offset)
+        offsets.set(this.bones[j].name, mirrorOffset(offset, this.restWorld[i], this.restWorld[j], axis))
+      }
+    })
+    const names = new Map(this.parts.flatMap((p) => p.morphs).map((m) => [m.name.toLowerCase(), m.name]))
+    for (const name of names.values()) {
+      const other = names.get(mirrorName(name)?.toLowerCase() ?? ''), v = this.edits.morphs.get(name)
+      if (!v) continue
+      if (!other) morphs.set(name, v)
+      else if (takes(name)) {
+        if (source !== 'swap') morphs.set(name, v)
+        morphs.set(other, v)
+      }
+    }
+    this.edits.offsets = offsets
+    this.edits.morphs = morphs
+    this.edits.commit()
+  }
+
+  bounds() {
+    const box = new THREE.Box3()
+    for (const p of this.parts) {
+      const { min, max } = p.json.bounds
+      box.union(new THREE.Box3(new THREE.Vector3().fromArray(min), new THREE.Vector3().fromArray(max)))
+    }
+    return box
+  }
+
+  dispose() {
+    for (const p of this.parts) {
+      this.freeMesh(p)
+      p.skeleton?.dispose()
+      for (const m of p.materials) m.dispose()
+    }
+    this.parts = []
+    this.group.removeFromParent()
+  }
+}

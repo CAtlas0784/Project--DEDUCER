@@ -1,0 +1,275 @@
+import * as THREE from 'three'
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
+import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js'
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
+import type { Character } from './character'
+import { Navigator } from './navigator'
+
+export type Lighting = 'studio' | 'soft' | 'outdoor' | 'flat' | 'rim'
+export type GizmoMode = 'rotate' | 'translate' | 'scale'
+
+const presets: Record<Lighting, { env: number; key: number; fill: number; rim: number; ambient: number; color: number }> = {
+  studio: { env: 0.5, key: 2.4, fill: 0.7, rim: 1.4, ambient: 0, color: 0xfff4e6 },
+  soft: { env: 1, key: 0.6, fill: 0.4, rim: 0, ambient: 0.2, color: 0xffffff },
+  outdoor: { env: 0.45, key: 3.4, fill: 0.2, rim: 0, ambient: 0.35, color: 0xffe9c4 },
+  flat: { env: 0, key: 0, fill: 0, rim: 0, ambient: 3.1, color: 0xffffff },
+  rim: { env: 0.12, key: 0.5, fill: 0, rim: 5, ambient: 0, color: 0xcfe0ff },
+}
+
+/** Scene, camera and helpers; pages drive it through `onFrame`. */
+export class Viewport {
+  readonly renderer: THREE.WebGLRenderer
+  readonly scene = new THREE.Scene()
+  readonly camera = new THREE.PerspectiveCamera(40, 1, 0.01, 2000)
+  /** Set to render through a game camera. */
+  activeCamera: THREE.PerspectiveCamera | null = null
+  readonly orbit: OrbitControls
+  readonly gizmo: TransformControls
+  readonly nav: Navigator
+  onFrame: (delta: number) => void = () => {}
+  onPick: (bone: number) => void = () => {}
+  onDrag: () => void = () => {}
+  onDragEnd: () => void = () => {}
+
+  private host: HTMLElement
+  private grid = new THREE.GridHelper(10, 20, 0x55555c, 0x2c2c31)
+  private lights = { key: new THREE.DirectionalLight(), fill: new THREE.DirectionalLight(), rim: new THREE.DirectionalLight(), ambient: new THREE.AmbientLight() }
+  private helpers = new THREE.Group()
+  private lines: THREE.LineSegments<THREE.BufferGeometry, THREE.Material> | null = null
+  private points: THREE.Points<THREE.BufferGeometry, THREE.Material> | null = null
+  private skeletonOwner: Character | null = null
+  private selected = -1
+  private proxy = new THREE.Object3D()
+  private environment: THREE.WebGLRenderTarget
+  private observer: ResizeObserver
+  private timer = new THREE.Timer()
+  private down = { x: 0, y: 0 }
+  private gizmoWasUsed = false
+  private removeListeners: () => void
+
+  constructor(host: HTMLElement) {
+    this.host = host
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' })
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping
+    this.renderer.setClearColor(0x17171a, 1)
+    const canvas = this.renderer.domElement
+    canvas.style.cssText = 'display:block;width:100%;height:100%;touch-action:none'
+    host.append(canvas)
+
+    const pmrem = new THREE.PMREMGenerator(this.renderer), room = new RoomEnvironment()
+    this.environment = pmrem.fromScene(room, 0.04)
+    room.dispose()
+    pmrem.dispose()
+    this.scene.environment = this.environment.texture
+
+    const { key, fill, rim, ambient } = this.lights
+    key.position.set(2, 4, 4)
+    fill.position.set(-4, 2, 3)
+    rim.position.set(-2, 4, -5)
+    this.scene.add(key, fill, rim, ambient, this.grid, this.helpers)
+    this.setLighting('studio')
+
+    this.orbit = new OrbitControls(this.camera, canvas)
+    this.orbit.enableDamping = true
+    this.orbit.dampingFactor = 0.12
+    this.camera.position.set(1, 1.5, 4)
+    this.orbit.target.set(0, 1, 0)
+    this.nav = new Navigator(this.camera, this.orbit, canvas)
+    this.gizmo = new TransformControls(this.camera, canvas)
+    this.gizmo.setSpace('local')
+    this.gizmo.setSize(0.75)
+    this.helpers.add(this.gizmo.getHelper())
+    this.gizmo.addEventListener('dragging-changed', (e) => {
+      this.orbit.enabled = !e.value
+      this.gizmoWasUsed = true
+      if (!e.value) this.onDragEnd()
+    })
+    this.gizmo.addEventListener('objectChange', () => this.onDrag())
+
+    const down = (e: PointerEvent) => {
+      this.down = { x: e.clientX, y: e.clientY }
+      this.gizmoWasUsed = this.gizmo.dragging
+    }
+    const up = (e: PointerEvent) => {
+      if (e.button === 0 && !this.gizmoWasUsed && Math.hypot(e.clientX - this.down.x, e.clientY - this.down.y) < 4) this.pick(e)
+    }
+    canvas.addEventListener('pointerdown', down)
+    canvas.addEventListener('pointerup', up)
+    this.removeListeners = () => {
+      canvas.removeEventListener('pointerdown', down)
+      canvas.removeEventListener('pointerup', up)
+    }
+
+    this.observer = new ResizeObserver(() => this.resize())
+    this.observer.observe(host)
+    this.resize()
+    this.renderer.setAnimationLoop((time) => {
+      this.timer.update(time)
+      const delta = Math.min(this.timer.getDelta(), 0.1)
+      this.onFrame(delta)
+      if (!this.activeCamera) this.nav.update(delta)
+      this.render()
+    })
+  }
+
+  private resize() {
+    const { clientWidth: w, clientHeight: h } = this.host
+    if (!w || !h) return
+    this.renderer.setSize(w, h, false)
+    this.camera.aspect = w / h
+    this.camera.updateProjectionMatrix()
+  }
+
+  private render() {
+    if (!this.activeCamera) this.orbit.update()
+    this.updateSkeleton()
+    const camera = this.activeCamera ?? this.camera
+    if (camera.aspect !== this.camera.aspect) {
+      camera.aspect = this.camera.aspect
+      camera.updateProjectionMatrix()
+    }
+    this.renderer.render(this.scene, camera)
+  }
+
+  setLighting(name: Lighting) {
+    const p = presets[name]
+    this.scene.environmentIntensity = p.env
+    this.lights.key.intensity = p.key
+    this.lights.key.color.set(p.color)
+    this.lights.fill.intensity = p.fill
+    this.lights.rim.intensity = p.rim
+    this.lights.ambient.intensity = p.ambient
+  }
+  setGrid(visible: boolean) { this.grid.visible = visible }
+
+  /** Clip planes and grid for a scene of known size in metres. */
+  setRange(near: number, far: number) {
+    this.camera.near = near
+    this.camera.far = far
+    this.camera.updateProjectionMatrix()
+    this.grid.scale.setScalar(1)
+  }
+  frame(box: THREE.Box3) {
+    if (box.isEmpty()) return
+    const center = box.getCenter(new THREE.Vector3()), radius = Math.max(box.getSize(new THREE.Vector3()).length() / 2, 0.02)
+    const distance = radius / Math.sin(THREE.MathUtils.degToRad(this.camera.fov / 2)) / Math.min(1, this.camera.aspect)
+    this.camera.near = distance / 500
+    this.camera.far = distance * 100
+    this.camera.position.copy(center).add(new THREE.Vector3(0.3, 0.12, 1).normalize().multiplyScalar(distance))
+    this.camera.updateProjectionMatrix()
+    this.orbit.target.copy(center)
+    this.orbit.update()
+    this.grid.scale.setScalar(10 ** Math.round(Math.log10(radius)))
+    this.nav.setHome()
+  }
+
+  /** Compile shaders before the model enters the scene so the first frame does not stall. */
+  async show(object: THREE.Object3D) {
+    await this.renderer.compileAsync(object, this.camera, this.scene)
+    this.scene.add(object)
+  }
+
+  showSkeleton(character: Character | null) {
+    for (const item of [this.lines, this.points]) {
+      item?.removeFromParent()
+      item?.geometry.dispose()
+      item?.material.dispose()
+    }
+    this.lines = this.points = null
+    this.skeletonOwner = character
+    if (!character?.bones.length) return
+    const n = character.bones.length
+    const buffer = (count: number) => new THREE.BufferAttribute(new Float32Array(count * 3), 3)
+    const points = new THREE.BufferGeometry().setAttribute('position', buffer(n)).setAttribute('color', buffer(n))
+    const lines = new THREE.BufferGeometry().setAttribute('position', buffer(n * 2))
+    this.points = new THREE.Points(points, new THREE.PointsMaterial({ size: 6, sizeAttenuation: false, vertexColors: true, depthTest: false, transparent: true }))
+    this.lines = new THREE.LineSegments(lines, new THREE.LineBasicMaterial({ color: 0x38bdf8, depthTest: false, transparent: true, opacity: 0.6 }))
+    for (const item of [this.lines, this.points]) {
+      item.frustumCulled = false
+      item.renderOrder = 10
+      this.helpers.add(item)
+    }
+  }
+
+  private updateSkeleton() {
+    const { skeletonOwner: owner, points, lines } = this
+    if (!owner || !points || !lines) return
+    const p = points.geometry.attributes.position, c = points.geometry.attributes.color, l = lines.geometry.attributes.position
+    const v = new THREE.Vector3()
+    owner.group.updateMatrixWorld()
+    owner.bones.forEach(({ node, parent, name }, i) => {
+      v.setFromMatrixPosition(node.matrixWorld)
+      p.setXYZ(i, v.x, v.y, v.z)
+      l.setXYZ(i * 2, v.x, v.y, v.z)
+      if (parent >= 0) v.setFromMatrixPosition(owner.bones[parent].node.matrixWorld)
+      l.setXYZ(i * 2 + 1, v.x, v.y, v.z)
+      if (i === this.selected) c.setXYZ(i, 1, 0.6, 0.05)
+      else if (owner.edits.offsets.has(name)) c.setXYZ(i, 0.1, 0.8, 0.4)
+      else c.setXYZ(i, 0.8, 0.85, 0.9)
+    })
+    p.needsUpdate = c.needsUpdate = l.needsUpdate = true
+  }
+
+  private pick(e: PointerEvent) {
+    const owner = this.skeletonOwner
+    if (!owner) return
+    const rect = this.renderer.domElement.getBoundingClientRect(), v = new THREE.Vector3()
+    let best = -1, bestDistance = 12
+    owner.bones.forEach(({ node }, i) => {
+      v.setFromMatrixPosition(node.matrixWorld).project(this.activeCamera ?? this.camera)
+      if (v.z > 1) return
+      const d = Math.hypot(rect.left + ((v.x + 1) / 2) * rect.width - e.clientX, rect.top + ((1 - v.y) / 2) * rect.height - e.clientY)
+      if (d < bestDistance) { best = i; bestDistance = d }
+    })
+    if (best >= 0) this.onPick(best)
+  }
+
+  /** The gizmo moves a stand-in beside the bone, because the bone itself is rewritten every frame. */
+  select(character: Character | null, index: number) {
+    this.gizmo.detach()
+    this.proxy.removeFromParent()
+    this.selected = index
+    if (!character || index < 0) return
+    character.bones[index].node.parent!.add(this.proxy)
+    this.followBone(character, index)
+    this.gizmo.attach(this.proxy)
+  }
+  followBone(character: Character, index: number, only = false) {
+    if (this.gizmo.dragging || index < 0) return
+    const { node } = character.bones[index]
+    this.proxy.position.copy(node.position)
+    this.proxy.quaternion.copy(node.quaternion)
+    character.gizmoScale(index, only, this.proxy.scale)
+  }
+  get target() { return this.proxy }
+
+  screenshot() {
+    const grid = this.grid.visible
+    this.grid.visible = this.helpers.visible = false
+    this.renderer.setClearAlpha(0)
+    this.renderer.render(this.scene, this.activeCamera ?? this.camera)
+    const data = this.renderer.domElement.toDataURL('image/png')
+    this.grid.visible = grid
+    this.helpers.visible = true
+    this.renderer.setClearAlpha(1)
+    return data
+  }
+
+  dispose() {
+    this.renderer.setAnimationLoop(null)
+    this.removeListeners()
+    this.nav.dispose()
+    this.observer.disconnect()
+    this.showSkeleton(null)
+    this.gizmo.detach()
+    this.gizmo.dispose()
+    this.orbit.dispose()
+    this.grid.dispose()
+    this.environment.dispose()
+    this.timer.dispose()
+    this.renderer.dispose()
+    this.renderer.forceContextLoss()
+    this.renderer.domElement.remove()
+  }
+}

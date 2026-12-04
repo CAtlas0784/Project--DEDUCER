@@ -1,0 +1,261 @@
+import { get, getBinary, type CharacterInfo, type PartRole, type PoseData } from '@/lib/api'
+import { baseName, errorText } from '@/lib/util'
+import { Character, type Part } from './character'
+import { parseClip, type Clip } from './clip'
+import { Player } from './player'
+import { Vector3 } from 'three'
+import { TextureStore } from './textures'
+import { Viewport, type GizmoMode, type Lighting } from './viewport'
+
+type PartRef = { path: string; role: PartRole }
+
+/** State of the Models page. React re-reads it whenever `version` changes. */
+export class Studio {
+  readonly viewport: Viewport
+  readonly player = new Player()
+  character: Character | null = null
+  path = ''
+  loading = false
+  error = ''
+  /** Parts and textures that could not be loaded. */
+  problems: { path: string; error: string }[] = []
+  basePath = ''
+  selected = -1
+  mode: GizmoMode = 'rotate'
+  /** The scale gizmo changes one bone without its children. */
+  scaleOnly = false
+  /** Edits also reach the matching bone on the other side. */
+  symmetric = false
+  /** What the camera follows: nothing, the body, or one bone by name. */
+  lock: 'none' | 'body' | `bone:${string}` = 'body'
+  lighting: Lighting = 'studio'
+  grid = true
+  wireframe = false
+  showBones = true
+  version = 0
+  private parts: PartRef[] = []
+  private textures: TextureStore | null = null
+  private abort: AbortController | null = null
+  private animAbort: AbortController | null = null
+  private listeners = new Set<() => void>()
+
+  constructor(host: HTMLElement) {
+    this.viewport = new Viewport(host)
+    this.viewport.gizmo.setMode(this.mode)
+    this.viewport.onFrame = (delta) => {
+      const { character } = this
+      if (!character) return
+      const wasPlaying = this.player.playing
+      this.player.update(character, delta)
+      if (wasPlaying !== this.player.playing) this.changed()
+      character.group.scale.setScalar(character.edits.size)
+      this.viewport.followBone(character, this.selected, this.scaleOnly)
+    }
+    const point = new Vector3()
+    this.viewport.nav.follow = () => {
+      const { character, lock } = this
+      if (!character || lock === 'none') return null
+      const bone = lock === 'body' ? -1 : character.boneIndex(lock.slice(5))
+      return lock !== 'body' && bone < 0 ? null : character.point(bone, point)
+    }
+    this.viewport.onPick = (bone) => this.select(bone)
+    this.viewport.onDrag = () => { if (this.character && this.selected >= 0) this.character.setLocal(this.selected, this.viewport.target, this.scaleOnly, this.symmetric) }
+    this.viewport.onDragEnd = () => {
+      this.character?.edits.commit()
+      this.changed()
+    }
+  }
+
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener)
+    return () => { this.listeners.delete(listener) }
+  }
+  changed = () => {
+    this.character?.applyVisible()
+    this.version++
+    for (const l of this.listeners) l()
+  }
+
+  async open(path: string) {
+    const abort = this.begin(path)
+    const info = await get<CharacterInfo>('model/character', { path }, abort.signal).catch(() => null)
+    if (abort.signal.aborted) return
+    await this.build(info?.parts?.length ? info.parts : [{ path, role: 'body' }], abort)
+  }
+
+  /** Rebuild with one more or one fewer part; the pose and the animation stay. */
+  async setParts(parts: PartRef[]) {
+    const edits = this.character?.edits.data()
+    await this.build(parts, this.begin(this.path), edits)
+  }
+  addPart(path: string) {
+    if (!this.parts.some((p) => p.path === path)) return this.setParts([...this.parts, { path, role: 'other' }])
+  }
+  removePart(path: string) { return this.setParts(this.parts.filter((p) => p.path !== path)) }
+
+  private begin(path: string) {
+    this.abort?.abort()
+    const abort = (this.abort = new AbortController())
+    if (path !== this.path) {
+      this.animAbort?.abort()
+      this.player.play(null)
+      this.player.additive = []
+      this.basePath = ''
+    }
+    this.release()
+    this.path = path
+    this.loading = true
+    this.error = ''
+    this.problems = []
+    this.changed()
+    return abort
+  }
+
+  private async build(parts: PartRef[], abort: AbortController, edits?: PoseData) {
+    this.parts = parts
+    const textures = new TextureStore(this.viewport.renderer), character = new Character(textures)
+    try {
+      const failed = await character.load(parts, abort.signal)
+      if (edits) {
+        character.edits.restore(edits)
+      }
+      character.setWireframe(this.wireframe)
+      if (!edits) for (const part of character.parts) {
+        // Built-in weapons stand out in the rest pose, so they start hidden; the Parts tab shows them again.
+        const weapon = (name: string) => /weapon/i.test(name)
+        if (part.slots.some((x) => !weapon(x.name))) for (const x of part.slots) if (weapon(x.name)) character.edits.hidden.add(`${part.path}|${x.index}`)
+      }
+      character.edits.settle()
+      character.applyVisible()
+      character.evaluate(null)
+      await this.viewport.show(character.group)
+      abort.signal.throwIfAborted()
+      this.character = character
+      this.textures = textures
+      this.problems = [
+        ...failed.map((f) => ({ path: f.path, error: errorText(f.error) })),
+        ...[...textures.failed].map(([path, error]) => ({ path, error })),
+      ]
+      this.viewport.frame(character.bounds())
+      if (this.lock.startsWith('bone:') && character.boneIndex(this.lock.slice(5)) < 0) this.lock = 'body'
+      this.viewport.showSkeleton(this.showBones ? character : null)
+    } catch (error) {
+      character.dispose()
+      textures.dispose()
+      if (abort.signal.aborted) return
+      this.error = errorText(error)
+    }
+    this.loading = false
+    this.changed()
+  }
+
+  private release() {
+    this.select(-1)
+    this.viewport.showSkeleton(null)
+    this.character?.dispose()
+    this.textures?.dispose()
+    this.character = this.textures = null
+  }
+
+  select(bone: number) {
+    this.selected = bone
+    this.viewport.select(this.character, bone)
+    this.changed()
+  }
+  setMode(mode: GizmoMode) {
+    this.mode = mode
+    this.viewport.gizmo.setMode(mode)
+    this.changed()
+  }
+  setOption(change: { scaleOnly?: boolean; symmetric?: boolean }) {
+    Object.assign(this, change)
+    this.changed()
+  }
+  setLock(lock: Studio['lock']) {
+    this.lock = lock
+    const point = this.viewport.nav.follow()
+    if (point) this.viewport.nav.lookAt(point.clone())
+    this.changed()
+  }
+  /** Bring the selected bone, or the whole body, to the middle of the picture. */
+  focus() {
+    const { character, viewport } = this
+    if (!character) return
+    const bone = this.selected, size = character.bounds().getSize(new Vector3()).length() * character.edits.size
+    viewport.nav.lookAt(character.point(bone, new Vector3()), Math.max(size * (bone < 0 ? 1.5 : 0.35), 0.05))
+  }
+  setLighting(lighting: Lighting) {
+    this.lighting = lighting
+    this.viewport.setLighting(lighting)
+    this.changed()
+  }
+  setGrid(value: boolean) {
+    this.grid = value
+    this.viewport.setGrid(value)
+    this.changed()
+  }
+  setWireframe(value: boolean) {
+    this.wireframe = value
+    this.character?.setWireframe(value)
+    this.changed()
+  }
+  setShowBones(value: boolean) {
+    this.showBones = value
+    this.viewport.showSkeleton(value ? this.character : null)
+    this.changed()
+  }
+  setSlot(part: Part, index: number, visible: boolean) { this.edit((c) => c.setHidden(`${part.path}|${index}`, !visible)) }
+  setPart(part: Part, change: { visible?: boolean; lod?: number }) {
+    if (change.lod !== undefined) this.character?.setLod(part, change.lod)
+    if (change.visible !== undefined) this.character?.setHidden(part.path, !change.visible)
+    this.changed()
+  }
+
+  private async clip(path: string) {
+    const clip = parseClip(await getBinary('anim', { path }, this.animAbort?.signal))
+    if (this.character && !this.character.matchedBones(clip) && !clip.curves.length) throw new Error(`${baseName(path)}: no bone matches`)
+    return clip
+  }
+
+  async playBase(path: string) {
+    this.animAbort?.abort()
+    const abort = (this.animAbort = new AbortController())
+    const clip = await this.clip(path)
+    if (abort.signal.aborted) return
+    this.player.play(clip)
+    this.basePath = path
+    this.changed()
+  }
+  stop() {
+    this.player.play(null)
+    this.basePath = ''
+    this.changed()
+  }
+  async toggleAdditive(path: string) {
+    const { player } = this
+    if (player.additive.some((l) => l.path === path)) player.additive = player.additive.filter((l) => l.path !== path)
+    else {
+      const owner = this.path
+      const clip: Clip = await this.clip(path)
+      if (owner !== this.path || player.additive.some((l) => l.path === path)) return
+      player.additive = [...player.additive, { path, clip, weight: 1, time: 0 }]
+    }
+    this.changed()
+  }
+
+  /** Run one finished edit on the pose. */
+  edit(change: (character: Character) => void) {
+    if (!this.character) return
+    change(this.character)
+    this.changed()
+  }
+  undo = () => this.edit((c) => c.edits.undo())
+  redo = () => this.edit((c) => c.edits.redo())
+
+  dispose() {
+    this.abort?.abort()
+    this.animAbort?.abort()
+    this.release()
+    this.viewport.dispose()
+  }
+}

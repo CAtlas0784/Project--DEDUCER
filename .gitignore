@@ -1,0 +1,22 @@
+# Local settings (hold or point at the AES key) and anything taken from the game
+config/settings.json
+output/
+cache/
+*.pak
+*.ucas
+*.utoc
+*.usm
+*.uasset
+*.ubulk
+*.umap
+*.luac
+*.data
+
+
+bin/
+obj/
+node_modules/
+dist/
+*.user
+.vs/
+*.tsbuildinfo

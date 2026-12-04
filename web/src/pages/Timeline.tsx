@@ -1,0 +1,389 @@
+import { useEffect, useRef, useState, type PointerEvent } from 'react'
+import { useVirtualizer } from '@tanstack/react-virtual'
+import { Eye, EyeOff, Maximize2, Minimize2, Pause, Play, Redo2, SkipBack, Undo2, Video } from 'lucide-react'
+import { Vector3 } from 'three'
+import type { PageProps } from '@/App'
+import { asPage, get, type Page as Paging, type Section, type Sequence } from '@/lib/api'
+import { go, useDebounced, usePaged } from '@/lib/hooks'
+import { useLang } from '@/lib/lang'
+import { baseName, clock, cn, errorText, stem } from '@/lib/util'
+import { Badge, Button, Count, ListRow, Note, PagedList, Panel, SearchBox, Select, Spinner } from '@/ui'
+import { CameraBar, spots } from './models/CameraBar'
+import { cameraKey, typing } from '@/viewer/navigator'
+import { SequencePlayer, type Level } from '@/viewer/sequence'
+import { TextureStore } from '@/viewer/textures'
+import { Viewport } from '@/viewer/viewport'
+
+type Snapshot = { time: number; hidden: string[] }
+type Item = { path: string; name?: string }
+type Bar = { start: number; end: number; label: string; path?: string }
+type Lane = { key: string; label: string; type: string; depth: number; bars: Bar[]; binding?: string }
+
+const colors: Record<string, string> = {
+  animation: 'bg-emerald-500/50', transform: 'bg-sky-500/50', cameraCut: 'bg-amber-500/50', shot: 'bg-violet-500/50', visibility: 'bg-rose-500/40', float: 'bg-teal-500/40', attach: 'bg-orange-500/40',
+}
+const played = new Set(Object.keys(colors))
+
+function makeLanes(level: Level, depth = 0, prefix = '', map = (time: number) => time, from = -Infinity, to = Infinity): Lane[] {
+  const { sequence } = level
+  const names = new Map(sequence.bindings.map((b) => [b.id, b.name]))
+  const label = (s: Section, type: string) => {
+    if (type === 'cameraCut') return names.get(s.binding ?? '') ?? ''
+    const path = s.anim ?? s.sequence ?? s.model
+    return path ? stem(path) : ''
+  }
+  return sequence.tracks.flatMap((track, i) => {
+    const lane: Lane = {
+      key: `${prefix}${i}`, depth, type: track.type, binding: depth ? undefined : track.binding ?? undefined,
+      label: [names.get(track.binding ?? ''), track.name || track.rawType].filter(Boolean).join(' · '),
+      bars: track.sections.map((s) => ({ start: Math.max(from, map(s.start)), end: Math.min(to, map(s.end)), label: label(s, track.type), path: s.anim ?? s.sequence ?? undefined })).filter((b) => b.end > b.start),
+    }
+    if (track.type !== 'shot') return [lane]
+    const children = level.shots.flatMap(({ section, level: child }, n) => {
+      if (!child || !track.sections.includes(section)) return []
+      const toParent = (time: number) => map(section.start + (time - child.sequence.start - (section.startOffset ?? 0)) / (section.playRate || 1))
+      return makeLanes(child, depth + 1, `${prefix}${i}.${n}.`, toParent, Math.max(from, map(section.start)), Math.min(to, map(section.end)))
+    })
+    return [lane, ...children]
+  })
+}
+
+export default function Timeline({ params }: PageProps) {
+  const { t } = useLang()
+  const path = params.get('path') ?? ''
+  const host = useRef<HTMLDivElement>(null)
+  const viewport = useRef<Viewport>(null)
+  const clockRef = useRef({ time: 0, playing: false, speed: 1, gameCamera: true })
+  const [player, setPlayer] = useState<SequencePlayer | null>(null)
+  const [state, setState] = useState<{ error?: string; progress?: [number, number] }>({})
+  const [, render] = useState(0)
+  const refresh = () => render((n) => n + 1)
+  /** `name` or `name|bone`; kept as a name because every shot has its own copy of an actor. */
+  /** Only the picture and the transport. */
+  const [wide, setWide] = useState(false)
+  const [lock, setLock] = useState('none')
+  const history = useRef<{ past: Snapshot[]; future: Snapshot[] }>({ past: [], future: [] })
+
+  useEffect(() => {
+    const v = (viewport.current = new Viewport(host.current!))
+    return () => {
+      v.dispose()
+      viewport.current = null
+    }
+  }, [])
+
+  useEffect(() => {
+    const v = viewport.current
+    if (!v || !path) return
+    const abort = new AbortController(), textures = new TextureStore(v.renderer, 1024), p = new SequencePlayer(textures, abort.signal)
+    const c = clockRef.current
+    c.playing = false
+    history.current = { past: [], future: [] }
+    setLock('none')
+    setPlayer(null)
+    setState({ progress: [0, 1] })
+    void (async () => {
+      try {
+        const sequence = await get<Sequence>('sequence', { path }, abort.signal)
+        await p.load(sequence, (done, total) => { if (!abort.signal.aborted) setState({ progress: [done, total] }) })
+        c.time = sequence.start
+        p.evaluate(c.time)
+        await v.show(p.group)
+        abort.signal.throwIfAborted()
+        // The whole set can be 100 m wide with parked props, so start at the game camera or at one character.
+        v.setRange(0.03, 3000)
+        const seen = p.inView(p.camera ?? v.camera)
+        if (p.camera) v.nav.take(p.camera, Math.min(Math.max(seen?.distance ?? 3, 0.3), 12))
+        else {
+          const main = [...p.visible()].sort(([, a], [, b]) => b.character!.bones.length - a.character!.bones.length)[0]
+          const at = main && p.extent(main[0])
+          v.camera.position.set(1.2, 1.5, 4)
+          v.orbit.target.set(0, 1, 0)
+          if (at) v.nav.lookAt(at.middle, at.size * 1.5)
+        }
+        v.nav.setHome()
+        v.onFrame = (delta) => {
+          if (c.playing) {
+            c.time += delta * c.speed
+            if (c.time >= sequence.end) {
+              c.time = sequence.end
+              c.playing = false
+            }
+            refresh()
+          }
+          // The last section ends at `end`, so stay just inside it.
+          p.evaluate(Math.min(c.time, sequence.end - 1e-4))
+          v.activeCamera = c.gameCamera ? p.camera : null
+        }
+        setState({})
+        setPlayer(p)
+        window.deducer = { player: p, viewport: v, clock: c }
+      } catch (error) {
+        if (!abort.signal.aborted) setState({ error: errorText(error) })
+      }
+    })()
+    return () => {
+      abort.abort()
+      v.onFrame = () => {}
+      v.activeCamera = null
+      p.dispose()
+      textures.dispose()
+    }
+  }, [path])
+
+  const c = clockRef.current, root = player?.root
+  const seek = (time: number) => {
+    if (!root) return
+    c.time = Math.max(root.sequence.start, Math.min(root.sequence.end, time))
+    refresh()
+  }
+  const snapshot = (): Snapshot => ({ time: c.time, hidden: [...player!.hidden] })
+  const remember = () => {
+    const h = history.current
+    h.past = [...h.past.slice(-99), snapshot()]
+    h.future = []
+  }
+  const step = (from: 'past' | 'future', to: 'past' | 'future') => {
+    const s = player && history.current[from].pop()
+    if (!s) return
+    history.current[to].push(snapshot())
+    c.playing = false
+    c.time = s.time
+    player.hidden.clear()
+    for (const id of s.hidden) player.hidden.add(id)
+    refresh()
+  }
+  const undo = () => step('past', 'future'), redo = () => step('future', 'past')
+  const pointOf = (id: string, out: Vector3) => {
+    const [name, bone] = id.split('|'), actor = player?.visible().get(name)
+    return actor ? actor.character!.point(bone ? actor.character!.boneIndex(bone) : -1, out) : null
+  }
+  const free = () => {
+    if (!c.gameCamera) return
+    c.gameCamera = false
+    if (player?.camera) viewport.current?.nav.take(player.camera, Math.min(Math.max(player.inView(player.camera)?.distance ?? 3, 0.3), 12))
+    if (viewport.current) viewport.current.activeCamera = null
+  }
+  const lockTo = (id: string) => {
+    setLock(id)
+    const point = id !== 'none' && pointOf(id, new Vector3()), at = player?.extent(id.split('|')[0])
+    if (!point || !at) return
+    free()
+    viewport.current?.nav.lookAt(point, at.size * (id.includes('|') ? 0.4 : 1.3))
+  }
+  const actors = player ? [...player.visible()] : []
+  // Moving characters first; the list also holds props.
+  const people = actors.filter(([, a]) => a.character!.bones.length > 1).sort(([, a], [, b]) => b.character!.bones.length - a.character!.bones.length)
+  const focus = () => {
+    const v = viewport.current
+    if (!player || !v) return
+    const near = player.inView(v.activeCamera ?? v.camera)?.name
+    const name = lock !== 'none' ? lock : near ?? people[0]?.[0] ?? actors[0]?.[0], at = name && player.extent(name.split('|')[0])
+    if (!name || !at) return
+    free()
+    const part = name.includes('|') && pointOf(name, new Vector3())
+    v.nav.lookAt(part || at.middle, at.size * (part ? 0.4 : 1.3))
+    refresh()
+  }
+  const options = [
+    ...people.flatMap(([name, a]) => [[name, name], ...spots.filter(([bone]) => a.character!.boneIndex(bone) >= 0).map(([bone, th, en]) => [`${name}|${bone}`, `${name} · ${t(th, en)}`])]),
+    ...actors.filter(([, a]) => a.character!.bones.length <= 1).map(([name]) => [name, name]),
+  ]
+  // What the picture shows comes first, so L locks to it.
+  const seen = player && viewport.current && player.inView(viewport.current.activeCamera ?? viewport.current.camera)?.name
+  const first = seen ?? options[0]?.[0] ?? 'none'
+  if (lock !== 'none' && !options.some(([id]) => id === lock)) options.push([lock, lock.replace('|', ' · ')])
+  useEffect(() => {
+    const nav = viewport.current?.nav
+    if (!nav || lock === 'none') return
+    // While the actor is off screen the camera waits, and it catches up when the actor returns.
+    const point = new Vector3()
+    let known = false
+    nav.follow = () => {
+      if (pointOf(lock, point)) known = true
+      return known ? point : null
+    }
+    return () => { nav.follow = () => null }
+  }, [lock, player])
+  const keys = useRef<(e: KeyboardEvent) => void>(() => {})
+  keys.current = (e) => {
+    const nav = viewport.current?.nav
+    if (!nav || !player || typing(e)) return
+    if (e.ctrlKey && e.code === 'KeyZ') { e.preventDefault(); if (e.shiftKey) redo(); else undo() }
+    else if (e.ctrlKey && e.code === 'KeyY') { e.preventDefault(); redo() }
+    else if (cameraKey(e, nav, focus, () => lockTo(lock === 'none' ? first : 'none'))) refresh()
+    else if (e.code === 'KeyX' && !e.ctrlKey && !e.altKey) setWide(!wide)
+    else if (e.code === 'Space' && !(e.target as HTMLElement).matches('button, input')) { e.preventDefault(); play() }
+  }
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => keys.current(e)
+    addEventListener('keydown', key)
+    return () => removeEventListener('keydown', key)
+  }, [])
+  // Dragging the picture takes over from the game camera.
+  useEffect(() => {
+    const canvas = host.current!
+    let start: { x: number; y: number } | null = null
+    const down = (e: globalThis.PointerEvent) => { start = { x: e.clientX, y: e.clientY } }
+    const move = (e: globalThis.PointerEvent) => { if (start && e.buttons && Math.hypot(e.clientX - start.x, e.clientY - start.y) > 4) { start = null; takeOver.current() } }
+    const wheel = () => takeOver.current()
+    canvas.addEventListener('pointerdown', down, true)
+    canvas.addEventListener('pointermove', move, true)
+    canvas.addEventListener('wheel', wheel, { capture: true, passive: true })
+    return () => {
+      canvas.removeEventListener('pointerdown', down, true)
+      canvas.removeEventListener('pointermove', move, true)
+      canvas.removeEventListener('wheel', wheel, true)
+    }
+  }, [])
+  const takeOver = useRef(() => {})
+  takeOver.current = () => { if (player && c.gameCamera) { free(); refresh() } }
+  const play = () => {
+    if (root && !c.playing && c.time >= root.sequence.end) c.time = root.sequence.start
+    c.playing = !c.playing
+    refresh()
+  }
+  return (
+    <div className="flex h-full gap-2.5 p-3">
+      <div className={wide ? 'hidden' : 'flex min-h-0'}><SequenceList path={path} /></div>
+      <div className="flex min-w-0 flex-1 flex-col gap-2.5">
+        <div className="relative min-h-0 flex-[3] overflow-hidden rounded-xl bg-card">
+          <div ref={host} className="absolute inset-0" />
+          {player && viewport.current && <CameraBar nav={viewport.current.nav} lock={lock} options={options} onLock={lockTo} onFocus={focus} first={first} />}
+          {!path && <div className="pointer-events-none absolute inset-0"><Note>{t('เลือกไทม์ไลน์ทางซ้าย', 'Pick a timeline on the left')}</Note></div>}
+          {state.progress && <div className="absolute inset-0 flex flex-col items-center justify-center bg-card/80"><div className="h-8"><Spinner /></div><span className="pt-8 font-mono text-neutral-500">{state.progress.join(' / ')}</span></div>}
+          {state.error && <div className="absolute inset-0"><Note error>{state.error}</Note></div>}
+        </div>
+        {player && root && (
+          <>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button title={t('กลับต้น', 'To start')} icon={<SkipBack />} onClick={() => { remember(); seek(root.sequence.start) }} />
+              <Button variant="primary" title={c.playing ? t('หยุด', 'Pause') : t('เล่น', 'Play')} icon={c.playing ? <Pause /> : <Play />} onClick={play} />
+              <span className="font-mono text-neutral-300">{clock(c.time)} / {clock(root.sequence.end)} · {Math.round(c.time * root.sequence.fps)}</span>
+              <Select aria-label={t('ความเร็ว', 'Speed')} value={c.speed} onChange={(e) => { c.speed = +e.target.value; refresh() }}>
+                {[0.25, 0.5, 1, 2].map((s) => <option key={s} value={s}>{s}×</option>)}
+              </Select>
+              <Button title={t('ย้อนกลับ (Ctrl+Z)', 'Undo (Ctrl+Z)')} icon={<Undo2 />} disabled={!history.current.past.length} onClick={undo} />
+              <Button title={t('ทำซ้ำ (Ctrl+Y)', 'Redo (Ctrl+Y)')} icon={<Redo2 />} disabled={!history.current.future.length} onClick={redo} />
+              <Button active={c.gameCamera} icon={<Video />} onClick={() => { if (c.gameCamera) free(); else c.gameCamera = true; refresh() }}>{c.gameCamera ? t('กล้องเกม', 'Game camera') : t('กล้องอิสระ', 'Free camera')}</Button>
+              <Button active={wide} title={t('ขยายภาพ (X)', 'Large picture (X)')} icon={wide ? <Minimize2 /> : <Maximize2 />} onClick={() => setWide(!wide)}>{wide ? t('ย่อภาพ', 'Smaller') : t('ขยายภาพ', 'Larger')}</Button>
+              {wide && <input type="range" aria-label={t('เวลา', 'Time')} className="min-w-40 flex-1" min={root.sequence.start} max={root.sequence.end} step={0.001} value={c.time} onPointerDown={remember} onChange={(e) => seek(+e.target.value)} />}
+              {c.gameCamera && !player.camera && <span className="text-amber-300">{t('ช่วงนี้ไม่มีกล้องเกม', 'No game camera here')}</span>}
+            </div>
+            {!wide && <Lanes key={path} player={player} time={c.time} seek={seek} remember={remember} refresh={refresh} />}
+          </>
+        )}
+      </div>
+      {player && !wide && (
+        <Panel className="w-60 shrink-0">
+          <span className="font-semibold">{t('ไฟล์ที่ขาด', 'Missing files')} <Count value={player.missing.length} /></span>
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            {!player.missing.length && <Note>{t('ไม่มีไฟล์ขาด', 'Nothing is missing')}</Note>}
+            {player.missing.map((m) => (
+              <div key={m.path} className="mb-1 rounded-lg bg-well p-2" title={m.path}>
+                <Badge tone={m.reason === 'locked' ? 'red' : 'amber'}>{m.reason === 'locked' ? t('ล็อก', 'Locked') : m.reason === 'notFound' ? t('ไม่พบ', 'Not found') : m.reason}</Badge>
+                <div className="mt-1 break-all text-neutral-300">{baseName(m.path)}</div>
+              </div>
+            ))}
+          </div>
+          <p className="text-[11px] text-neutral-500">{t('แทร็กสีเทาแสดงเวลาอย่างเดียว ยังไม่เล่น', 'Grey tracks show their time only; they do not play')}</p>
+        </Panel>
+      )}
+    </div>
+  )
+}
+
+function SequenceList({ path }: { path: string }) {
+  const { t } = useLang()
+  const [text, setText] = useState('')
+  const q = useDebounced(text)
+  const data = usePaged<Item>(async (offset, limit, signal) => {
+    const page = asPage(await get<Item[] | Paging<Item>>('sequences', { q, offset, limit }, signal))
+    // A host that ignores paging sends the whole list.
+    return page.items.length > limit ? { total: page.items.length, items: page.items.slice(offset, offset + limit) } : page
+  }, [q])
+  return (
+    <Panel className="w-60 shrink-0">
+      <SearchBox value={text} onChange={setText} placeholder={t('ค้นหาไทม์ไลน์', 'Search timelines')} />
+      <PagedList data={data} empty={t('ไม่พบไทม์ไลน์', 'No timelines')} render={(s) => (
+        <ListRow active={s.path === path} title={s.path} onClick={() => go('timeline', { path: s.path })}><span className="truncate">{s.name ?? stem(s.path)}</span></ListRow>
+      )} />
+      <Count value={data.total} />
+    </Panel>
+  )
+}
+
+const labelWidth = 190, rowHeight = 24
+
+function Lanes({ player, time, seek, remember, refresh }: { player: SequencePlayer; time: number; seek: (time: number) => void; remember: () => void; refresh: () => void }) {
+  const { t } = useLang()
+  const { start, end } = player.root.sequence, length = Math.max(0.1, end - start)
+  const [lanes] = useState(() => makeLanes(player.root))
+  const [zoom, setZoom] = useState(() => Math.max(1, Math.min(200, 800 / length)))
+  const scroller = useRef<HTMLDivElement>(null)
+  const rows = useVirtualizer({ count: lanes.length, getScrollElement: () => scroller.current, estimateSize: () => rowHeight, overscan: 10 })
+  const zoomBy = (factor: number, anchor: number) => setZoom((z) => {
+    const next = Math.max(0.5, Math.min(1000, z * factor)), el = scroller.current
+    if (el) requestAnimationFrame(() => { el.scrollLeft += anchor * (next / z - 1) })
+    return next
+  })
+  useEffect(() => {
+    const el = scroller.current!
+    const wheel = (e: WheelEvent) => {
+      if (!e.ctrlKey) return
+      e.preventDefault()
+      zoomBy(Math.exp(-e.deltaY / 300), e.clientX - el.getBoundingClientRect().left - labelWidth + el.scrollLeft)
+    }
+    el.addEventListener('wheel', wheel, { passive: false })
+    return () => el.removeEventListener('wheel', wheel)
+  }, [])
+  const scrub = (e: PointerEvent<HTMLDivElement>) => {
+    if (!e.buttons) return
+    e.currentTarget.setPointerCapture(e.pointerId)
+    seek(start + (e.clientX - e.currentTarget.getBoundingClientRect().left) / zoom)
+  }
+  const width = length * zoom
+  const step = [0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60, 300].find((s) => s * zoom >= 60) ?? 600
+  const x = (time - start) * zoom
+  const toggle = (id: string) => {
+    remember()
+    if (!player.hidden.delete(id)) player.hidden.add(id)
+    refresh()
+  }
+  return (
+    <div className="flex min-h-0 flex-[2] flex-col gap-1">
+      <label className="flex items-center gap-2 text-neutral-500">{t('ซูม', 'Zoom')} <input type="range" className="w-40" min={-0.7} max={3} step={0.01} value={Math.log10(zoom)} onChange={(e) => setZoom(10 ** +e.target.value)} /> Ctrl + {t('ล้อเมาส์', 'wheel')}</label>
+      <div ref={scroller} className="relative min-h-0 flex-1 overflow-auto rounded-xl bg-well select-none">
+        <div className="relative" style={{ width: labelWidth + width + 40, height: rows.getTotalSize() + 24 }}>
+          <div className="sticky top-0 z-20 flex h-6 bg-[#1f1f23]">
+            <div className="sticky left-0 z-10 shrink-0 bg-[#1f1f23]" style={{ width: labelWidth }} />
+            <div role="slider" aria-label={t('เวลา', 'Time')} aria-valuenow={time} aria-valuemin={start} aria-valuemax={end} tabIndex={0} className="relative cursor-ew-resize touch-none" style={{ width }} onPointerDown={(e) => { remember(); scrub(e) }} onPointerMove={scrub}
+              onKeyDown={(e) => { const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (d) { e.preventDefault(); seek(time + d / (player.root.sequence.fps || 30)) } }}>
+              {Array.from({ length: Math.min(2000, Math.floor(length / step) + 1) }, (_, i) => (
+                <span key={i} className="absolute top-0 h-full border-l border-white/10 pl-1 font-mono text-[10px] leading-6 text-neutral-500" style={{ left: i * step * zoom }}>{+(start + i * step).toFixed(2)}</span>
+              ))}
+            </div>
+          </div>
+          <div className="pointer-events-none absolute top-0 bottom-0 z-[15] w-px bg-rose-400" style={{ left: labelWidth + x }} />
+          {rows.getVirtualItems().map((row) => {
+            const lane = lanes[row.index], hidden = !!lane.binding && player.hidden.has(lane.binding)
+            return (
+              <div key={lane.key} className="absolute left-0 flex w-full border-b border-white/[.03]" style={{ top: row.start + 24, height: rowHeight }}>
+                <div className="sticky left-0 z-10 flex shrink-0 items-center gap-1 bg-chrome pr-1" style={{ width: labelWidth, paddingLeft: 8 + lane.depth * 12 }} title={lane.label}>
+                  <span className={cn('min-w-0 flex-1 truncate text-[11px]', played.has(lane.type) ? 'text-neutral-300' : 'text-neutral-600')}>{lane.label}</span>
+                  {lane.binding && <button type="button" aria-label={hidden ? t('แสดง', 'Show') : t('ซ่อน', 'Hide')} className="text-neutral-500 hover:text-white" onClick={() => toggle(lane.binding!)}>{hidden ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}</button>}
+                </div>
+                <div className="relative" style={{ width }}>
+                  {lane.bars.map((b, i) => (
+                    <div key={i} title={`${b.label || lane.label} (${b.start.toFixed(2)}–${b.end.toFixed(2)})`} className={cn('absolute top-0.5 bottom-0.5 truncate rounded px-1 text-[10px] leading-5', colors[lane.type] ?? 'bg-neutral-700/60 text-neutral-400', hidden && 'opacity-30')}
+                      style={{ left: Math.max(0, b.start - start) * zoom, width: Math.max(2, (Math.min(b.end, end) - Math.max(b.start, start)) * zoom - 1) }}>{b.label}</div>
+                  ))}
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      </div>
+    </div>
+  )
+}

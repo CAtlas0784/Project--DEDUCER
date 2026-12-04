@@ -1,0 +1,115 @@
+using System.Text;
+using System.Text.Json;
+using Deducer.Core.Archives;
+using Deducer.Core.Config;
+using Deducer.Core.Tables;
+using Deducer.Core.Video;
+using Deducer.Media;
+
+namespace Deducer.App;
+
+/// <summary>Answers every <c>api/</c> route. The game is opened once, in the background.</summary>
+internal sealed class Backend : IDisposable
+{
+    private sealed record ExportRequest(string[]? Paths, string Kind, string? Anim = null);
+    private sealed record LanguageChange(string? Language);
+
+    private readonly Task<GameServices> _services;
+
+    public Backend(string root)
+    {
+        _services = Task.Run(() => GameServices.Open(root));
+        // The first scan of a game version takes a while, so it starts before anyone opens the page.
+        _services.ContinueWith(t => { t.Result.Media.Models(limit: 1); t.Result.Media.Anims(limit: 1); },
+            TaskContinuationOptions.OnlyOnRanToCompletion);
+    }
+
+    public async Task<Reply> Handle(Request request, string route)
+    {
+        GameServices services;
+        try { services = await _services; }
+        catch (Exception e)
+        {
+            return route == "status"
+                ? Reply.Json(new { ready = false, gameDir = "", version = "", counts = new Counts(0, 0, 0, 0, 0), error = e.Message })
+                : Reply.Error(503, e.Message);
+        }
+        try { return Run(services, request, route); }
+        catch (VideoEncryptedException e) { return Reply.Json(new { error = e.Message, encrypted = true }, 422); }
+        catch (FileNotFoundException e) { return Reply.Error(404, e.Message); }
+        catch (Exception e) when (e is ArgumentException or ConfigException or JsonException) { return Reply.Error(400, e.Message); }
+        catch (Exception e) when (e is TextureException or StaticMeshFormatException or SkeletalMeshException or AnimException or InvalidDataException)
+        {
+            return Reply.Error(422, e.Message);
+        }
+        catch (Exception e) { return Reply.Error(500, $"{e.GetType().Name}: {e.Message}"); }
+    }
+
+    private static Reply Run(GameServices s, Request request, string route)
+    {
+        string? Text(string name) => request.Query.GetValueOrDefault(name) is { Length: > 0 } v ? v : null;
+        string Need(string name) => Text(name) ?? throw new ArgumentException($"missing parameter: {name}");
+        int? Number(string name) => Text(name) is not { } v ? null : int.TryParse(v, out var n) && n >= 0 ? n : throw new ArgumentException($"not a number: {name}");
+        T Body<T>() => JsonSerializer.Deserialize<T>(request.Body, Reply.JsonOptions) ?? throw new ArgumentException("missing body");
+        var (q, offset, limit) = (Text("q"), Number("offset") ?? 0, Math.Min(Number("limit") ?? 200, 5000));
+
+        switch (request.Method, route)
+        {
+            case ("GET", "status"):
+                return Reply.Json(new { ready = true, gameDir = s.Library.GameDir, version = s.Library.Version, counts = s.Library.Counts });
+            case ("GET", "files"): return Reply.Json(s.Library.Search(q, Text("ext"), Text("dir"), Number("patch"), offset, limit));
+            case ("GET", "locked"):
+                return Reply.Json(new { packs = s.Library.SearchLocked(q), knownNames = GameLibrary.KnownLockedNames(s.Settings.OutputDir, q, 0, 5000) });
+            case ("GET", "raw"): return Reply.Bytes(s.Library.Read(Need("path"), Number("patch")));
+            case ("POST", "export"):
+                var export = Body<ExportRequest>();
+                return Reply.Json(s.Export(export.Paths ?? [], export.Kind, export.Anim));
+
+            case ("GET", "tables"): return Reply.Json(s.Tables.List(q, offset, limit));
+            case ("GET", "table"): return Reply.Json(s.Tables.Page(Need("path"), Number("patch"), offset, limit, q));
+            case ("GET", "text"): return Reply.Json(TextPage(s.Tables, Text("lang") ?? "th", q, offset, limit));
+            case ("GET", "text/languages"): return Reply.Json(s.Tables.Languages.DistinctBy(l => l.Lang).OrderBy(l => l.Lang, StringComparer.Ordinal));
+            case ("GET", "patches"): return Reply.Json(s.Patches.List());
+            case ("GET", "patchdiff"): return Reply.Json(s.Patches.Diff(Need("path"), Number("patch") ?? throw new ArgumentException("missing parameter: patch")));
+            case ("GET", "protocol/commands"): return Reply.Json(s.Protocol.Commands(q));
+            case ("GET", "protocol/files"): return Reply.Json(s.Protocol.Files);
+            case ("GET", "protocol/file"): return Reply.Bytes(Encoding.UTF8.GetBytes(s.Protocol.Text(Need("path"))), "text/plain; charset=utf-8");
+
+            case ("GET", "models"): return Reply.Json(s.Media.Models(q, Text("kind"), offset, limit));
+            case ("GET", "model"): return Reply.Bytes(s.Media.Model(Need("path")));
+            case ("GET", "model/character"): return Reply.Json(s.Media.Character(Need("path")));
+            case ("GET", "texture"): return Reply.Bytes(s.Media.Texture(Need("path"), Number("maxSize") ?? 0));
+            case ("GET", "texture.png"): return Reply.Bytes(s.Media.TexturePng(Need("path"), Number("maxSize") ?? 0), "image/png");
+            case ("GET", "anims"): return Reply.Json(s.Media.Anims(Text("model"), q, offset, limit));
+            case ("GET", "anim"): return Reply.Bytes(s.Media.Anim(Need("path")));
+            case ("GET", "sequences"): return Reply.Json(s.Media.Sequences(q, offset, limit));
+            case ("GET", "sequence"): return Reply.Bytes(s.Media.Sequence(Need("path")), "application/json; charset=utf-8");
+            case ("GET", "videos"): return Reply.Json(s.Videos.List());
+            case ("GET", "video"): return Reply.Ranged(s.Videos.Webm(Need("path")), "video/webm", request.Range);
+
+            case ("GET", "settings"): return Reply.Json(s.Settings.View());
+            case ("PUT", "settings"): return Reply.Json(s.Settings.Update(new SettingsUpdate(Body<LanguageChange>().Language)));
+            case ("POST", "cache/clear"): return Reply.Json(new { freedBytes = s.Media.ClearCache() });
+
+            case ("GET", "poses") when Text("name") is { } name:
+                return s.Poses.Get(Need("model"), name) is { } pose ? Reply.Json(pose) : Reply.Error(404, "no such pose");
+            case ("GET", "poses"): return Reply.Json(s.Poses.List(Text("model")));
+            case ("PUT", "poses"): return Reply.Json(s.Poses.Put(Need("model"), Need("name"), Body<JsonElement>()));
+            case ("DELETE", "poses"):
+                return s.Poses.Delete(Need("model"), Need("name")) ? Reply.Json(new { deleted = true }) : Reply.Error(404, "no such pose");
+        }
+        return Reply.Error(404, $"no such route: {request.Method} {route}");
+    }
+
+    private static object TextPage(TableService tables, string lang, string? q, int offset, int limit)
+    {
+        var page = tables.Text(lang, q, offset, limit);
+        TableColumn Column(string name, string type) => new(name, type, false, "");
+        return new { name = lang, schema = "", columns = new[] { Column("table", "string"), Column("id", "uint64"), Column("text", "string") }, total = page.Total, rows = page.Items };
+    }
+
+    public void Dispose()
+    {
+        if (_services.IsCompletedSuccessfully) _services.Result.Library.Dispose();
+    }
+}
