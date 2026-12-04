@@ -403,18 +403,22 @@ function SequenceList({ path }: { path: string }) {
   const [role, setRole] = useState(() => localStorage.getItem('deducer.timelineRole') ?? 'scene')
   const [sound, setSound] = useState('')
   const [info, setInfo] = useState<Omit<TimelinePage, 'items' | 'total'> | null>(null)
-  const [poll, setPoll] = useState(0)
+  // Flips once when the background work is done; only then is the list loaded again.
+  const [ready, setReady] = useState(false)
   const q = useDebounced(text)
   const data = usePaged<TimelineItem>(async (offset, limit, signal) => {
     const page = await get<TimelinePage>('timelines', { q, group, role, sound, offset, limit }, signal)
     if (offset === 0) setInfo(page)
     return page
-  }, [q, group, role, sound, poll])
-  // Parts and sound are worked out in the background; ask again until they are done.
+  }, [q, group, role, sound, ready])
+  // Parts and sound are worked out in the background. Ask with a one-row page, so the list stays put (and does not
+  // flash) while waiting.
   useEffect(() => {
     if (!info || info.ready) return
-    const timer = setTimeout(() => setPoll((n) => n + 1), 3000)
-    return () => clearTimeout(timer)
+    const timer = setInterval(() => {
+      get<TimelinePage>('timelines', { limit: 1 }).then((p) => { if (p.ready) setReady(true) }).catch(() => {})
+    }, 3000)
+    return () => clearInterval(timer)
   }, [info])
   const keep = (key: string, set: (v: string) => void) => (v: string) => { localStorage.setItem(key, v); set(v) }
   const groups = info?.groups ?? []

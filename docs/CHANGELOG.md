@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.1 (2026-12-05)
+
+- Export video stops with the reason, instead of saving a silent video, when none of the sound can be decoded (usually because no vgmstream is set in `audio_decoder`).
+- The Timeline list no longer flashes every 3 seconds while each scene's sound is still being counted; it reloads once when the count is done.
+
 ## 0.6.0 (2026-12-04)
 
 - Timeline: Export video saves the whole timeline as MP4 (H.264 and AAC) into `output/videos`, at 720p to 4K and 24, 30 or 60 fps, through the camera in use and with the sound that is switched on. Frames are drawn one by one rather than captured while playing, so none are dropped; a 22-second scene at 720p takes about 5 seconds. Encoding runs inside WebView2 (WebCodecs, with mediabunny writing the MP4), so no ffmpeg is needed.

@@ -111,6 +111,9 @@ export class CuePlayer {
     this.resume()
     for (const cue of this.cues) this.load(cue)
     await Promise.all([...this.loading.values()])
+    // Say why, rather than save a silent video: usually no sound decoder (vgmstream) is set up.
+    const wanted = this.cues.filter((c) => c.readable && c.path && !this.muted.has(c.kind))
+    if (wanted.length && !wanted.some((c) => this.buffers.get(c.path!))) throw new Error(this.errors.values().next().value ?? 'no sound could be decoded')
     const ctx = new OfflineAudioContext(2, Math.max(1, Math.ceil((to - from) * rate)), rate)
     for (const cue of this.cues) {
       const buffer = cue.path ? this.buffers.get(cue.path) : null, begin = this.start(cue)
