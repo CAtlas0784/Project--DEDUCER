@@ -15,6 +15,8 @@ namespace Deducer;
 internal sealed record GameServices(DeducerSettings Settings, GameLibrary Library, TableService Tables, PatchService Patches,
     ProtocolService Protocol, VideoService Videos, Exporter Exporter, PoseStore Poses, MediaService Media, AudioService Audio)
 {
+    public TimelineCatalog Timelines { get; } = new(Media, Audio);
+
     public static GameServices Open(string root)
     {
         var settings = DeducerSettings.Load(root);

@@ -99,6 +99,9 @@ public sealed class AudioService(GameLibrary library, TableService tables, WemDe
     }
 
     /// <summary>Sound of a sequence, from the dialogue graph whose event keys fit the sequence's events best.</summary>
+    /// <summary>Sequences the game plays by id (<c>DT_SPSequenceConfig</c>), as game file paths.</summary>
+    public IReadOnlyCollection<string> Scenes => SequenceConfigs().Keys;
+
     public CueSheet SequenceCues(string sequenceFile, IReadOnlyList<SequenceEvent> events, double start, double fps, string? voice, string? textLang)
     {
         var ids = SequenceConfigs().GetValueOrDefault(sequenceFile) ?? [];

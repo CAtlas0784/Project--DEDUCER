@@ -25,7 +25,8 @@ export type ExportResult = { written: string[]; errors: { path: string; error: s
 export type PoseInfo = { model: string; name: string; saved: string }
 export type PartRole = 'body' | 'face' | 'hair' | 'hat' | 'other'
 export type CharacterInfo = { parts: { path: string; role: PartRole }[]; skeleton: string }
-export type AnimItem = { path: string; name: string; duration: number; frames: number; additive: 'none' | 'local' | 'mesh' | boolean | null }
+/** `timeline`: the scene this clip plays in and where, when it is part of one. */
+export type AnimItem = { path: string; name: string; duration: number; frames: number; additive: 'none' | 'local' | 'mesh' | boolean | null; timeline?: { scene: string; at: number } | null }
 export type VideoItem = { path: string; name?: string; size?: number; encrypted?: boolean }
 export type Settings = { language: 'th' | 'en'; outputDir: string; cacheDir: string; cacheBytes: number }
 export type Key = { t: number; v: number | boolean; interp?: string }

@@ -20,7 +20,7 @@ A Windows app for browsing the files of your own Silver Palace install: tables, 
 | Patch diff | See row by row what each patch added, removed or changed |
 | Protocol | Search the commands and message definitions used with the server |
 | Models | View characters with their weapons and items, play animations, move and resize every bone including the face, save poses, export glTF |
-| Timeline | Play cutscenes with voice, music and sound effects, through the game camera or a free camera |
+| Timeline | Play cutscenes with voice, music and sound effects, through the game camera or a free camera. Scenes the game plays are kept apart from their parts, with the sound each has |
 | Videos | Play cutscene videos with their voices (the game's video files are silent) |
 | Sound | Listen to sound effects, music and voice lines in 4 languages |
 

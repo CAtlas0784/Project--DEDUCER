@@ -51,9 +51,10 @@ Read-only viewer for a local Silver Palace install. .NET 10 backend, React + thr
 | GET `model?path=` | binary DMDL (below) |
 | GET `model/character?path=` | `{parts:[{path,role:'body'\|'face'\|'hair'\|'hat'\|'other'}], skeleton}` auto-assembly |
 | GET `texture?path=&maxSize=` | binary DTEX (below); `texture.png?path=` PNG |
-| GET `anims?model=&q=&offset=&limit=` | `{total, items:[{path,name,duration,frames,additive}]}` compatible with that model's skeleton |
+| GET `anims?model=&q=&offset=&limit=` | `{total, items:[{path,name,duration,frames,additive,timeline}]}` compatible with that model's skeleton; `timeline` is `{scene, at}` when a scene plays the clip |
 | GET `anim?path=` | binary DANM |
 | GET `sequences?q=` / `sequence?path=` | list / JSON (below) |
+| GET `timelines?q=&group=&role=&sound=&offset=&limit=` | `{ready, lockedScenes, total, groups, items:[{path,name,group,role,hero,scene,at,sound}]}`. `role` is `scene` (listed in `DT_SPSequenceConfig`), `part` (reached through a scene's shot tracks) or `other`. Parts and sound counts are built once in the background; `ready` says when |
 | GET `videos`, `video?path=` | list / WebM bytes with Range support, or 422 `{error,encrypted:true}` |
 | GET `audio/status` | `{decoder, voices}` |
 | GET `audio/events?q=`, `audio/voices?q=` | pages of Wwise events with their media / voice lines with a file per language |

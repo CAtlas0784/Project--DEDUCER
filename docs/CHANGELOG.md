@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0 (2026-12-04)
+
+- The Timeline list shows the scenes the game plays (from its sequence table) by default, grouped by folder: story chapter, character show, ultimate, character creation, team. Shots and layers inside a scene, and other working files, are a choice away.
+- Each scene shows which sound it has (voice, music, effects, and how many are locked), and the list can be filtered by it. The hero version of a scene is marked H. Scenes the game plays but whose files are locked are counted.
+- On the Models page, a clip used in a scene is marked, and a button opens that scene on the Timeline at the moment the clip starts.
+- The first time on a new game version, sorting the timelines takes a few minutes in the background; the list works meanwhile.
+
 ## 0.3.0 (2026-12-04)
 
 - Sound. Sequences hold no sound tracks; their sound comes from the dialogue graph that the sequence's own event keys drive. Timelines now play its voices, music state and sound effects in step with the clock, with a lane per kind, mute per lane, and a voice language (Chinese, English, Japanese, Korean).

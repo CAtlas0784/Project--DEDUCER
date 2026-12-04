@@ -44,3 +44,10 @@ public interface ISequenceSource
     /// <summary>A model whose file name matches, or null.</summary>
     string? ModelByName(string name);
 }
+
+/// <summary>A place in a scene: the scene's file and seconds on its clock.</summary>
+public sealed record SceneLink(string Scene, double At);
+
+/// <param name="Parts">Inner sequences by file.</param>
+/// <param name="Anims">Clips by file.</param>
+public sealed record SceneMap(Dictionary<string, SceneLink> Parts, Dictionary<string, SceneLink> Anims);

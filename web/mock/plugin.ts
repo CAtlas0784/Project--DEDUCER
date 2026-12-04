@@ -114,6 +114,13 @@ const routes: Record<string, Handler> = {
   ], q, (a) => a.name) : { total: 0, items: [] }),
   anim: (q) => new Binary(found(danm(name(q.get('path')!)), q.get('path'))),
   sequences: (q) => page(Object.values(sequences).map((s) => ({ path: s.path, name: s.name })), q, (s) => s.name),
+  // Every mock sequence is a scene the game plays; the first one has a voice line.
+  timelines: (q) => ({
+    ready: true, lockedScenes: 1, groups: [{ name: 'Chapter000', scenes: Object.keys(sequences).length, all: Object.keys(sequences).length }],
+    ...page(Object.values(sequences).map((s, i) => ({ path: s.path, name: s.name, group: 'Chapter000', role: 'scene', hero: false,
+      sound: { voice: i === 0 ? 1 : 0, sound: 0, music: 0, locked: 0 } }))
+      .filter((s) => !q.get('role') || s.role === q.get('role')).filter((s) => q.get('sound') !== 'voice' || s.sound.voice > 0), q, (s) => s.name),
+  }),
   sequence: (q) => found(sequences[q.get('path')!], q.get('path')),
   videos: () => ['intro', 'locked'].map((n) => ({ path: `Mock/Movie/${n}.usm`, name: n, size: 5e6 })),
   video: (q) => {

@@ -83,9 +83,12 @@ internal sealed class Backend : IDisposable
             case ("GET", "model/character"): return Reply.Json(s.Media.Character(Need("path")));
             case ("GET", "texture"): return Reply.Bytes(s.Media.Texture(Need("path"), Number("maxSize") ?? 0));
             case ("GET", "texture.png"): return Reply.Bytes(s.Media.TexturePng(Need("path"), Number("maxSize") ?? 0), "image/png");
-            case ("GET", "anims"): return Reply.Json(s.Media.Anims(Text("model"), q, offset, limit));
+            case ("GET", "anims"):
+                var anims = s.Media.Anims(Text("model"), q, offset, limit);
+                return Reply.Json(new { anims.Total, Items = anims.Items.Select(a => new { a.Path, a.Name, a.Duration, a.Frames, a.Additive, a.Skeleton, a.Error, Timeline = s.Timelines.ForAnim(a.Path) }) });
             case ("GET", "anim"): return Reply.Bytes(s.Media.Anim(Need("path")));
             case ("GET", "sequences"): return Reply.Json(s.Media.Sequences(q, offset, limit));
+            case ("GET", "timelines"): return Reply.Json(s.Timelines.Page(q, Text("group"), Text("role"), Text("sound"), offset, limit));
             case ("GET", "sequence"): return Reply.Bytes(s.Media.Sequence(Need("path")), "application/json; charset=utf-8");
             case ("GET", "videos"): return Reply.Json(s.Videos.List());
             case ("GET", "video"): return Reply.Ranged(s.Videos.Webm(Need("path")), "video/webm", request.Range);

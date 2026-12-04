@@ -122,6 +122,46 @@ public sealed class MediaService
         return (info.Start, info.Fps, events);
     }
 
+    /// <summary>
+    /// Where each inner sequence and clip plays in the given scenes: the scene and the scene time of its first use.
+    /// Scenes are walked through their shot tracks three levels deep; ones that cannot be read are left out.
+    /// </summary>
+    public SceneMap MapScenes(IReadOnlyCollection<string> scenes)
+    {
+        var key = string.Join("|", scenes.Order(StringComparer.OrdinalIgnoreCase));
+        return System.Text.Json.JsonSerializer.Deserialize<SceneMap>(_cache.GetOrAdd("index", "scenes:" + key,
+            () => System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(BuildSceneMap(scenes), Container.Json)), Container.Json)!;
+    }
+
+    private SceneMap BuildSceneMap(IReadOnlyCollection<string> scenes)
+    {
+        var parts = new Dictionary<string, SceneLink>(StringComparer.OrdinalIgnoreCase);
+        var anims = new Dictionary<string, SceneLink>(StringComparer.OrdinalIgnoreCase);
+        void Walk(string path, string scene, Func<double, double> toScene, int depth)
+        {
+            SequenceInfo info;
+            try { info = System.Text.Json.JsonSerializer.Deserialize<SequenceInfo>(Sequence(path), Container.Json)!; }
+            // One unreadable sequence must not hide the rest of the scene.
+            catch (Exception e) when (e is not OutOfMemoryException) { return; }
+            foreach (var section in info.Tracks.SelectMany(t => t.Sections))
+            {
+                if (section.Anim is { } anim && _packages.FilePath(anim) != null) anims.TryAdd(anim, new SceneLink(scene, toScene(section.Start)));
+                if (section.Sequence is not { } inner || _packages.FilePath(inner) == null || depth >= 3) continue;
+                if (!parts.TryAdd(inner, new SceneLink(scene, toScene(section.Start)))) continue;
+                var rate = section.PlayRate is > 0 ? section.PlayRate.Value : 1;
+                var (start, offset) = (section.Start, section.StartOffset ?? 0);
+                double innerStart;
+                try { innerStart = System.Text.Json.JsonSerializer.Deserialize<SequenceInfo>(Sequence(inner), Container.Json)!.Start; }
+                catch (Exception e) when (e is not OutOfMemoryException) { continue; }
+                Walk(inner, scene, t => toScene(start + (t - innerStart - offset) / rate), depth + 1);
+            }
+        }
+        foreach (var scene in scenes.Order(StringComparer.OrdinalIgnoreCase))
+            if (_packages.FilePath(scene) != null) Walk(scene, scene, t => t, 0);
+        foreach (var scene in scenes) parts.Remove(scene);
+        return new SceneMap(parts, anims);
+    }
+
     public SequenceInfo ReadSequence(string path) => new SequenceReader(new Source(this)).Read(Canonical(path));
 
     /// <summary>Binary glTF with embedded PNG textures. A clip is added when it is not additive.</summary>
