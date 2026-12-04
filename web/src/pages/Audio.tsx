@@ -56,7 +56,7 @@ function EventView({ item }: { item: AudioEventItem }) {
       <div className="font-semibold">{item.name}</div>
       <div className="break-all text-[11px] text-neutral-500">{item.group}{item.duration > 0 && ` · ${item.duration.toFixed(2)} s`}</div>
       {item.media.length === 0 && <Note>{t('อีเวนต์นี้ไม่มีไฟล์เสียงของตัวเอง (เช่น เปลี่ยนสถานะหรือหยุดเสียง)', 'This event has no sound file of its own (it changes a state or stops a sound)')}</Note>}
-      {item.media.map((m) => <Clip key={m.path} label={m.name} path={m.path} readable={m.readable} />)}
+      {item.media.map((m) => <Clip key={m.path} label={m.name} path={m.path} readable={m.readable} reason={m.reason} />)}
     </div>
   )
 }
@@ -70,13 +70,13 @@ function VoiceView({ line }: { line: VoiceLine }) {
   )
 }
 
-function Clip({ label, path, readable }: { label: string; path: string | null; readable: boolean }) {
+function Clip({ label, path, readable, reason }: { label: string; path: string | null; readable: boolean; reason?: string | null }) {
   const { t } = useLang()
   return (
-    <div className="flex items-center gap-2 rounded-lg bg-well p-2" title={path ?? ''}>
+    <div className="flex items-center gap-2 rounded-lg bg-well p-2" title={reason ? `${path ?? ''} — ${reason}` : (path ?? '')}>
       <span className="w-40 shrink-0 truncate text-neutral-300">{label}</span>
       {readable && path ? <audio controls preload="none" src={url('audio/wav', { path })} className="h-8 min-w-0 flex-1" />
-        : <Badge tone="red">{t('อยู่ในแพ็กที่ล็อก', 'In a locked pack')}</Badge>}
+        : <Badge tone="red" title={reason ?? undefined}>{t('อยู่ในแพ็กที่ล็อก', 'In a locked pack')}</Badge>}
       {path && <span className="hidden truncate font-mono text-[10px] text-neutral-600 xl:block">{baseName(path)}</span>}
     </div>
   )

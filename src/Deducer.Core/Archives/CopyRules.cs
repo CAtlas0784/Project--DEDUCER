@@ -3,7 +3,7 @@ using System.Text.RegularExpressions;
 namespace Deducer.Core.Archives;
 
 /// <summary>One stored copy of a file, described by the archive it sits in.</summary>
-public sealed record CopyInfo(int Patch, string Version, string Package, string Archive, long Size);
+public sealed record CopyInfo(int Patch, string Version, string Package, string Archive, long Size, string ArchivePath = "");
 
 /// <summary>Pure rules for patch numbers, versions, duplicates and locked packs.</summary>
 public static partial class CopyRules

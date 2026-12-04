@@ -17,6 +17,12 @@
 
 ## 0.4.0 (2026-12-04)
 
+- Automatic pipeline (`PipelineOrchestrator`) starting on launch: auto-detects the game folder (saved setting, registry/launcher config, standard paths) with a native Folder Picker fallback, scans `.pak`/`.utoc/.ucas` containers, auto-loads `locked_known_names.tsv`, discovers and validates multi-GUID keys, extracts and verifies outputs under `output/Library/SilverPalace/<Build>/Extracted/`, and supports incremental fingerprints, checkpoints, low-disk preflight, and Pause/Resume/Cancel/Retry.
+- New beginner-friendly **Home** (`#/home`) and **Library** (`#/library`) pages, plus **Advanced Diagnostics** (`#/diagnostics`) for container inspection, Key GUID mapping, run history, redacted logs, and diagnostic report export.
+- Upgraded **Needs attention / Locked** (`#/locked`): full paginated/virtualized Known Asset Browser (`57,568` rows) with Container/Category/Status filters, copy actions, atomic TSV importer with build-mismatch detection, and secure key import.
+- Multi-GUID key discovery and local per-user Windows DPAPI keystore (`crypt32.dll`, zero new NuGet packages) validated with `IAesVfsReader.TestAesKey` and redacted from logs and reports.
+- Timeline, Audio, and MCP (`status`, `find kind="locked"`, `info`) now distinguish `KNOWN_PATH_ONLY`, `KEY_MISSING`, `INDEX_LOCKED`, and `FILE_MISSING` without crashing or showing fake previews.
+- Expanded Asset Inspector & 3D Viewers (Rounds 3–4): full-asset inspection (`GET asset/inspect`), read-only Lua 5.4 bytecode disassembler, interactive 3D Material previewer with real character/model target selection, 3D PhysicsAsset collision shape viewer, full-screen **World Scene** (`#/world`) `.umap` explorer, Animation resolver (`#/models` + skeleton-only rig fallback), Texture2DArray slice viewer, and Wwise SoundBank (`audio/bank-wem`) / Niagara / binary asset inspection.
 - The Timeline list shows the scenes the game plays (from its sequence table) by default, grouped by folder: story chapter, character show, ultimate, character creation, team. Shots and layers inside a scene, and other working files, are a choice away.
 - Each scene shows which sound it has (voice, music, effects, and how many are locked), and the list can be filtered by it. The hero version of a scene is marked H. Scenes the game plays but whose files are locked are counted.
 - On the Models page, a clip used in a scene is marked, and a button opens that scene on the Timeline at the moment the clip starts.

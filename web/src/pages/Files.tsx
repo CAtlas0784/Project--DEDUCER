@@ -1,11 +1,15 @@
 import { useMemo, useState } from 'react'
-import { Download, ExternalLink } from 'lucide-react'
+import { Download } from 'lucide-react'
 import type { PageProps } from '@/App'
-import { get, request, send, url, type ExportResult, type FileItem, type Page as Paging, type PatchInfo } from '@/lib/api'
-import { go, useDebounced, useLoad, usePaged } from '@/lib/hooks'
+import {
+  get, request, send,
+  type ExportResult, type FileItem, type Page as Paging, type PatchInfo,
+} from '@/lib/api'
+import { useDebounced, useLoad, usePaged } from '@/lib/hooks'
 import { useLang } from '@/lib/lang'
 import { baseName, bytes, errorText, num } from '@/lib/util'
 import { Badge, Button, Count, Grid, Input, Note, Page, Panel, PatchBadges, SearchBox, Select, Spinner, toast, type Column } from '@/ui'
+import AssetInspectorPanel from '@/ui/AssetInspectorPanel'
 
 /** Shared by the pages that offer an export button. */
 export function useExport() {
@@ -72,7 +76,14 @@ export default function Files({ params }: PageProps) {
         {data.loading ? <Spinner /> : !data.total && !data.error ? <Note>{t('ไม่พบไฟล์', 'No files found')}</Note>
           : <Grid columns={columns} data={data} onSelect={(i) => setSelected(data.row(i) ?? null)} isSelected={(f) => f.path === selected?.path} />}
       </div>
-      {selected && <Preview key={selected.path} file={selected} exporter={exporter} />}
+      {selected && (
+        <FilesInspector
+          key={selected.path}
+          file={selected}
+          exporter={exporter}
+          onNavigate={(nextPath) => setSelected({ path: nextPath, size: 0, ext: nextPath.split('.').pop() ?? '', patches: [] })}
+        />
+      )}
     </Page>
   )
 }
@@ -94,37 +105,56 @@ function decode(data: Uint8Array) {
   return new TextDecoder().decode(data)
 }
 
-function Preview({ file, exporter }: { file: FileItem; exporter: ReturnType<typeof useExport> }) {
+function FilesInspector({
+  file,
+  exporter,
+  onNavigate,
+}: {
+  file: FileItem
+  exporter: ReturnType<typeof useExport>
+  onNavigate: (nextPath: string) => void
+}) {
   const { t } = useLang()
   const [patch, setPatch] = useState('')
-  const [badImage, setBadImage] = useState(false)
   const name = baseName(file.path)
-  const image = file.ext === 'uasset' && /^t_/i.test(name) && !badImage
   const tooBig = file.size > limit
-  const content = useLoad(image || tooBig ? null : async (signal) => {
+  const legacyContent = useLoad(patch === '' || tooBig ? null : async (signal) => {
     const data = new Uint8Array(await (await request('raw', { path: file.path, patch }, { signal })).arrayBuffer())
     return textTypes.has(file.ext) ? decode(data).slice(0, 300_000) : hex(data)
-  }, [file.path, patch, image])
-  const target = file.ext === 'data' ? 'tables' : file.ext === 'usm' ? 'videos' : /^(sm|sk)_/i.test(name) ? 'models' : /^ls_/i.test(name) ? 'timeline' : null
+  }, [file.path, file.ext, patch, tooBig])
+
+  if (patch === '') {
+    return (
+      <div className="flex shrink-0 flex-col gap-1.5">
+        {file.patches.length > 1 && (
+          <Select aria-label={t('แพตช์', 'Patch')} value={patch} onChange={(e) => setPatch(e.target.value)}>
+            <option value="">{t('เวอร์ชันล่าสุด (On-Demand Inspector)', 'Latest (On-Demand Inspector)')}</option>
+            {file.patches.map((p) => <option key={`${p.patch}${p.package}`} value={p.patch}>{p.patch ? p.version : 'base'}</option>)}
+          </Select>
+        )}
+        <AssetInspectorPanel
+          path={file.path}
+          patches={file.patches}
+          exporter={exporter}
+          onNavigateAsset={onNavigate}
+        />
+      </div>
+    )
+  }
+
   return (
     <Panel className="w-96 shrink-0">
       <div className="break-all" title={file.path}>{name} <Badge>{bytes(file.size)}</Badge></div>
       <div className="flex flex-wrap gap-1.5">
         <Button loading={exporter.busy} icon={<Download />} onClick={() => void exporter.run([file.path], 'raw')}>{t('ส่งออก', 'Export')}</Button>
-        {file.ext === 'data' && <Button onClick={() => void exporter.run([file.path], 'json')}>JSON</Button>}
-        {image && <Button onClick={() => void exporter.run([file.path], 'png')}>PNG</Button>}
-        {target && <Button icon={<ExternalLink />} onClick={() => go(target, { path: file.path })}>{t('เปิด', 'Open')}</Button>}
-        {file.patches.length > 1 && <Select aria-label={t('แพตช์', 'Patch')} value={patch} onChange={(e) => setPatch(e.target.value)}>
+        <Select aria-label={t('แพตช์', 'Patch')} value={patch} onChange={(e) => setPatch(e.target.value)}>
           <option value="">{t('ล่าสุด', 'Latest')}</option>
           {file.patches.map((p) => <option key={`${p.patch}${p.package}`} value={p.patch}>{p.patch ? p.version : 'base'}</option>)}
-        </Select>}
+        </Select>
       </div>
-      {image ? <div className="flex min-h-0 flex-1 items-center justify-center rounded-lg bg-well bg-[repeating-conic-gradient(#222_0_25%,#181818_0_50%)] bg-size-[16px_16px]">
-        <img src={url('texture.png', { path: file.path, maxSize: 1024 })} alt={name} className="max-h-full max-w-full object-contain" onError={() => setBadImage(true)} />
-      </div>
-        : tooBig ? <Note>{t('ไฟล์ใหญ่เกินจะแสดง ส่งออกแทนได้', 'Too big to preview; export it instead')}</Note>
-          : content.loading ? <Spinner /> : content.error ? <Note error>{content.error}</Note>
-            : <pre className="min-h-0 flex-1 overflow-auto rounded-lg bg-well p-2 font-mono text-[10px] leading-4 text-neutral-300">{content.data}</pre>}
+      {tooBig ? <Note>{t('ไฟล์ใหญ่เกินจะแสดง ส่งออกแทนได้', 'Too big to preview; export it instead')}</Note>
+        : legacyContent.loading ? <Spinner /> : legacyContent.error ? <Note error>{legacyContent.error}</Note>
+          : <pre className="min-h-0 flex-1 overflow-auto rounded-lg bg-well p-2 font-mono text-[10px] leading-4 text-neutral-300">{legacyContent.data}</pre>}
     </Panel>
   )
 }

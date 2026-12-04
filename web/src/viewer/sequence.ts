@@ -79,7 +79,7 @@ type Actor = {
   transform: Section[]; animation: Section[]; visibility: Section[]; attach: Section[]; floats: Track[]
 }
 export type Level = { sequence: Sequence; actors: Map<string, Actor>; cuts: Section[]; shots: { section: Section; level: Level | null }[]; group: THREE.Group }
-export type Missing = { path: string; reason: string }
+export type Missing = { path: string; reason: string; status?: string | null; container?: string | null; detail?: string | null }
 
 const at = (sections: Section[], time: number) => sections.findLast((s) => time >= s.start && time < s.end)
 const innerTime = (s: Section, time: number) => (time - s.start) * (s.playRate || 1) + (s.startOffset ?? 0)
@@ -115,12 +115,12 @@ export class SequencePlayer {
     this.signal.throwIfAborted()
   }
 
-  private miss(path: string, reason: string) {
-    if (!this.missing.some((m) => m.path === path)) this.missing.push({ path, reason })
+  private miss(path: string, reason: string, status?: string | null, container?: string | null, detail?: string | null) {
+    if (!this.missing.some((m) => m.path === path)) this.missing.push({ path, reason, status, container, detail })
   }
 
   private async level(sequence: Sequence, parent: THREE.Group, track: (job: Promise<unknown>) => void, open: Set<string>): Promise<Level> {
-    for (const m of sequence.missing ?? []) this.miss(m.path, m.reason)
+    for (const m of sequence.missing ?? []) this.miss(m.path, m.reason, m.status, m.container, m.detail)
     const level: Level = { sequence, actors: new Map(), cuts: [], shots: [], group: new THREE.Group() }
     parent.add(level.group)
     for (const binding of sequence.bindings) {

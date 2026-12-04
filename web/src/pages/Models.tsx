@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Camera, Download, FolderOpen, Grid3x3, Move, Plus, Redo2, RotateCcw, RotateCw, Scaling, Spline, SquareDashed, Undo2 } from 'lucide-react'
 import type { PageProps } from '@/App'
-import { get, type ModelItem, type Page as Paging } from '@/lib/api'
-import { go, useDebounced, usePaged } from '@/lib/hooks'
+import { get, type AnimResolveResult, type ModelItem, type Page as Paging } from '@/lib/api'
+import { go, useDebounced, useLoad, usePaged } from '@/lib/hooks'
 import { useLang } from '@/lib/lang'
 import { bytes, download, stem } from '@/lib/util'
 import { Badge, Button, Count, ListRow, Note, PagedList, Panel, SearchBox, Select, Spinner, Tabs } from '@/ui'
@@ -18,6 +18,7 @@ import { StudioCamera } from './models/CameraBar'
 import { PartsPanel } from './models/Parts'
 import { PosePanel } from './models/Poses'
 import { ShapePanel } from './models/Shape'
+import { ResolvedAnimPanel } from './models/ResolvedAnimPanel'
 
 type Tab = 'anim' | 'bones' | 'shape' | 'face' | 'poses' | 'parts'
 const hasEdits = (e: PoseEdits) => e.size !== 1 || e.offsets.size > 0 || e.morphs.size > 0
@@ -25,11 +26,19 @@ const none = () => () => {}
 
 export default function Models({ params }: PageProps) {
   const path = params.get('path') ?? ''
+  const animAsset = params.get('anim') ?? params.get('montage') ?? params.get('blendspace') ?? params.get('skeleton') ?? ''
   const host = useRef<HTMLDivElement>(null)
   const [studio, setStudio] = useState<Studio | null>(null)
   const [tab, setTab] = useState<Tab>('anim')
+  const [targetModel, setTargetModel] = useState('')
+  const autoPlayedRef = useRef('')
   const { t } = useLang()
   useSyncExternalStore(studio?.subscribe ?? none, () => studio?.version ?? 0)
+
+  const resolvedAnim = useLoad(
+    animAsset ? (signal) => get<AnimResolveResult>('anim/resolve', { path: animAsset }, signal) : null,
+    [animAsset],
+  )
 
   useEffect(() => {
     const s = new Studio(host.current!)
@@ -37,7 +46,45 @@ export default function Models({ params }: PageProps) {
     window.deducer = { studio: s }
     return () => s.dispose()
   }, [])
-  useEffect(() => { if (path) void studio?.open(path) }, [studio, path])
+
+  useEffect(() => {
+    autoPlayedRef.current = ''
+    setTargetModel('')
+    if (animAsset) setTab('anim')
+  }, [animAsset])
+
+  useEffect(() => {
+    const r = resolvedAnim.data
+    if (!r) return
+    const next = targetModel || path || r.compatibleModels[0]?.path ||
+      (r.canUseSkeletonRigFallback && r.skeletonFilePath ? `skelrig:${r.skeletonFilePath}` : '')
+    if (next && next !== targetModel) setTargetModel(next)
+  }, [resolvedAnim.data, path, targetModel])
+
+  useEffect(() => {
+    if (!studio) return
+    if (animAsset && targetModel) {
+      if (studio.path !== targetModel) void studio.open(targetModel)
+      return
+    }
+    if (path && studio.path !== path) void studio.open(path)
+  }, [studio, path, animAsset, targetModel])
+
+  useEffect(() => {
+    const r = resolvedAnim.data
+    if (!studio || !r || studio.loading || !studio.character || studio.path !== targetModel) return
+    const playKey = `${r.assetPath}|${targetModel}`
+    if (autoPlayedRef.current === playKey) return
+    autoPlayedRef.current = playKey
+
+    let clipToPlay: string | null | undefined = null
+    if (r.exportType === 'AnimSequence') clipToPlay = r.assetPath
+    else if (r.exportType === 'AnimMontage') clipToPlay = r.montageSegments?.find((s) => s.loadable && s.animFilePath)?.animFilePath
+    else if (r.exportType === 'BlendSpace' || r.exportType === 'BlendSpace1D' || r.exportType === 'AimOffsetBlendSpace') {
+      clipToPlay = r.blendSamples?.find((s) => s.loadable && s.animFilePath)?.animFilePath
+    }
+    if (clipToPlay) void studio.playBase(clipToPlay).catch(() => {})
+  }, [studio, studio?.loading, studio?.character, studio?.path, resolvedAnim.data, targetModel])
 
   useEffect(() => {
     if (!studio) return
@@ -67,23 +114,42 @@ export default function Models({ params }: PageProps) {
         <div className="relative min-h-0 flex-1 overflow-hidden rounded-xl bg-card">
           <div ref={host} className="absolute inset-0" />
           {studio && ready && <StudioCamera studio={studio} />}
-          {!path && <div className="pointer-events-none absolute inset-0"><Note>{t('เลือกโมเดลทางซ้าย', 'Pick a model on the left')}</Note></div>}
-          {studio?.loading && <div className="absolute inset-0"><Spinner /></div>}
-          {studio?.error && <div className="absolute inset-0"><Note error>{studio.error}</Note></div>}
+          {!path && !animAsset && <div className="pointer-events-none absolute inset-0"><Note>{t('เลือกโมเดลทางซ้าย', 'Pick a model on the left')}</Note></div>}
+          {(studio?.loading || resolvedAnim.loading) && <div className="absolute inset-0"><Spinner /></div>}
+          {(studio?.error || resolvedAnim.error) && <div className="absolute inset-0"><Note error>{studio?.error || resolvedAnim.error}</Note></div>}
         </div>
         {studio && ready && <Transport studio={studio} />}
       </div>
-      {studio && ready && (
+      {studio && (ready || resolvedAnim.data) && (
         <Panel className="w-84 shrink-0">
           <Tabs value={tab} onChange={setTab} items={[
             ['anim', t('ท่า', 'Anim')], ['bones', t('กระดูก', 'Bones')], ['shape', t('สัดส่วน', 'Shape')], ['face', t('หน้า', 'Face')], ['poses', t('บันทึก', 'Poses')], ['parts', t('ชิ้น', 'Parts')],
           ]} />
-          {tab === 'anim' && <AnimationPanel studio={studio} />}
-          {tab === 'bones' && <BonePanel studio={studio} />}
-          {tab === 'shape' && <ShapePanel studio={studio} />}
-          {tab === 'face' && <FacePanel studio={studio} />}
-          {tab === 'poses' && <PosePanel studio={studio} />}
-          {tab === 'parts' && <PartsPanel studio={studio} />}
+          {tab === 'anim' && (
+            <>
+              {resolvedAnim.data && (
+                <ResolvedAnimPanel
+                  resolved={resolvedAnim.data}
+                  selectedTarget={targetModel}
+                  onSelectTarget={(nextTarget) => {
+                    autoPlayedRef.current = ''
+                    setTargetModel(nextTarget)
+                  }}
+                  onPlaySequence={(clipPath) => {
+                    void studio.playBase(clipPath).catch(() => {})
+                  }}
+                  currentClipPath={studio.basePath}
+                  playbackPaused={!studio.player.playing}
+                />
+              )}
+              {ready && <AnimationPanel studio={studio} />}
+            </>
+          )}
+          {ready && tab === 'bones' && <BonePanel studio={studio} />}
+          {ready && tab === 'shape' && <ShapePanel studio={studio} />}
+          {ready && tab === 'face' && <FacePanel studio={studio} />}
+          {ready && tab === 'poses' && <PosePanel studio={studio} />}
+          {ready && tab === 'parts' && <PartsPanel studio={studio} />}
         </Panel>
       )}
     </div>

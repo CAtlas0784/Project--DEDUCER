@@ -56,6 +56,7 @@ public sealed class GameLibrary : IDisposable
     public string GameDir { get; }
     public string Version { get; }
     public Counts Counts { get; }
+    public int RawCopiesBeforeDedupe { get; }
     public IReadOnlyDictionary<string, GameFileEntry> Files => _files;
     /// <summary>All entries ordered by path.</summary>
     public IReadOnlyList<GameFileEntry> Sorted { get; }
@@ -67,14 +68,30 @@ public sealed class GameLibrary : IDisposable
 
     public static GameLibrary Open(DeducerSettings settings)
     {
-        var provider = new DefaultFileProvider(Path.Combine(settings.GameDir, "SilverPalace"), SearchOption.AllDirectories,
+        if (string.IsNullOrEmpty(settings.GameDir))
+            throw new ConfigException("Silver Palace was not found: set game_dir in config/settings.json");
+        var keys = new Dictionary<FGuid, ArchiveKey>();
+        if (settings.KeyOrNull != null) keys[new FGuid()] = settings.KeyOrNull;
+        return Open(settings.GameDir, keys);
+    }
+
+    public static GameLibrary Open(string gameDir, IReadOnlyDictionary<FGuid, ArchiveKey>? keys)
+    {
+        var provider = new DefaultFileProvider(Path.Combine(gameDir, "SilverPalace"), SearchOption.AllDirectories,
             new VersionContainer(EGame.GAME_UE5_4), StringComparer.OrdinalIgnoreCase);
         try
         {
             provider.Initialize();
-            provider.SubmitKey(new FGuid(), new FAesKey(settings.Key.Reveal()));
+            // Populate provider.Keys and unlock encrypted archives BEFORE Mount(), so unencrypted-index .paks
+            // containing per-entry encrypted files (e.g. Base-Ini patches) still receive their bound AesKey.
+            if (keys != null && keys.Count > 0)
+            {
+                provider.SubmitKeys(keys.Select(kv => new KeyValuePair<FGuid, FAesKey>(kv.Key, new FAesKey(kv.Value.Reveal()))));
+            }
+            provider.Mount();
             provider.PostMount();
-            return new GameLibrary(provider, settings.GameDir);
+            IoStoreCompatibility.PatchSilverPalaceContainerHeaders(provider);
+            return new GameLibrary(provider, gameDir);
         }
         catch
         {
@@ -97,7 +114,7 @@ public sealed class GameLibrary : IDisposable
             var version = CopyRules.VersionOf(package) is { Length: > 0 } own ? own
                 : patch == 0 && ReadVersion(Path.Combine(Path.GetDirectoryName(v.Path)!, "version.txt")) is { } installed ? installed
                 : PatchVersions.GetValueOrDefault(patch, "");
-            return v.Files.Values.Select(f => new FileCopy(f, new CopyInfo(patch, version, package, v.Name, f.Size)));
+            return v.Files.Values.Select(f => new FileCopy(f, new CopyInfo(patch, version, package, v.Name, f.Size, v.Path)));
         });
         foreach (var g in copies.GroupBy(c => c.File.Path, StringComparer.OrdinalIgnoreCase))
             _files[g.Key] = new GameFileEntry(g.First().File.Path, CopyRules.Dedupe(g, c => c.Info));
@@ -105,14 +122,18 @@ public sealed class GameLibrary : IDisposable
 
         // Locked archives name a key of their own. global.utoc opens but lists no files, so it is never mounted.
         var unloaded = provider.UnloadedVfs.ToArray();
-        var locked = unloaded.Where(v => v.IsEncrypted && v.EncryptionKeyGuid != new FGuid()).ToArray();
+        var locked = unloaded.Where(v => v.IsEncrypted).ToArray();
         var fileless = unloaded.Where(v => !v.IsEncrypted && v is IoStoreReader { HasDirectoryIndex: false }).ToArray();
         Failed = unloaded.Except(locked).Except(fileless).Select(v => v.Path).ToArray();
         Locked = locked.GroupBy(v => Path.ChangeExtension(v.Path, null), StringComparer.OrdinalIgnoreCase)
             .Select(ToLockedPack).OrderBy(p => p.Package, StringComparer.Ordinal).ThenBy(p => p.Name, StringComparer.Ordinal).ToArray();
+        RawCopiesBeforeDedupe = mounted.Sum(v => v.Files.Count);
         Counts = new Counts(mounted.Count(IsPak), mounted.Count(v => !IsPak(v)) + fileless.Length,
             locked.Count(IsPak), locked.Count(v => !IsPak(v)), _files.Count);
-        Version = ReadVersion(Path.Combine(gameDir, "SilverPalace", "Saved", "Version", "Version.txt")) ?? PatchVersions.OrderBy(p => p.Key).LastOrDefault().Value ?? "";
+        Version = ReadVersion(Path.Combine(gameDir, "SilverPalace", "Saved", "Version", "Version.txt"))
+            ?? PatchVersions.OrderBy(p => p.Key).LastOrDefault().Value
+            ?? GuessVersionFromLocked(Locked)
+            ?? "";
     }
 
     public GameFileEntry Get(string path) => _files.GetValueOrDefault(path) ?? throw new FileNotFoundException($"not in the readable archives: {path}");
@@ -171,6 +192,9 @@ public sealed class GameLibrary : IDisposable
 
     private static bool IsPak(IVfsReader v) => v.Name.EndsWith(".pak", StringComparison.OrdinalIgnoreCase);
     private static string PackageOf(string archivePath) => Path.GetFileName(Path.GetDirectoryName(archivePath)) ?? "";
+
+    private static string? GuessVersionFromLocked(IReadOnlyList<LockedPack> locked) =>
+        locked.Select(l => CopyRules.VersionOf(l.Package)).Where(v => v != "").OrderDescending(StringComparer.Ordinal).FirstOrDefault();
 
     private static string? ReadVersion(string file)
     {

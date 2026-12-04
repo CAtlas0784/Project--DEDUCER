@@ -16,6 +16,15 @@ public sealed record MediaPage<T>(int Total, IReadOnlyList<T> Items)
     }
 }
 
+public sealed record UassetConversionResult(
+    bool Supported,
+    string Category,
+    string Format,
+    string RelativeSuffix,
+    byte[]? Bytes,
+    string PrimaryClass,
+    string? Reason = null);
+
 /// <summary>One method per media route. Byte results are cached on disk until the game files change.</summary>
 public sealed class MediaService
 {
@@ -27,10 +36,12 @@ public sealed class MediaService
     private readonly SkeletalMeshConverter _skeletal;
     private readonly AnimSequenceConverter _anims;
     private readonly AssetIndex _index;
+    private readonly AssetInspector _inspector;
     private readonly DiskCache _cache;
     private readonly Lazy<Dictionary<string, string>> _modelNames;
+    private readonly Func<string, PackageDiagnostic?>? _diagnose;
 
-    public MediaService(DefaultFileProvider provider, string cacheDir, string gameDir)
+    public MediaService(DefaultFileProvider provider, string cacheDir, string gameDir, Func<string, PackageDiagnostic?>? diagnose = null)
     {
         _packages = new Packages(provider);
         _materials = new MaterialReader(_packages);
@@ -39,8 +50,10 @@ public sealed class MediaService
         _anims = new AnimSequenceConverter(_packages);
         _cache = new DiskCache(cacheDir, _packages.Stamp(), gameDir);
         _index = new AssetIndex(_packages, _cache);
+        _inspector = new AssetInspector(_packages, ReadAnim);
         _modelNames = new(() => _index.Models.GroupBy(m => m.Name, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() == 1)
             .ToDictionary(g => g.Key, g => g.First().Path, StringComparer.OrdinalIgnoreCase));
+        _diagnose = diagnose;
     }
 
     /// <summary><c>GET models</c>. The first call on a new game version scans all packages.</summary>
@@ -69,6 +82,10 @@ public sealed class MediaService
     /// <summary><c>GET texture.png</c>.</summary>
     public byte[] TexturePng(string path, int maxSize = 0) =>
         _cache.GetOrAdd("png", $"{Canonical(path)}|{maxSize}", () => TextureConverter.ToPng(ReadTexture(path), maxSize));
+
+    /// <summary>Decodes a texture directly to PNG without writing a duplicate copy into the UI media cache.</summary>
+    public byte[] TexturePngUncached(string path, int maxSize = 0) =>
+        TextureConverter.ToPng(ReadTexture(path), maxSize);
 
     /// <summary><c>GET anims</c>: clips made for the model's skeleton. Without a model, all clips.</summary>
     public MediaPage<AnimItem> Anims(string? model = null, string? q = null, int offset = 0, int limit = 100)
@@ -164,9 +181,128 @@ public sealed class MediaService
 
     public SequenceInfo ReadSequence(string path) => new SequenceReader(new Source(this)).Read(Canonical(path));
 
+    /// <summary>Reads a level sequence using package-local/lightweight exports only (avoids loading full .umap worlds or scanning AssetIndex during bulk extraction).</summary>
+    public SequenceInfo ReadSequenceLocal(string path)
+    {
+        var canonical = Canonical(path);
+        return new SequenceReader(new LocalSequenceSource(this, canonical)).Read(canonical);
+    }
+
     /// <summary>Binary glTF with embedded PNG textures. A clip is added when it is not additive.</summary>
     public byte[] Glb(string path, string? anim = null, bool textures = true) => GltfExport.ToGlb(ReadModel(path),
         textures ? TryPng : null, anim == null ? null : ReadAnim(anim));
+
+    /// <summary>Binary glTF conversion bypassing the UI DiskCache to prevent double disk footprint during bulk extraction.</summary>
+    public byte[] GlbUncached(string path, bool textures = true) => GltfExport.ToGlb(ReadModel(path),
+        textures ? TryPngUncached : null, null);
+
+    /// <summary>Classifies and structurally converts one .uasset in a single package inspection pass without double-caching.</summary>
+    public UassetConversionResult ConvertUassetUncached(string path, bool includeAnimations = false)
+    {
+        var file = _packages.File(path);
+        var classes = _packages.ClassNames(file);
+        var nonEmpty = classes.Where(c => !string.IsNullOrEmpty(c)).Distinct(StringComparer.Ordinal).ToArray();
+        var primary = nonEmpty.FirstOrDefault(c => c is "Texture2D" or "TextureCube" or "StaticMesh" or "SkeletalMesh" or "DataTable" or "StringTable" or "CurveTable" or "LevelSequence" or "AnimSequence")
+            ?? nonEmpty.LastOrDefault()
+            ?? "(unknown)";
+
+        if (classes.Contains("Texture2D") || classes.Contains("TextureCube"))
+        {
+            var png = TexturePngUncached(file.Path);
+            return new UassetConversionResult(true, "Textures", "png", ".png", png, primary);
+        }
+
+        if (classes.Contains("StaticMesh") || classes.Contains("SkeletalMesh"))
+        {
+            var glb = GlbUncached(file.Path);
+            return new UassetConversionResult(true, "Models", "glb", ".glb", glb, primary);
+        }
+
+        if (classes.Contains("DataTable") || classes.Contains("StringTable") || classes.Contains("CurveTable"))
+        {
+            var pkg = _packages.Load(file.Path);
+            var exports = pkg.GetExports().Where(e => e.ExportType is "DataTable" or "StringTable" or "CurveTable").ToArray();
+            if (exports.Length == 0)
+                exports = pkg.GetExports().ToArray();
+            var jsonText = JsonConvert.SerializeObject(exports, Newtonsoft.Json.Formatting.None);
+            return new UassetConversionResult(true, "Tables", "json", ".json", System.Text.Encoding.UTF8.GetBytes(jsonText), primary);
+        }
+
+        if (classes.Contains("LevelSequence"))
+        {
+            var seq = ReadSequenceLocal(file.Path);
+            var jsonBytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(seq, Container.Json);
+            return new UassetConversionResult(true, "Cutscenes", "json", ".seq.json", jsonBytes, primary);
+        }
+
+        if (classes.Contains("AnimSequence"))
+        {
+            if (includeAnimations)
+            {
+                var data = _anims.Convert(file.Path);
+                var danm = data.IsFinite() ? data.ToDanm() : throw new AnimException("the clip holds values that are not numbers");
+                return new UassetConversionResult(true, "Animations", "danm", ".danm", danm, primary);
+            }
+            return new UassetConversionResult(false, "Animations", "uasset", ".uasset", null, "AnimSequence",
+                "On-demand 3D animation (excluded from bulk dump; preview/export live in Models/Timeline UI)");
+        }
+
+        return new UassetConversionResult(false, "EngineAsset", "uasset", ".uasset", null, primary,
+            $"Unsupported Unreal asset class: {string.Join(", ", nonEmpty.Take(3))}");
+    }
+
+    /// <summary>Lazy per-asset UObject inspector for rich UI previewing without bulk loading.</summary>
+    public AssetInspectorPayload InspectAsset(string path, int maxChars = 65_000) =>
+        _inspector.InspectPackage(Canonical(path), maxChars);
+
+    private MaterialPreviewReader? _materialPreview;
+    private AnimSceneReader? _animScene;
+    private PhysicsSceneReader? _physicsScene;
+    private WorldSceneReader? _worldScene;
+
+    private MaterialPreviewReader MaterialPreview => _materialPreview ??= new MaterialPreviewReader(_packages, _materials);
+    private AnimSceneReader AnimScene => _animScene ??= new AnimSceneReader(_packages, _cache);
+    private PhysicsSceneReader PhysicsScene => _physicsScene ??= new PhysicsSceneReader(_packages, AnimScene);
+    private WorldSceneReader WorldScene => _worldScene ??= new WorldSceneReader(_packages, _materials);
+
+    public TextureArrayInfo? InspectTextureArray(string path)
+    {
+        var canon = Canonical(path);
+        var arr = _packages.First<CUE4Parse.UE4.Assets.Exports.Texture.UTexture2DArray>(canon);
+        return arr == null ? null : TextureArrayConverter.Inspect(arr);
+    }
+
+    public byte[] TextureSlicePng(string path, int slice, int maxSize = 0)
+    {
+        var canon = Canonical(path);
+        var arr = _packages.First<CUE4Parse.UE4.Assets.Exports.Texture.UTexture2DArray>(canon);
+        if (arr == null) return TexturePng(canon, maxSize);
+        return _cache.GetOrAdd("png-arr", $"{canon}|{slice}|{maxSize}", () =>
+            TextureArrayConverter.ToPng(arr, slice, maxSize)
+            ?? throw new InvalidDataException($"Unable to decode Texture2DArray slice {slice} from {canon}"));
+    }
+
+    public MaterialPreviewData? PreviewMaterial(string path) => MaterialPreview.ReadPreview(Canonical(path));
+
+    public AnimResolveResult ResolveAnimation(string path) => AnimScene.Resolve(Canonical(path));
+
+    public byte[] SkeletonRigDmdl(string path)
+    {
+        var canon = Canonical(path);
+        return _cache.GetOrAdd("skelrig", canon, () => AnimScene.BuildSkeletonRigDmdl(canon));
+    }
+
+    public PhysicsPreviewData PreviewPhysics(string path) => PhysicsScene.Read(Canonical(path));
+
+    public WorldScenePage ReadWorldScene(string path, int offset = 0, int limit = 250) =>
+        WorldScene.ReadPage(Canonical(path), offset, limit);
+
+    public byte[]? ReadEmbeddedWorldMeshDmdl(string umapPath, int exportIndex)
+    {
+        var canon = Canonical(umapPath);
+        return _cache.GetOrAdd("wmesh", $"{canon}|{exportIndex}", () =>
+            WorldScene.ReadEmbeddedStaticMeshDmdl(canon, exportIndex) ?? []);
+    }
 
     public long CacheBytes() => _cache.Bytes();
     public long ClearCache() => _cache.Clear();
@@ -175,6 +311,32 @@ public sealed class MediaService
     {
         try { return TexturePng(path); }
         catch (Exception) { return null; }
+    }
+
+    private byte[]? TryPngUncached(string path)
+    {
+        try { return TexturePngUncached(path); }
+        catch (Exception) { return null; }
+    }
+
+    public bool IsTexture(string path)
+    {
+        try
+        {
+            var names = _packages.ClassNames(_packages.File(path));
+            return names.Contains("Texture2D") || names.Contains("TextureCube");
+        }
+        catch (Exception) { return false; }
+    }
+
+    public bool IsModel(string path)
+    {
+        try
+        {
+            var names = _packages.ClassNames(_packages.File(path));
+            return names.Contains("SkeletalMesh") || names.Contains("StaticMesh");
+        }
+        catch (Exception) { return false; }
     }
 
     private UTexture ReadTexture(string path) => _packages.First<UTexture>(path) ?? throw new TextureException("no texture in the package");
@@ -197,5 +359,31 @@ public sealed class MediaService
         public PackageState State(string objectPath) => media._packages.State(objectPath);
         public string? FilePath(string objectPath) => media._packages.FilePath(objectPath);
         public string? ModelByName(string name) => media._modelNames.Value.GetValueOrDefault(name);
+        public PackageDiagnostic? Diagnose(string objectPath) => media._diagnose?.Invoke(objectOrPath(objectPath));
+        private static string objectOrPath(string p) => p;
+    }
+
+    private sealed class LocalSequenceSource(MediaService media, string rootPath) : ISequenceSource
+    {
+        public JArray? Exports(string packagePath)
+        {
+            try
+            {
+                var file = media._packages.File(packagePath);
+                var isRoot = file.Path.Equals(rootPath, StringComparison.OrdinalIgnoreCase);
+                var maxBytes = isRoot ? MaxLevelBytes : (8L << 20);
+                if (file.Extension.Equals("umap", StringComparison.OrdinalIgnoreCase) || file.Size > maxBytes)
+                    return null;
+                if (!isRoot && media._packages.ClassNames(file).Contains("World"))
+                    return null;
+                return JArray.Parse(JsonConvert.SerializeObject(media._packages.Load(packagePath).GetExports()));
+            }
+            catch (Exception) { return null; }
+        }
+
+        public PackageState State(string objectPath) => media._packages.State(objectPath);
+        public string? FilePath(string objectPath) => media._packages.FilePath(objectPath);
+        public string? ModelByName(string name) => media._modelNames.IsValueCreated ? media._modelNames.Value.GetValueOrDefault(name) : null;
+        public PackageDiagnostic? Diagnose(string objectPath) => media._diagnose?.Invoke(objectPath);
     }
 }

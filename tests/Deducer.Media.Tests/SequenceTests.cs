@@ -5,12 +5,13 @@ namespace Deducer.Media.Tests;
 
 public class SequenceTests
 {
-    private sealed class Fake(Dictionary<string, string> files) : ISequenceSource
+    private sealed class Fake(Dictionary<string, string> files, Func<string, PackageDiagnostic?>? diagnose = null) : ISequenceSource
     {
         public JArray? Exports(string p) => files.TryGetValue(p, out var j) ? JArray.Parse(j) : null;
         public PackageState State(string p) => p.Contains("Locked") ? PackageState.Locked : files.ContainsKey(p) ? PackageState.Readable : PackageState.NotFound;
         public string? FilePath(string p) => files.ContainsKey(Packages.PackageName(p)) || p.StartsWith("/G/Have") ? Packages.PackageName(p) : null;
         public string? ModelByName(string name) => null;
+        public PackageDiagnostic? Diagnose(string p) => diagnose?.Invoke(p);
     }
 
     /// <summary>Expands the short forms used below: object references, frame ranges and key lists.</summary>
@@ -139,5 +140,25 @@ public class SequenceTests
         Assert.Equal(1, c["sx"][0].V);
         var empty = new SequenceCurves(24000, 30, 0).Transform(JObject.Parse("""{"Translation":{"Times":[],"Values":[]}}"""));
         Assert.Null(empty);
+    }
+
+    [Fact] public void Sequence_missing_distinguishes_known_path_from_missing_file()
+    {
+        var exports = Json(
+            """{"Type":"LevelSequence","Name":"S","Properties":{"MovieScene":</G/S.1>}}""",
+            """{"Type":"MovieScene","Name":"M","Properties":{"TickResolution":{"Numerator":24000},"DisplayRate":{"Numerator":30},"PlaybackRange":<frames 0 24000>,"Tracks":[</G/S.2>]}}""",
+            """{"Type":"MovieSceneCinematicShotTrack","Name":"shots","Properties":{"Sections":[</G/S.3>,</G/S.4>]}}""",
+            """{"Type":"MovieSceneCinematicShotSection","Properties":{"SubSequence":</G/KnownOnly.0>,"SectionRange":<frames 0 12000>}}""",
+            """{"Type":"MovieSceneCinematicShotSection","Properties":{"SubSequence":</G/TrulyMissing.0>,"SectionRange":<frames 12000 24000>}}"""
+        );
+        var info = new SequenceReader(new Fake(
+            new() { ["/G/S"] = exports },
+            p => p.Contains("KnownOnly")
+                ? new PackageDiagnostic("knownPathOnly", "KNOWN_PATH_ONLY", "pakchunk99", "Matched hash in TSV")
+                : new PackageDiagnostic("notFound", "FILE_MISSING", null, "Not on disk")))
+            .Read("/G/S");
+        Assert.Equal(2, info.Missing.Count);
+        Assert.Contains(info.Missing, m => m.Path == "/G/KnownOnly" && m.Status == "KNOWN_PATH_ONLY" && m.Container == "pakchunk99");
+        Assert.Contains(info.Missing, m => m.Path == "/G/TrulyMissing" && m.Status == "FILE_MISSING");
     }
 }

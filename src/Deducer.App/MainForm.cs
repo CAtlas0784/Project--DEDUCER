@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
@@ -10,6 +11,7 @@ internal sealed class MainForm : Form
     private readonly string _dist;
     private readonly Backend _backend;
     private readonly SelfTest? _selfTest;
+    private readonly FastRequestScheduler _fastHttp = new(2);
     private readonly WebView2 _view = new() { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.FromArgb(23, 23, 26) };
 
     public MainForm(string root, Backend backend, SelfTest? selfTest)
@@ -22,6 +24,7 @@ internal sealed class MainForm : Form
         Size = new Size(Math.Min((int)(1520 * scale), area.Width * 95 / 100), Math.Min((int)(940 * scale), area.Height * 95 / 100));
         StartPosition = FormStartPosition.CenterScreen;
         Controls.Add(_view);
+        backend.SetPickers(PickFolder, PickFile);
         Load += async (_, _) =>
         {
             try { await Start(); }
@@ -35,6 +38,36 @@ internal sealed class MainForm : Form
     }
 
     protected override bool ShowWithoutActivation => _selfTest != null;
+
+    private string? PickFolder(string? title)
+    {
+        if (_selfTest != null) return null;
+        return Invoke(() =>
+        {
+            using var dialog = new FolderBrowserDialog
+            {
+                Description = string.IsNullOrWhiteSpace(title) ? "Select Silver Palace installation folder" : title,
+                UseDescriptionForTitle = true,
+                ShowNewFolderButton = false,
+            };
+            return dialog.ShowDialog(this) == DialogResult.OK ? dialog.SelectedPath : null;
+        });
+    }
+
+    private string? PickFile(string? title, string? filter)
+    {
+        if (_selfTest != null) return null;
+        return Invoke(() =>
+        {
+            using var dialog = new OpenFileDialog
+            {
+                Title = string.IsNullOrWhiteSpace(title) ? "Select file" : title,
+                Filter = string.IsNullOrWhiteSpace(filter) ? "All files (*.*)|*.*" : filter,
+                CheckFileExists = true,
+            };
+            return dialog.ShowDialog(this) == DialogResult.OK ? dialog.FileName : null;
+        });
+    }
 
     private async Task Start()
     {
@@ -76,7 +109,14 @@ internal sealed class MainForm : Form
         var request = Read(e.Request, uri);
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
         Reply reply;
-        try { reply = await Task.Run(() => Answer(request)); }
+        try
+        {
+            var isFast = !request.Path.StartsWith("api/") ||
+                request.Path is "api/pipeline/status" or "api/status" or "api/pipeline/logs" or "api/pipeline/pause" or "api/pipeline/resume" or "api/pipeline/cancel";
+            reply = isFast
+                ? await Task.Factory.StartNew(() => Answer(request), CancellationToken.None, TaskCreationOptions.DenyChildAttach, _fastHttp).Unwrap()
+                : await Task.Run(() => Answer(request));
+        }
         catch (Exception x) { reply = Reply.Error(500, x.Message); }
         _selfTest?.Served(request, reply, started);
         var headers = $"Content-Type: {reply.ContentType}\r\nContent-Length: {reply.Body.Length}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff";
@@ -111,5 +151,44 @@ internal sealed class MainForm : Form
             result[Decode(parts[0])] = parts.Length > 1 ? Decode(parts[1]) : "";
         }
         return result;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) _fastHttp.Dispose();
+        base.Dispose(disposing);
+    }
+
+    private sealed class FastRequestScheduler : TaskScheduler, IDisposable
+    {
+        private readonly BlockingCollection<Task> _queue = new();
+        private readonly Thread[] _threads;
+
+        public FastRequestScheduler(int workerCount)
+        {
+            _threads = Enumerable.Range(0, workerCount).Select(i =>
+            {
+                var t = new Thread(RunWorker)
+                {
+                    IsBackground = true,
+                    Priority = ThreadPriority.AboveNormal,
+                    Name = $"Deducer-FastHttp-{i}",
+                };
+                t.Start();
+                return t;
+            }).ToArray();
+        }
+
+        private void RunWorker()
+        {
+            foreach (var task in _queue.GetConsumingEnumerable())
+                TryExecuteTask(task);
+        }
+
+        protected override void QueueTask(Task task) => _queue.Add(task);
+        protected override bool TryExecuteTaskInline(Task task, bool taskWasPreviouslyQueued) => false;
+        protected override IEnumerable<Task> GetScheduledTasks() => _queue.ToArray();
+
+        public void Dispose() => _queue.CompleteAdding();
     }
 }

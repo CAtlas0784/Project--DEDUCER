@@ -11,7 +11,7 @@ type SetupView = { gameDir: string; gameFound: boolean; keySet: boolean; keyFrom
  * First-run screen, shown instead of an error while the game folder or key is missing. Saving writes
  * config/settings.json and opens the game again; the key is sent once and never read back.
  */
-export function Setup({ reason, done }: { reason: string; done: () => void }) {
+export function Setup({ reason, done, skip }: { reason: string; done: () => void; skip?: () => void }) {
   const { t } = useLang()
   const [view, setView] = useState<SetupView | null>(null)
   const [form, setForm] = useState({ gameDir: '', aesKey: '', keyFrom: '', audioDecoder: '' })
@@ -60,7 +60,8 @@ export function Setup({ reason, done }: { reason: string; done: () => void }) {
       </Step>
       {error && <p role="alert" className="rounded-lg bg-amber-500/10 px-3 py-2 text-amber-200">{error}</p>}
       {!error && reason && !view?.gameFound && !form.gameDir && <p className="text-[11px] text-neutral-500">{reason}</p>}
-      <div className="flex justify-end">
+      <div className="flex justify-end gap-2">
+        {skip && <Button type="button" onClick={skip}>{t('ข้ามไปหน้าหลัก (Auto Pipeline)', 'Skip to Home')}</Button>}
         <Button type="submit" variant="primary" loading={busy} disabled={busy || !form.gameDir || !keyReady}>{t('เริ่มใช้งาน', 'Start')}</Button>
       </div>
     </form>

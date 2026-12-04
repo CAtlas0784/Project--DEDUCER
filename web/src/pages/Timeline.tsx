@@ -347,12 +347,24 @@ export default function Timeline({ params }: PageProps) {
           <span className="font-semibold">{t('ไฟล์ที่ขาด', 'Missing files')} <Count value={player.missing.length} /></span>
           <div className="min-h-0 flex-1 overflow-y-auto">
             {!player.missing.length && <Note>{t('ไม่มีไฟล์ขาด', 'Nothing is missing')}</Note>}
-            {player.missing.map((m) => (
-              <div key={m.path} className="mb-1 rounded-lg bg-well p-2" title={m.path}>
-                <Badge tone={m.reason === 'locked' ? 'red' : 'amber'}>{m.reason === 'locked' ? t('ล็อก', 'Locked') : m.reason === 'notFound' ? t('ไม่พบ', 'Not found') : m.reason}</Badge>
-                <div className="mt-1 break-all text-neutral-300">{baseName(m.path)}</div>
-              </div>
-            ))}
+            {player.missing.map((m) => {
+              const knownOnly = m.reason === 'knownPathOnly' || m.status === 'KNOWN_PATH_ONLY'
+              const locked = m.reason === 'locked' || m.status === 'KEY_MISSING' || m.status === 'INDEX_LOCKED'
+              const label = knownOnly ? t('รู้ชื่อ (ยังไม่อ่านเนื้อหา)', 'Known path only')
+                : locked ? t('ล็อก / ขาดคีย์', 'Locked / Key missing')
+                  : m.reason === 'notFound' || m.status === 'FILE_MISSING' ? t('ไม่พบไฟล์', 'File missing')
+                    : m.reason
+              return (
+                <div key={m.path} className="mb-1 rounded-lg bg-well p-2" title={m.detail || m.path}>
+                  <div className="flex flex-wrap items-center gap-1">
+                    <Badge tone={locked ? 'red' : knownOnly ? 'blue' : 'amber'}>{label}</Badge>
+                    {m.container && <Badge>{m.container}</Badge>}
+                  </div>
+                  <div className="mt-1 break-all text-neutral-300">{baseName(m.path)}</div>
+                  {m.detail && <div className="mt-0.5 text-[10px] text-neutral-500">{m.detail}</div>}
+                </div>
+              )
+            })}
           </div>
           <p className="text-[11px] text-neutral-500">{t('แทร็กสีเทาแสดงเวลาอย่างเดียว ยังไม่เล่น · เส้นประคือเสียงที่อยู่ในแพ็กที่ล็อก', 'Grey tracks show their time only; they do not play · Dashed bars are sounds in locked packs')}</p>
         </Panel>

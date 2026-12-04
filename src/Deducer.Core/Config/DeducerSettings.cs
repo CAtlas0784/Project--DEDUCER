@@ -1,5 +1,7 @@
+using System.Runtime.Versioning;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Microsoft.Win32;
 
 namespace Deducer.Core.Config;
 
@@ -13,20 +15,46 @@ public sealed class ArchiveKey
 
     public static ArchiveKey Parse(string text)
     {
+        if (!TryParse(text, out var key) || key == null)
+            throw new ConfigException("the AES key must be 64 hexadecimal digits");
+        return key;
+    }
+
+    public static bool TryParse(string? text, out ArchiveKey? key)
+    {
+        key = null;
+        if (string.IsNullOrWhiteSpace(text)) return false;
         var hex = text.Trim();
         if (hex.StartsWith("0x", StringComparison.OrdinalIgnoreCase)) hex = hex[2..];
-        if (hex.Length != 64 || !hex.All(char.IsAsciiHexDigit))
-            throw new ConfigException("the AES key must be 64 hexadecimal digits");
-        return new ArchiveKey(hex);
+        if (hex.Length != 64 || !hex.All(char.IsAsciiHexDigit)) return false;
+        key = new ArchiveKey(hex);
+        return true;
     }
 
     internal string Reveal() => "0x" + _hex;
     public override string ToString() => "(hidden)";
 }
 
-public sealed record SettingsView(string Language, string OutputDir, string CacheDir, long CacheBytes);
+public sealed record GameInstallCandidate(string Path, string Source, string? Version, bool Valid);
 
-public sealed record SettingsUpdate(string? Language = null, string? OutputDir = null, string? CacheDir = null);
+public sealed record SettingsView(
+    string Language,
+    string OutputDir,
+    string CacheDir,
+    long CacheBytes,
+    string GameDir = "",
+    bool AutoProcessOnLaunch = true,
+    bool AutoExtractAllOnLaunch = false,
+    int MaxConcurrency = 0);
+
+public sealed record SettingsUpdate(
+    string? Language = null,
+    string? OutputDir = null,
+    string? CacheDir = null,
+    string? GameDir = null,
+    bool? AutoProcessOnLaunch = null,
+    bool? AutoExtractAllOnLaunch = null,
+    int? MaxConcurrency = null);
 
 /// <summary>What the first-run screen shows. The key itself is never sent back, only whether one is set.</summary>
 public sealed record SetupView(string GameDir, bool GameFound, bool KeySet, string KeyFrom, string AudioDecoder, bool DecoderFound);
@@ -40,19 +68,31 @@ public sealed class DeducerSettings
     [
         @"C:\Program Files\SilverPalaceLauncherGlobalXq\Silver Palace",
         @"C:\Program Files\SilverPalaceLauncherGlobal\Silver Palace",
+        @"C:\Program Files (x86)\SilverPalaceLauncherGlobalXq\Silver Palace",
+        @"C:\Program Files (x86)\SilverPalaceLauncherGlobal\Silver Palace",
+        @"D:\Silver Palace",
+        @"D:\Games\Silver Palace",
     ];
     private static readonly JsonDocumentOptions Lenient = new() { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true };
 
     private readonly string _root;
     private readonly string _file;
 
+    public string Root => _root;
     public string GameDir { get; private set; } = "";
+    public string GameDirSource { get; private set; } = "";
     public string OutputDir { get; private set; } = "";
     public string CacheDir { get; private set; } = "";
     public string Language { get; private set; } = "th";
+    public bool AutoProcessOnLaunch { get; private set; } = true;
+    public bool AutoExtractAllOnLaunch { get; private set; }
+    public int MaxConcurrency { get; private set; }
     /// <summary>vgmstream-cli, for game audio. Null when none is set up; only sound stops working then.</summary>
     public string? AudioDecoder { get; private set; }
-    internal ArchiveKey Key { get; private set; } = null!;
+    public string? KeyFromPath { get; private set; }
+    internal ArchiveKey? KeyOrNull { get; private set; }
+    internal ArchiveKey Key => KeyOrNull!;
+    public bool HasPrimaryKey => KeyOrNull != null;
 
     private DeducerSettings(string root)
     {
@@ -60,19 +100,49 @@ public sealed class DeducerSettings
         _file = Path.Combine(_root, "config", "settings.json");
     }
 
-    /// <param name="root">Project or app folder that holds <c>config/settings.json</c>.</param>
+    /// <summary>Strict loader kept compatible with existing CLI/tests: requires valid game_dir and primary AES key.</summary>
     public static DeducerSettings Load(string root, Func<string, string?>? env = null)
+    {
+        var s = LoadOptional(root, env, strictKeyFromErrors: true);
+        if (string.IsNullOrEmpty(s.GameDir))
+            throw new ConfigException("Silver Palace was not found: set game_dir in config/settings.json");
+        if (s.KeyOrNull == null)
+            throw new ConfigException("no AES key: set DEDUCER_AES_KEY, or aes_key / key_from in config/settings.json");
+        return s;
+    }
+
+    /// <summary>Non-blocking loader for beginner-friendly startup: returns valid settings even when game_dir or key is not set yet.</summary>
+    public static DeducerSettings LoadOptional(string root, Func<string, string?>? env = null, bool strictKeyFromErrors = false)
     {
         var s = new DeducerSettings(root);
         var json = s.ReadFile();
-        s.GameDir = FindGame(Text(json, "game_dir"));
-        s.Apply(Text(json, "output_dir"), Text(json, "cache_dir"), Text(json, "language"));
-        var key = NonEmpty((env ?? Environment.GetEnvironmentVariable)("DEDUCER_AES_KEY"))
-                  ?? Text(json, "aes_key")
-                  ?? BorrowedKey(Text(json, "key_from"));
-        if (key == null) throw new ConfigException("no AES key: set DEDUCER_AES_KEY, or aes_key / key_from in config/settings.json");
-        s.Key = ArchiveKey.Parse(key);
-        s.AudioDecoder = FindDecoder(Text(json, "audio_decoder"), Text(json, "key_from"));
+        var (detectedDir, source) = ResolveGameDir(Text(json, "game_dir"));
+        s.GameDir = detectedDir;
+        s.GameDirSource = source;
+        s.Apply(
+            Text(json, "output_dir"),
+            Text(json, "cache_dir"),
+            Text(json, "language"),
+            Bool(json, "auto_process_on_launch", true),
+            Bool(json, "auto_extract_all_on_launch", false),
+            Int(json, "max_concurrency", 0));
+
+        var keyFrom = Text(json, "key_from");
+        s.KeyFromPath = keyFrom;
+
+        var keyText = NonEmpty((env ?? Environment.GetEnvironmentVariable)("DEDUCER_AES_KEY"))
+                      ?? Text(json, "aes_key");
+        if (keyText == null && keyFrom != null)
+        {
+            if (strictKeyFromErrors) keyText = BorrowedKey(keyFrom);
+            else
+            {
+                try { keyText = BorrowedKey(keyFrom); }
+                catch (ConfigException) { }
+            }
+        }
+        if (keyText != null) s.KeyOrNull = ArchiveKey.Parse(keyText);
+        s.AudioDecoder = FindDecoder(Text(json, "audio_decoder"), keyFrom);
         return s;
     }
 
@@ -110,30 +180,70 @@ public sealed class DeducerSettings
         File.WriteAllText(settings._file, json.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
     }
 
-    public SettingsView View() => new(Language, OutputDir, CacheDir, FolderSize(CacheDir));
+    public SettingsView View() => new(Language, OutputDir, CacheDir, FolderSize(CacheDir), GameDir, AutoProcessOnLaunch, AutoExtractAllOnLaunch, MaxConcurrency);
 
     /// <summary>Changes the user-facing settings and keeps every other value in the file as it is.</summary>
     public SettingsView Update(SettingsUpdate change)
     {
         var json = ReadFile();
-        Apply(change.OutputDir ?? OutputDir, change.CacheDir ?? CacheDir, change.Language ?? Language);
+        var nextGameDir = GameDir;
+        var nextSource = GameDirSource;
+        if (change.GameDir != null)
+        {
+            if (string.IsNullOrWhiteSpace(change.GameDir))
+            {
+                nextGameDir = "";
+                nextSource = "";
+            }
+            else
+            {
+                var normalized = NormalizeGameDir(change.GameDir)
+                    ?? throw new ConfigException("Selected folder does not contain SilverPalace/Content/Paks");
+                nextGameDir = normalized;
+                nextSource = "UserSelected";
+            }
+        }
+
+        Apply(
+            change.OutputDir ?? OutputDir,
+            change.CacheDir ?? CacheDir,
+            change.Language ?? Language,
+            change.AutoProcessOnLaunch ?? AutoProcessOnLaunch,
+            change.AutoExtractAllOnLaunch ?? AutoExtractAllOnLaunch,
+            change.MaxConcurrency ?? MaxConcurrency,
+            nextGameDir);
+        GameDir = nextGameDir;
+        GameDirSource = nextSource;
+
         if (change.Language != null) json["language"] = Language;
         if (change.OutputDir != null) json["output_dir"] = change.OutputDir;
         if (change.CacheDir != null) json["cache_dir"] = change.CacheDir;
+        if (change.GameDir != null) json["game_dir"] = GameDir;
+        if (change.AutoProcessOnLaunch.HasValue) json["auto_process_on_launch"] = AutoProcessOnLaunch;
+        if (change.AutoExtractAllOnLaunch.HasValue) json["auto_extract_all_on_launch"] = AutoExtractAllOnLaunch;
+        if (change.MaxConcurrency.HasValue) json["max_concurrency"] = MaxConcurrency;
+
         Directory.CreateDirectory(Path.GetDirectoryName(_file)!);
-        File.WriteAllText(_file, json.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+        var tmp = $"{_file}.{Guid.NewGuid():N}.tmp";
+        File.WriteAllText(tmp, json.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+        File.Move(tmp, _file, true);
         return View();
     }
 
-    private void Apply(string? output, string? cache, string? language)
+    private void Apply(string? output, string? cache, string? language, bool autoProcess, bool autoExtractAll, int maxConcurrency, string? gameDirOverride = null)
     {
         var o = Path.GetFullPath(NonEmpty(output) ?? "output", _root);
         var c = Path.GetFullPath(NonEmpty(cache) ?? "cache", _root);
         var lang = NonEmpty(language) ?? "th";
         if (lang is not ("th" or "en")) throw new ConfigException("language must be th or en");
-        PathGuard.RequireOutside(o, GameDir, "output_dir");
-        PathGuard.RequireOutside(c, GameDir, "cache_dir");
-        (OutputDir, CacheDir, Language) = (o, c, lang);
+        var g = gameDirOverride ?? GameDir;
+        if (!string.IsNullOrEmpty(g))
+        {
+            PathGuard.RequireOutside(o, g, "output_dir");
+            PathGuard.RequireOutside(c, g, "cache_dir");
+        }
+        (OutputDir, CacheDir, Language, AutoProcessOnLaunch, AutoExtractAllOnLaunch, MaxConcurrency) =
+            (o, c, lang, autoProcess, autoExtractAll, Math.Clamp(maxConcurrency, 0, 32));
     }
 
     private JsonObject ReadFile()
@@ -152,10 +262,6 @@ public sealed class DeducerSettings
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { throw new ConfigException("key_from cannot be read"); }
     }
 
-    /// <summary>
-    /// <c>audio_decoder</c>, or the decoder of the tool <c>key_from</c> belongs to. That tool keeps its path relative
-    /// to its own folder, one level above its <c>config</c> folder.
-    /// </summary>
     private static string? FindDecoder(string? configured, string? keyFrom)
     {
         if (configured != null) return File.Exists(configured) ? Path.GetFullPath(configured) : null;
@@ -171,6 +277,140 @@ public sealed class DeducerSettings
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or ArgumentException) { return null; }
     }
 
+    public static string? NormalizeGameDir(string? candidate)
+    {
+        if (string.IsNullOrWhiteSpace(candidate)) return null;
+        try
+        {
+            var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidate));
+            if (Directory.Exists(Path.Combine(full, "SilverPalace", "Content", "Paks")))
+                return full;
+            if (Path.GetFileName(full).Equals("SilverPalace", StringComparison.OrdinalIgnoreCase) &&
+                Directory.Exists(Path.Combine(full, "Content", "Paks")))
+                return Path.GetDirectoryName(full);
+            if (Directory.Exists(Path.Combine(full, "Silver Palace", "SilverPalace", "Content", "Paks")))
+                return Path.Combine(full, "Silver Palace");
+            return null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { return null; }
+    }
+
+    public static IReadOnlyList<GameInstallCandidate> DiscoverInstallations(string? configured)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var list = new List<GameInstallCandidate>();
+
+        void Probe(string? rawPath, string source)
+        {
+            var norm = NormalizeGameDir(rawPath);
+            if (norm != null && seen.Add(norm))
+                list.Add(new GameInstallCandidate(norm, source, ReadVersionFromGameDir(norm), true));
+        }
+
+        if (!string.IsNullOrWhiteSpace(configured))
+            Probe(configured, "SavedSetting");
+
+        if (OperatingSystem.IsWindows())
+        {
+            foreach (var (regPath, regSource) in ProbeWindowsUninstallRegistry())
+            {
+                Probe(regPath, regSource);
+                Probe(Path.Combine(regPath, "Silver Palace"), regSource);
+                if (Path.GetDirectoryName(regPath) is { } parent)
+                    Probe(Path.Combine(parent, "Silver Palace"), regSource);
+                foreach (var fromCfg in ProbeLauncherConfigs(regPath))
+                    Probe(fromCfg, $"{regSource} (Launcher Config)");
+            }
+        }
+
+        foreach (var dir in DefaultGameDirs)
+            Probe(dir, "StandardDirectory");
+
+        return list;
+    }
+
+    private static (string Dir, string Source) ResolveGameDir(string? configured)
+    {
+        if (!string.IsNullOrWhiteSpace(configured))
+        {
+            var norm = NormalizeGameDir(configured);
+            return norm != null ? (norm, "SavedSetting") : ("", "");
+        }
+        var found = DiscoverInstallations(null).FirstOrDefault();
+        return found != null ? (found.Path, found.Source) : ("", "");
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static IEnumerable<(string Path, string Source)> ProbeWindowsUninstallRegistry()
+    {
+        var results = new List<(string, string)>();
+        string[] roots =
+        [
+            @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+            @"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+        ];
+        foreach (var hive in new[] { Registry.LocalMachine, Registry.CurrentUser })
+        {
+            foreach (var sub in roots)
+            {
+                try
+                {
+                    using var key = hive.OpenSubKey(sub);
+                    if (key == null) continue;
+                    foreach (var name in key.GetSubKeyNames())
+                    {
+                        using var app = key.OpenSubKey(name);
+                        var display = app?.GetValue("DisplayName") as string ?? "";
+                        var install = app?.GetValue("InstallLocation") as string;
+                        if (string.IsNullOrWhiteSpace(install)) continue;
+                        if (display.Contains("Silver", StringComparison.OrdinalIgnoreCase) ||
+                            install.Contains("SilverPalace", StringComparison.OrdinalIgnoreCase))
+                            results.Add((install, $"WindowsRegistry ({display})"));
+                    }
+                }
+                catch (Exception e) when (e is System.Security.SecurityException or UnauthorizedAccessException or IOException) { }
+            }
+        }
+        return results;
+    }
+
+    private static IEnumerable<string> ProbeLauncherConfigs(string launcherDir)
+    {
+        var results = new List<string>();
+        if (!Directory.Exists(launcherDir)) return results;
+        try
+        {
+            foreach (var file in Directory.EnumerateFiles(launcherDir, "*.json", SearchOption.TopDirectoryOnly).Take(10))
+            {
+                if (new FileInfo(file).Length > 256 * 1024) continue;
+                try
+                {
+                    if (JsonNode.Parse(File.ReadAllText(file), null, Lenient) is not JsonObject obj) continue;
+                    foreach (var key in new[] { "game_dir", "gameDir", "gameInstallPath", "installPath", "gamePath", "GamePath" })
+                        if (Text(obj, key) is { } p) results.Add(p);
+                }
+                catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException) { }
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        return results;
+    }
+
+    private static string? ReadVersionFromGameDir(string gameDir)
+    {
+        try
+        {
+            var versionTxt = Path.Combine(gameDir, "SilverPalace", "Saved", "Version", "Version.txt");
+            if (File.Exists(versionTxt))
+            {
+                var m = System.Text.RegularExpressions.Regex.Match(File.ReadAllText(versionTxt), @"\d+(?:\.\d+){2,}");
+                if (m.Success) return m.Value;
+            }
+        }
+        catch (IOException) { }
+        return null;
+    }
+
     private static string FindGame(string? configured) =>
         TryFindGame(configured) ?? throw new ConfigException("Silver Palace was not found: set game_dir in config/settings.json");
 
@@ -178,12 +418,18 @@ public sealed class DeducerSettings
     private static string? TryFindGame(string? configured)
     {
         foreach (var dir in configured != null ? [configured] : DefaultGameDirs)
-            if (Directory.Exists(Path.Combine(dir, "SilverPalace", "Content", "Paks"))) return Path.GetFullPath(dir);
+            if (NormalizeGameDir(dir) is { } found) return found;
         return null;
     }
 
     private static string? Text(JsonObject? json, string name) =>
         json?[name] is JsonValue v && v.TryGetValue<string>(out var s) ? NonEmpty(s) : null;
+
+    private static bool Bool(JsonObject? json, string name, bool fallback) =>
+        json?[name] is JsonValue v && v.TryGetValue<bool>(out var b) ? b : fallback;
+
+    private static int Int(JsonObject? json, string name, int fallback) =>
+        json?[name] is JsonValue v && v.TryGetValue<int>(out var i) ? i : fallback;
 
     private static string? NonEmpty(string? s) => string.IsNullOrWhiteSpace(s) ? null : s;
 
