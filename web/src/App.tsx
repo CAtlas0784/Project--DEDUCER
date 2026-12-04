@@ -44,7 +44,7 @@ export function App() {
   return (
     <div className="flex h-full">
       <nav className="flex w-44 shrink-0 flex-col border-r border-white/[.04] bg-chrome select-none">
-        <div className="flex items-center gap-2 px-4 pt-4 pb-2 font-semibold tracking-wide"><img src="icon.svg" alt="" className="size-5" />DEDUCER</div>
+        <div className="flex items-center gap-2 px-4 pt-4 pb-2 font-semibold tracking-wide"><img src="icon.png" alt="" className="size-5" />DEDUCER</div>
         <div className="flex flex-1 flex-col gap-3 overflow-y-auto p-2">
           {pages.map((section) => (
             <div key={section.en} className="flex flex-col gap-0.5">

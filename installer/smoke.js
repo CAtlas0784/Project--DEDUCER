@@ -5,7 +5,7 @@ await until(() => document.querySelector('form h1'), 60000).catch(() => fail('th
 const status = await api('status')
 if (status.ready || !status.setup) fail('status should ask for setup: ' + JSON.stringify(status))
 if ([...document.querySelectorAll('main div')].some((d) => d.className.includes('bg-rose-950'))) fail('an error banner is showing')
-if (!document.querySelector('nav img[src="icon.svg"]')?.complete) fail('the logo did not load')
+if (!document.querySelector('nav img[src="icon.png"]')?.complete) fail('the logo did not load')
 const setup = await api('setup')
 if ('aesKey' in setup) fail('setup must not send a key back')
 for (const route of ['files', 'models']) if ((await fetch('api/' + route)).status !== 503) fail(route + ' should wait for setup')
