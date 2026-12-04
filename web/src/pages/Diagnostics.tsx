@@ -1,7 +1,12 @@
 import { useMemo, useState } from 'react'
 import { Download, FolderOpen, KeyRound, Trash2 } from 'lucide-react'
 import type { PageProps } from '@/App'
-import { get, send, type ContainerRecord, type ContainerScanSummary, type KeyDiscoveryIssue, type KeyMappingSummary, type PipelineHistoryEntry } from '@/lib/api'
+import {
+  get, send,
+  type ContainerRecord, type ContainerScanSummary, type FileAccountingSummary,
+  type KeyCoverageSummary, type KeyDiscoveryIssue, type KeyMappingSummary, type KeyProviderReport,
+  type MissingGuidRecord, type PeBinaryInspection, type PipelineHistoryEntry, type PipelineStatus,
+} from '@/lib/api'
 import { listPaged, useDebounced, useLoad } from '@/lib/hooks'
 import { useLang } from '@/lib/lang'
 import { bytes, errorText, num } from '@/lib/util'
@@ -20,28 +25,35 @@ export default function Diagnostics({ params }: PageProps) {
 
   const containers = useLoad((signal) => get<{ summary: ContainerScanSummary | null; total: number; items: ContainerRecord[] }>(
     'containers', { q, fileType, keyStatus, limit: 2000 }, signal), [q, fileType, keyStatus])
-  const keys = useLoad((signal) => get<{ mappings: KeyMappingSummary[]; issues: KeyDiscoveryIssue[] }>('keys', {}, signal), [tab])
+  const keys = useLoad((signal) => get<{
+    mappings: KeyMappingSummary[]; issues: KeyDiscoveryIssue[]; coverage?: KeyCoverageSummary | null; providers?: KeyProviderReport[]
+    executableInspections?: PeBinaryInspection[]; missingGuids?: MissingGuidRecord[]
+  }>('keys', {}, signal), [tab])
+  const pipelineStatus = useLoad((signal) => get<PipelineStatus>('pipeline/status', {}, signal), [tab])
   const history = useLoad((signal) => get<PipelineHistoryEntry[]>('pipeline/history', {}, signal), [tab])
   const logs = useLoad((signal) => get<string[]>('pipeline/logs', {}, signal), [tab])
 
   const containerCols = useMemo<Column<ContainerRecord>[]>(() => [
-    { key: 'name', label: 'Container', width: 270, render: (c) => <span title={c.containerPath ?? ''}>{c.containerName}</span> },
+    { key: 'name', label: 'Container', width: 250, render: (c) => <span title={c.containerPath ?? ''}>{c.containerName}{c.isDuplicateArchive ? ' (dup)' : ''}</span> },
     { key: 'type', label: t('ชนิด', 'Type'), width: 95, render: (c) => <Badge>{c.fileType === 'UtocUcas' ? '.utoc/.ucas' : c.fileType === 'Pak' ? '.pak' : 'unknown'}</Badge> },
     { key: 'size', label: t('ขนาด', 'Size'), width: 85, render: (c) => (c.fileSizeBytes != null ? bytes(c.fileSizeBytes) : '–') },
-    { key: 'guid', label: 'Key GUID', width: 150, render: (c) => <span className="font-mono text-[10px] text-neutral-400">{c.keyGuid ? `${c.keyGuid.slice(0, 13)}…` : '–'}</span> },
-    { key: 'keyStatus', label: 'Key', width: 145, render: (c) => <Badge tone={c.keyStatus === 'KEY_VALIDATED' || c.keyStatus === 'NOT_REQUIRED' ? 'green' : 'red'}>{c.keyStatus}</Badge> },
-    { key: 'indexStatus', label: 'Index', width: 135, render: (c) => <Badge tone={c.indexStatus === 'READABLE' ? 'green' : 'amber'}>{c.indexStatus}</Badge> },
-    { key: 'known', label: 'TSV', width: 70, render: (c) => num(c.knownPathCount) },
-    { key: 'pkgs', label: 'Packages', width: 80, render: (c) => (c.packageCount != null ? num(c.packageCount) : c.fileCount != null ? num(c.fileCount) : '–') },
+    { key: 'guid', label: 'Key GUID', width: 145, render: (c) => <span className="font-mono text-[10px] text-neutral-400">{c.keyGuid ? `${c.keyGuid.slice(0, 13)}…` : '–'}</span> },
+    { key: 'keyStatus', label: 'Key', width: 135, render: (c) => <Badge tone={c.keyStatus === 'KEY_VALIDATED' || c.keyStatus === 'NOT_REQUIRED' ? 'green' : 'red'}>{c.keyStatus}</Badge> },
+    { key: 'indexStatus', label: 'Index', width: 130, render: (c) => <Badge tone={c.indexStatus === 'READABLE' ? 'green' : 'amber'}>{c.indexStatus}</Badge> },
+    { key: 'ext', label: 'Extracted', width: 85, render: (c) => (c.extractedCount > 0 ? `${num(c.verifiedCount)}/${num(c.extractedCount)}` : '–') },
+    { key: 'pkgs', label: 'Packages', width: 75, render: (c) => (c.packageCount != null ? num(c.packageCount) : c.fileCount != null ? num(c.fileCount) : '–') },
   ], [t])
 
   const keyCols = useMemo<Column<KeyMappingSummary>[]>(() => [
-    { key: 'guid', label: 'Key GUID', width: 290, render: (k) => <span className="font-mono text-[11px]">{k.formattedGuid}</span> },
-    { key: 'source', label: t('แหล่งที่มา', 'Source'), width: 210, render: (k) => k.sourceName },
-    { key: 'status', label: t('สถานะ', 'Status'), width: 165, render: (k) => <Badge tone={k.status === 'KEY_VALIDATED' ? 'green' : k.status === 'KEY_FOUND_UNVALIDATED' ? 'blue' : 'red'}>{k.status}</Badge> },
-    { key: 'count', label: 'Containers', width: 85, render: (k) => num(k.containerNames.length) },
+    { key: 'guid', label: 'Key GUID', width: 245, render: (k) => <span className="font-mono text-[11px]">{k.formattedGuid}</span> },
+    { key: 'origin', label: t('ต้นกำเนิด', 'Origin'), width: 175, render: (k) => <Badge tone={k.origin === 'AUTHORIZED_PROVIDER' || k.origin === 'EXECUTABLE_STATIC_ANALYSIS' ? 'green' : k.origin === 'MANUALLY_PROVIDED' || k.origin === 'CONFIG_IMPORTED' ? 'blue' : 'plain'}>{k.origin ?? 'NONE'}</Badge> },
+    { key: 'source', label: t('แหล่งที่มา', 'Source'), width: 170, render: (k) => <span title={k.provenanceDetail ?? k.sourceName}>{k.sourceName}</span> },
+    { key: 'status', label: t('สถานะ', 'Status'), width: 155, render: (k) => <Badge tone={k.status === 'KEY_VALIDATED' ? 'green' : k.status === 'KEY_FOUND_UNVALIDATED' ? 'blue' : 'red'}>{k.validationState ?? k.status}</Badge> },
+    { key: 'sourcesCount', label: 'Sources', width: 70, render: (k) => num(k.candidateSourceCount ?? (k.sourceName === 'None' ? 0 : 1)) },
+    { key: 'count', label: 'Containers', width: 80, render: (k) => num(k.containerNames.length) },
+    { key: 'evidence', label: t('หลักฐาน', 'Validation evidence'), width: 220, render: (k) => <span className="truncate text-[11px] text-neutral-400" title={k.validationEvidence ?? k.statusReason ?? ''}>{k.validationEvidence ?? k.statusReason ?? '–'}</span> },
     {
-      key: 'action', label: '', width: 80, render: (k) => k.removable ? (
+      key: 'action', label: '', width: 65, render: (k) => k.removable ? (
         <Button variant="danger" icon={<Trash2 />} onClick={(e) => {
           e.stopPropagation()
           void removeKey(k.guid)
@@ -69,6 +81,12 @@ export default function Diagnostics({ params }: PageProps) {
     setBusy(false)
   }
 
+  const summary = containers.data?.summary
+  const cov = keys.data?.coverage
+  const accounting: FileAccountingSummary | null | undefined = pipelineStatus.data?.fileAccounting
+  const peList = keys.data?.executableInspections ?? []
+  const missingList = keys.data?.missingGuids ?? []
+
   return (
     <Page
       title={t('วิเคราะห์เชิงลึก (Diagnostics)', 'Advanced Diagnostics')}
@@ -93,6 +111,26 @@ export default function Diagnostics({ params }: PageProps) {
       {tab === 'containers' && (
         <>
           <div className="flex min-w-0 flex-1 flex-col gap-2">
+            {summary && (
+              <div className="grid grid-cols-2 gap-2 text-[11px] lg:grid-cols-4">
+                <div className="rounded-lg bg-card px-3 py-2">
+                  <div className="text-neutral-500">{t('ไฟล์จริงบนดิสก์ (Physical)', 'Physical archive files')}</div>
+                  <div className="font-mono font-semibold text-white">{num(summary.physicalArchiveFiles ?? 0)} ({num(summary.physicalPakFiles ?? 0)} pak · {num(summary.physicalUtocFiles ?? 0)} utoc · {num(summary.physicalUcasFiles ?? 0)} ucas)</div>
+                </div>
+                <div className="rounded-lg bg-card px-3 py-2">
+                  <div className="text-neutral-500">{t('VFS Readers', 'VFS Readers')}</div>
+                  <div className="font-mono font-semibold text-white">{num((summary.vfsPakReaders ?? 0) + (summary.vfsUtocReaders ?? 0))} ({num(summary.vfsPakReaders ?? 0)} pak · {num(summary.vfsUtocReaders ?? 0)} utoc)</div>
+                </div>
+                <div className="rounded-lg bg-card px-3 py-2">
+                  <div className="text-neutral-500">{t('Logical Containers', 'Logical Containers')}</div>
+                  <div className="font-mono font-semibold text-white">{num(summary.totalContainers)} ({num(summary.uniqueContainerNames ?? summary.totalContainers)} unique · {num(summary.duplicateContainers ?? 0)} dup)</div>
+                </div>
+                <div className="rounded-lg bg-card px-3 py-2">
+                  <div className="text-neutral-500">{t('ชุดที่ล็อก (.pak / .utoc)', 'Locked (.pak / .utoc)')}</div>
+                  <div className="font-mono font-semibold text-amber-300">{num(summary.waitingForKeyContainers)} ({num(summary.lockedPakContainers)} pak · {num(summary.lockedUtocContainers)} utoc)</div>
+                </div>
+              </div>
+            )}
             <div className="flex flex-wrap items-center gap-2">
               <SearchBox value={text} onChange={setText} placeholder={t('ค้นหา Container, Package หรือ Key GUID', 'Search container, package or Key GUID')} />
               <Select className="!h-8" value={fileType} onChange={(e) => setFileType(e.target.value)}>
@@ -108,7 +146,7 @@ export default function Diagnostics({ params }: PageProps) {
             </div>
             {containers.error ? <Note error>{containers.error}</Note> : !containers.data ? <Spinner />
               : containers.data.items.length === 0 ? <Note>{t('ไม่พบ Container', 'No containers found')}</Note>
-                : <Grid columns={containerCols} data={listPaged(containers.data.items)} onSelect={(i) => setSelected(containers.data!.items[i])} isSelected={(c) => c.containerName === selected?.containerName} />}
+                : <Grid columns={containerCols} data={listPaged(containers.data.items)} onSelect={(i) => setSelected(containers.data!.items[i])} isSelected={(c) => c.containerName === selected?.containerName && c.containerPath === selected?.containerPath} />}
           </div>
           {selected && (
             <Panel className="w-88 shrink-0 !gap-2.5 overflow-y-auto">
@@ -117,16 +155,23 @@ export default function Diagnostics({ params }: PageProps) {
                 <Badge>{selected.fileType}</Badge>
                 <Badge tone={selected.keyStatus === 'KEY_VALIDATED' || selected.keyStatus === 'NOT_REQUIRED' ? 'green' : 'red'}>{selected.keyStatus}</Badge>
                 <Badge tone={selected.indexStatus === 'READABLE' ? 'green' : 'amber'}>{selected.indexStatus}</Badge>
+                {selected.isDuplicateArchive && <Badge tone="amber">Duplicate Copy</Badge>}
               </div>
               <div className="flex flex-col gap-1 rounded-lg bg-well p-2.5 text-[11px]">
                 <span className="text-neutral-500">Key GUID</span>
                 <span className="font-mono break-all text-neutral-200">{selected.keyGuid ?? '–'}</span>
                 <span className="mt-1 text-neutral-500">{t('แหล่งคีย์ (ไม่แสดงค่าคีย์)', 'Key source (value never shown)')}</span>
                 <span className="text-neutral-300">{selected.keySource}</span>
-                <span className="mt-1 text-neutral-500">{t('ไฟล์ร่วมชุด', 'Companion files')}</span>
+                <span className="mt-1 text-neutral-500">{t('ไฟล์ร่วมชุด', 'Companion files')} ({num(selected.physicalFileCount ?? selected.companionFiles.length)})</span>
                 <span className="font-mono break-all text-neutral-400">{selected.companionFiles.join(', ') || '–'}</span>
                 <span className="mt-1 text-neutral-500">Payload / Extraction</span>
-                <span className="text-neutral-300">{selected.payloadStatus} / {selected.extractionStatus}</span>
+                <span className="text-neutral-300">{selected.payloadStatus} / {selected.extractionStatus} ({num(selected.verifiedCount)}/{num(selected.extractedCount)} verified)</span>
+                {selected.validationEvidence && (
+                  <>
+                    <span className="mt-1 text-neutral-500">Validation evidence</span>
+                    <span className="text-emerald-300">{selected.validationEvidence}</span>
+                  </>
+                )}
                 {selected.error && <span className="mt-1 text-rose-300">{selected.error}</span>}
               </div>
               <div className="text-[11px] font-semibold text-neutral-400">{t('หลักฐานที่ตรวจเจอ', 'Evidence')}</div>
@@ -139,11 +184,57 @@ export default function Diagnostics({ params }: PageProps) {
       )}
 
       {tab === 'keys' && (
-        <Panel className="flex-1">
+        <Panel className="flex-1 !gap-3">
+          {cov && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-well p-3 text-[12px]">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge tone={cov.isAllKeysComplete ? 'green' : 'amber'}>{cov.completionGate}</Badge>
+                <span className="font-mono font-semibold text-white">{num(cov.validatedGuidCount)} / {num(cov.expectedGuidCount)} ({cov.coveragePercent}%)</span>
+                <span className="text-neutral-300">
+                  {t('อัตโนมัติ', 'Auto')}: <strong className="text-white">{num(cov.automaticallyDiscoveredValidatedCount ?? 0)}</strong> · {t('ผู้ใช้', 'Manual')}: <strong className="text-sky-300">{num(cov.manuallyProvidedValidatedCount ?? 0)}</strong> · {t('คอนฟิก', 'Config')}: <strong className="text-sky-200">{num(cov.configImportedValidatedCount ?? 0)}</strong>
+                </span>
+                <span className="text-neutral-400">
+                  Missing: {num(cov.missingKeyGuidCount)} · Invalid/Rejected: {num(cov.invalidKeyGuidCount + (cov.staticCandidatesRejectedCount ?? 0))} · Unverified: {num(cov.candidateUnverifiedGuidCount)}
+                </span>
+              </div>
+              <span className="text-[11px] text-neutral-400">Providers ok/fail: {cov.providerSuccessCount}/{cov.providerFailureCount}</span>
+            </div>
+          )}
+          {accounting && (
+            <div className="flex flex-col gap-1 rounded-lg border border-edge bg-well/60 px-3 py-2 text-[11px] text-neutral-300">
+              <div className="font-medium text-neutral-200">
+                {t('การกระทบยอดจำนวนไฟล์ทั้งหมด', 'File accounting reconciliation')}: Mounted {num(accounting.discoveredUniqueFiles)} (Raw copies {num(accounting.rawFileCopiesBeforeDedupe)}, Overrides {num(accounting.duplicatePatchOverrides)}) · Core {num(accounting.eligibleCoreFiles)} · Extracted {num(accounting.extractedTotal)} · Unsupported {num(accounting.unsupportedTotal ?? 0)} · Failed {num(accounting.failedTotal)} · Pending Full {num(accounting.pendingFullNonCoreFiles)} · TSV locked {num(accounting.indexedKnownLocked)}
+              </div>
+              <div className="text-neutral-400">{accounting.reconciliationNote}</div>
+            </div>
+          )}
+          {peList.length > 0 && (
+            <div className="flex flex-col gap-1 rounded-lg border border-edge bg-well/60 px-3 py-2 text-[11px]">
+              <div className="font-medium text-neutral-200">{t('ผลการสแกน Binary ภายในเครื่อง (Read-only PE Analysis)', 'Static Executable Binary Inspection (Read-only)')}</div>
+              {peList.map((pe) => (
+                <div key={pe.fileName} className="flex flex-wrap items-center gap-2 text-neutral-300">
+                  <Badge tone={pe.isPackedOrProtected ? 'amber' : 'plain'}>{pe.fileName}</Badge>
+                  <span>Entropy {pe.maxCodeEntropy.toFixed(3)} · Hits {pe.patternMatches} (Unique {pe.uniqueCandidatesCount})</span>
+                  {pe.packedOrProtectedSections.length > 0 && <span className="text-amber-300">[{pe.packedOrProtectedSections.join(', ')}]</span>}
+                  <span className="text-neutral-400">{pe.verdict}</span>
+                </div>
+              ))}
+            </div>
+          )}
           <div className="flex items-center gap-2 text-neutral-300">
             <KeyRound className="size-4 text-amber-300" />
             <span>{t('ความสัมพันธ์ Key GUID → แหล่งคีย์ที่อนุญาต (ซ่อนค่าคีย์ลับทั้งหมด)', 'Key GUID → authorized key source mappings (secret key material is never displayed)')}</span>
+            {missingList.length > 0 && <span className="ml-auto text-[11px] text-amber-300">{t(`Missing GUIDs: ${num(missingList.length)} ชุด (Reports/missing_guids.json)`, `${num(missingList.length)} Missing GUIDs (Reports/missing_guids.json)`)}</span>}
           </div>
+          {keys.data?.providers && keys.data.providers.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {keys.data.providers.map((p) => (
+                <Badge key={p.providerId} tone={p.status === 'AVAILABLE' ? 'green' : p.status === 'NOT_CONFIGURED' ? 'plain' : 'red'} title={`${p.authorizationScope}: ${p.message ?? ''}`}>
+                  {p.providerId}: {p.status} ({num(p.candidatesDiscovered)})
+                </Badge>
+              ))}
+            </div>
+          )}
           {keys.data?.issues && keys.data.issues.length > 0 && (
             <div className="flex flex-col gap-1">
               {keys.data.issues.map((iss, i) => (

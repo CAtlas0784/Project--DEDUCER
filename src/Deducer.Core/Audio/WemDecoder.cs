@@ -14,7 +14,7 @@ public sealed class WemDecoder
 {
     private static readonly TimeSpan Limit = TimeSpan.FromSeconds(30);
     // A timeline asks for every line at once; a few decoders at a time keep the machine responsive.
-    private readonly SemaphoreSlim _slots = new(3);
+    private readonly SemaphoreSlim _slots = new(Math.Clamp(Environment.ProcessorCount, 3, 6));
     private readonly string? _exe;
     private readonly string _folder;
 
@@ -44,8 +44,21 @@ public sealed class WemDecoder
         try { return File.ReadAllBytes(wav); }
         catch (IOException) { }
 
+        return DecodeCore(wem, wav);
+    }
+
+    /// <summary>Decodes a .wem payload directly to .wav bytes without populating the UI media cache folder.</summary>
+    public byte[] DecodeUncached(Func<byte[]> wem)
+    {
+        if (_exe == null) throw new AudioException("no audio decoder: set audio_decoder in config/settings.json to vgmstream-cli.exe");
+        return DecodeCore(wem, cacheTargetPath: null);
+    }
+
+    private byte[] DecodeCore(Func<byte[]> wem, string? cacheTargetPath)
+    {
         _slots.Wait();
-        var work = Path.Combine(_folder, "work", Guid.NewGuid().ToString("N"));
+        var workBase = cacheTargetPath != null ? Path.Combine(_folder, "work") : Path.GetTempPath();
+        var work = Path.Combine(workBase, $"deducer-wem-{Guid.NewGuid():N}");
         try
         {
             Directory.CreateDirectory(work);
@@ -54,8 +67,11 @@ public sealed class WemDecoder
             File.WriteAllBytes(input, wem());
             Run(input, output);
             var data = File.ReadAllBytes(output);
-            Directory.CreateDirectory(Path.GetDirectoryName(wav)!);
-            File.Move(output, wav, true);
+            if (cacheTargetPath != null)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(cacheTargetPath)!);
+                File.Move(output, cacheTargetPath, true);
+            }
             return data;
         }
         finally

@@ -82,13 +82,104 @@ public sealed class PipelineOrchestratorTests : IDisposable
         // Incremental run skips re-extracting unchanged verified files
         var firstTime = ws.ExtractedAssets.First(a => a.SourcePath.EndsWith("item.data")).ExtractedAt;
         await orch.StartAndWaitAsync(ExtractScope.Core);
+        var st2 = orch.GetStatus();
         var secondTime = orch.GetWorkspaceState().ExtractedAssets.First(a => a.SourcePath.EndsWith("item.data")).ExtractedAt;
         Assert.Equal(firstTime, secondTime);
+        Assert.True(st2.AssetsSkippedUnchanged >= 2);
+        Assert.Contains(orch.ScanResult!.Containers, c => c.ContainerName == "base" && c.ExtractionStatus == ContainerExtractionStatus.SKIPPED_UNCHANGED);
 
         // Full scope extracts raw/text config as well and classifies raw/text verification honestly
         await orch.StartAndWaitAsync(ExtractScope.Full);
         var fullWs = orch.GetWorkspaceState();
         Assert.Contains(fullWs.ExtractedAssets, a => a.SourcePath.EndsWith("app.ini") && a.Status == AssetAvailabilityStatus.EXTRACTED_VERIFIED);
+    }
+
+    [Fact]
+    public async Task Importing_missing_guid_key_unlocks_newly_accessible_container_without_reextracting_unchanged_assets()
+    {
+        const string schema = "message Item { optional uint32 id = 1; } message Item_ARRAY { repeated Item items = 1; }";
+        FakePak.Write(Path.Combine(_box.Paks, "open.pak"), Mount,
+            ("Proto/open.proto", Encoding.UTF8.GetBytes("syntax=\"proto2\";\n")),
+            ("TableData/item.data", Wire.Data(schema, new Wire().Int(1, 1).Done)));
+        File.WriteAllText(Path.Combine(_box.Paks, "version.txt"), "1.0.63.6");
+
+        var dynGuid = new CUE4Parse.UE4.Objects.Core.Misc.FGuid(0x55667788u, 0x11223344u, 0x99AABBCu, 0xDDEEFF00u);
+        var guidBytes = new byte[16];
+        BitConverter.GetBytes(dynGuid.A).CopyTo(guidBytes, 0);
+        BitConverter.GetBytes(dynGuid.B).CopyTo(guidBytes, 4);
+        BitConverter.GetBytes(dynGuid.C).CopyTo(guidBytes, 8);
+        BitConverter.GetBytes(dynGuid.D).CopyTo(guidBytes, 12);
+        var dynKeyHex = "00112233445566778899AABBCCDDEEFF00112233445566778899AABBCCDDEEFF";
+
+        FakePak.WriteEncryptedV7(
+            Path.Combine(_box.Game, "SilverPalace", "Saved", "PersistentDownloadDir", "Paks", "Extra-1.0.63.6-001", "locked_dyn.pak"),
+            Mount,
+            guidBytes,
+            Convert.FromHexString(dynKeyHex),
+            ("Proto/unlocked.proto", Encoding.UTF8.GetBytes("syntax=\"proto2\";\nmessage Unlocked {}\n")));
+
+        var store = new SecureKeyStore(Path.Combine(_box.Root, "ks_unlock.dat"), new PassThroughKeyProtector());
+        using var orch = new PipelineOrchestrator(_box.Root, store, _ => null);
+
+        // Initial run: open.pak succeeds, locked_dyn.pak is KEY_MISSING -> NOT_COMPLETE (0/1)
+        await orch.StartAndWaitAsync(ExtractScope.Core);
+        var st1 = orch.GetStatus();
+        Assert.Equal(PipelineState.PARTIAL_COMPLETED, st1.State);
+        Assert.NotNull(st1.KeyCoverage);
+        Assert.Equal(1, st1.KeyCoverage!.ExpectedGuidCount);
+        Assert.Equal(0, st1.KeyCoverage.ValidatedGuidCount);
+        Assert.False(st1.KeyCoverage.IsAllKeysComplete);
+        var openProtoTime = orch.GetWorkspaceState().ExtractedAssets.First(a => a.SourcePath.EndsWith("open.proto")).ExtractedAt;
+
+        // Import matching GUID key, then re-run: unlocks locked_dyn.pak -> COMPLETE (1/1), skips unchanged open.proto
+        var importRes = KeyDiscoveryService.ImportToStore(store, KeyGuidHelper.FromFGuid(dynGuid), dynKeyHex, null);
+        Assert.Equal(1, importRes.ImportedCount);
+        await orch.StartAndWaitAsync(ExtractScope.Core);
+
+        var st2 = orch.GetStatus();
+        Assert.Equal(PipelineState.COMPLETED, st2.State);
+        Assert.True(st2.KeyCoverage!.IsAllKeysComplete);
+        Assert.Equal("COMPLETE", st2.KeyCoverage.CompletionGate);
+        Assert.Equal(100.0, st2.KeyCoverage.CoveragePercent);
+        Assert.True(st2.AssetsSkippedUnchanged >= 2);
+        Assert.True(orch.Library!.Files.ContainsKey("SilverPalace/Content/Proto/open.proto"));
+        Assert.True(orch.Library!.Files.ContainsKey("SilverPalace/Content/Proto/unlocked.proto"));
+        var ws2 = orch.GetWorkspaceState();
+        Assert.Contains(ws2.ExtractedAssets, a => a.SourcePath.EndsWith("unlocked.proto") && a.Status == AssetAvailabilityStatus.EXTRACTED_VERIFIED);
+        Assert.Equal(openProtoTime, ws2.ExtractedAssets.First(a => a.SourcePath.EndsWith("open.proto")).ExtractedAt);
+
+        // Ensure zero files were written inside the game folder
+        Assert.All(Directory.EnumerateFiles(_box.Game, "*", SearchOption.AllDirectories),
+            f => Assert.True(f.EndsWith(".pak", StringComparison.OrdinalIgnoreCase) || f.EndsWith("version.txt", StringComparison.OrdinalIgnoreCase)));
+    }
+
+    [Fact]
+    public async Task Build_change_creates_separate_library_namespace_and_incremental_tsv_reimports_on_change()
+    {
+        FakePak.Write(Path.Combine(_box.Paks, "base.pak"), Mount, ("Proto/a.proto", Encoding.UTF8.GetBytes("syntax=\"proto2\";\n")));
+        var versionDir = Path.Combine(_box.Game, "SilverPalace", "Saved", "Version");
+        Directory.CreateDirectory(versionDir);
+        File.WriteAllText(Path.Combine(versionDir, "Version.txt"), "1.0.63.6");
+        Directory.CreateDirectory(Path.Combine(_box.Root, "Data"));
+        var tsvFile = Path.Combine(_box.Root, "Data", "locked_known_names.tsv");
+        File.WriteAllText(tsvFile, "packA\t/Game/ArtRes/CharRes/Hero/Munin/SK_Munin\r\n");
+
+        var store = new SecureKeyStore(Path.Combine(_box.Root, "ks_build.dat"), new PassThroughKeyProtector());
+        using var orch = new PipelineOrchestrator(_box.Root, store, _ => null);
+        await orch.StartAndWaitAsync(ExtractScope.Core);
+        Assert.Single(orch.KnownIndex!.Records);
+        Assert.True(Directory.Exists(Path.Combine(orch.Settings.OutputDir, "Library", "SilverPalace", "1.0.63.6", "Extracted")));
+
+        // Modify TSV -> next run detects SHA-256 change and re-imports incrementally
+        File.WriteAllText(tsvFile, "packA\t/Game/ArtRes/CharRes/Hero/Munin/SK_Munin\r\npackB\t/Game/ArtRes/CharRes/Hero/Hugin/SK_Hugin\r\n");
+        await orch.StartAndWaitAsync(ExtractScope.Core);
+        Assert.Equal(2, orch.KnownIndex!.Records.Count);
+
+        // Change game build -> creates separate namespace 1.0.64.0
+        File.WriteAllText(Path.Combine(versionDir, "Version.txt"), "1.0.64.0");
+        await orch.StartAndWaitAsync(ExtractScope.Core);
+        Assert.Equal("1.0.64.0", orch.GetStatus().GameBuild);
+        Assert.True(Directory.Exists(Path.Combine(orch.Settings.OutputDir, "Library", "SilverPalace", "1.0.64.0", "Extracted")));
     }
 
     [Fact]
@@ -123,6 +214,9 @@ public sealed class PipelineOrchestratorTests : IDisposable
         var validRaw = OutputVerifier.WriteAndVerifyAtomic(extractedRoot, _box.Game, "Other/bin.uexp", [10, 20, 30], "raw", expectedRawSize: 3);
         Assert.True(validRaw.Success);
         Assert.Equal(AssetAvailabilityStatus.EXTRACTED_UNVERIFIED, validRaw.Status);
+
+        Assert.True(OutputVerifier.IsDiskFull(new IOException("Disk full") { HResult = unchecked((int)0x80070070) }));
+        Assert.False(OutputVerifier.IsDiskFull(new IOException("Other IO error")));
 
         Assert.Throws<ArgumentException>(() => OutputVerifier.WriteAndVerifyAtomic(extractedRoot, _box.Game, "../escape.txt", [1], "text"));
     }
@@ -196,5 +290,140 @@ public sealed class PipelineOrchestratorTests : IDisposable
         {
             Directory.Delete(emptyRoot, true);
         }
+    }
+
+    [Fact]
+    public async Task Orchestrator_builds_honest_file_accounting_and_asset_provenance_snapshot()
+    {
+        static byte[] GuidBytes(CUE4Parse.UE4.Objects.Core.Misc.FGuid g)
+        {
+            var b = new byte[16];
+            BitConverter.GetBytes(g.A).CopyTo(b, 0);
+            BitConverter.GetBytes(g.B).CopyTo(b, 4);
+            BitConverter.GetBytes(g.C).CopyTo(b, 8);
+            BitConverter.GetBytes(g.D).CopyTo(b, 12);
+            return b;
+        }
+
+        File.WriteAllText(Path.Combine(_box.Root, "config", "settings.json"), $$"""
+            {
+              "game_dir": "{{_box.Game.Replace("\\", "\\\\")}}",
+              "output_dir": "output",
+              "cache_dir": "cache",
+              "auto_process_on_launch": false
+            }
+            """);
+
+        // 1 Core (.proto) + 1 Full-only (.json) in base.pak, plus 1 encrypted locked container + known TSV entry
+        FakePak.Write(Path.Combine(_box.Paks, "base.pak"), Mount,
+            ("Proto/msg.proto", Encoding.UTF8.GetBytes("syntax=\"proto2\";\nmessage Msg {}\n")),
+            ("Config/ui.json", Encoding.UTF8.GetBytes("{\"ui\":true}")));
+
+        var missingGuid = new CUE4Parse.UE4.Objects.Core.Misc.FGuid(0x71717171u, 0x72727272u, 0x73737373u, 0x74747474u);
+        FakePak.WriteEncryptedV7(
+            Path.Combine(_box.Paks, "locked_other.pak"),
+            Mount,
+            GuidBytes(missingGuid),
+            new byte[32],
+            ("Art/secret.data", Encoding.UTF8.GetBytes("locked")));
+
+        Directory.CreateDirectory(Path.Combine(_box.Root, "Data"));
+        var tsvPath = Path.Combine(_box.Root, "Data", "locked_known_names.tsv");
+        File.WriteAllText(tsvPath, "locked_other\t/Game/ArtRes/LockedItem\r\n");
+
+        var store = new SecureKeyStore(Path.Combine(_box.Root, "ks_acct.dat"), new PassThroughKeyProtector());
+        using var orch = new PipelineOrchestrator(_box.Root, store, _ => null);
+        Assert.True(orch.ImportTsv(tsvPath, "1.0.63.6", true).CanImport);
+
+        await orch.StartAndWaitAsync(ExtractScope.Core);
+
+        var st = orch.GetStatus();
+        Assert.NotNull(st.FileAccounting);
+        Assert.Equal(2, st.FileAccounting!.DiscoveredUniqueFiles);
+        Assert.Equal(1, st.FileAccounting.EligibleCoreFiles);
+        Assert.Equal(2, st.FileAccounting.EligibleFullFiles);
+        Assert.Equal(1, st.FileAccounting.ExtractedTotal);
+        Assert.Equal(1, st.FileAccounting.VerifiedTotal);
+        Assert.Equal(1, st.FileAccounting.PendingFullNonCoreFiles);
+        Assert.Equal(1, st.FileAccounting.IndexedKnownLocked);
+        Assert.Equal(1, st.FileAccounting.LockedContainers);
+
+        var openProv = orch.DiagnoseAssetFull("SilverPalace/Content/Proto/msg.proto");
+        Assert.Equal("base", openProv.ContainerName);
+        Assert.Equal(KeyStatus.NOT_REQUIRED, openProv.KeyStatus);
+        Assert.Equal(KeyOriginKind.NONE, openProv.KeyOrigin);
+        Assert.Equal(AssetAvailabilityStatus.EXTRACTED_VERIFIED, openProv.ExtractionStatus);
+
+        var lockedProv = orch.DiagnoseAssetFull("/Game/ArtRes/LockedItem");
+        Assert.Equal("locked_other", lockedProv.ContainerName);
+        Assert.Equal(KeyStatus.KEY_MISSING, lockedProv.KeyStatus);
+        Assert.Equal(AssetAvailabilityStatus.KEY_MISSING, lockedProv.KnownIndexStatus);
+        Assert.Equal(AssetAvailabilityStatus.KEY_MISSING, lockedProv.ExtractionStatus);
+    }
+
+    [Fact]
+    public async Task Full_extraction_separates_unsupported_formats_verifies_svg_and_bom_json_and_reuses_relocated_checkpoint()
+    {
+        var outA = Path.Combine(_box.Root, "outA");
+        var outB = Path.Combine(_box.Root, "outB");
+        File.WriteAllText(Path.Combine(_box.Root, "config", "settings.json"), $$"""
+            {
+              "game_dir": "{{_box.Game.Replace("\\", "\\\\")}}",
+              "output_dir": "{{outA.Replace("\\", "\\\\")}}",
+              "cache_dir": "{{Path.Combine(_box.Root, "cache_r2").Replace("\\", "\\\\")}}",
+              "auto_process_on_launch": false
+            }
+            """);
+
+        var bomJson = new byte[] { 0xEF, 0xBB, 0xBF }
+            .Concat(Encoding.UTF8.GetBytes("{\n  /* comment */\n  \"ok\": true,\n}\n"))
+            .ToArray();
+        var svgBytes = Encoding.UTF8.GetBytes("<svg xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"4\" height=\"4\"/></svg>");
+        var ubulkBytes = new byte[] { 0xDE, 0xAD, 0xBE, 0xEF, 1, 2, 3, 4 };
+
+        FakePak.Write(Path.Combine(_box.Paks, "base.pak"), Mount,
+            ("Config/bom.json", bomJson),
+            ("UI/icon.svg", svgBytes),
+            ("Movies/clip.ubulk", ubulkBytes));
+
+        var store = new SecureKeyStore(Path.Combine(_box.Root, "ks_r2.dat"), new PassThroughKeyProtector());
+        using var orch = new PipelineOrchestrator(_box.Root, store, _ => null);
+        await orch.StartAndWaitAsync(ExtractScope.Full);
+
+        var stA = orch.GetStatus();
+        Assert.Equal(PipelineState.COMPLETED, stA.State);
+        Assert.NotNull(stA.FileAccounting);
+        Assert.Equal(2, stA.FileAccounting!.ExtractedTotal);
+        Assert.Equal(2, stA.FileAccounting.VerifiedTotal);
+        Assert.Equal(1, stA.FileAccounting.UnsupportedTotal);
+        Assert.Equal(0, stA.FileAccounting.FailedTotal);
+
+        var wsA = orch.GetWorkspaceState();
+        Assert.Equal(2, wsA.ExtractedAssets.Count);
+        Assert.All(wsA.ExtractedAssets, item => Assert.Equal(AssetAvailabilityStatus.EXTRACTED_VERIFIED, item.Status));
+        Assert.Single(wsA.UnsupportedAssets!);
+        Assert.Contains(wsA.UnsupportedAssets!, u => u.SourcePath.EndsWith("clip.ubulk", StringComparison.OrdinalIgnoreCase));
+
+        // Never dump raw unsupported binaries on disk
+        var extractedRootA = ExtractionService.ExtractedRoot(outA, _box.Game, stA.GameBuild);
+        Assert.Empty(Directory.GetFiles(extractedRootA, "*.ubulk", SearchOption.AllDirectories));
+
+        // Relocate output directory and confirm checkpoint skips unchanged verified outputs cleanly
+        foreach (var dir in Directory.GetDirectories(outA, "*", SearchOption.AllDirectories))
+            Directory.CreateDirectory(dir.Replace(outA, outB, StringComparison.OrdinalIgnoreCase));
+        foreach (var file in Directory.GetFiles(outA, "*", SearchOption.AllDirectories))
+            File.Copy(file, file.Replace(outA, outB, StringComparison.OrdinalIgnoreCase), true);
+
+        orch.UpdateSettings(new SettingsUpdate(OutputDir: outB));
+        await orch.StartAndWaitAsync(ExtractScope.Full);
+
+        var stB = orch.GetStatus();
+        Assert.Equal(PipelineState.COMPLETED, stB.State);
+        Assert.Equal(2, stB.FileAccounting!.ExtractedTotal);
+        Assert.Equal(2, stB.FileAccounting.VerifiedTotal);
+        Assert.Equal(1, stB.FileAccounting.UnsupportedTotal);
+        var extractedRootB = ExtractionService.ExtractedRoot(outB, _box.Game, stB.GameBuild);
+        Assert.All(orch.GetWorkspaceState().ExtractedAssets, item =>
+            Assert.StartsWith(extractedRootB, item.FullOutputPath, StringComparison.OrdinalIgnoreCase));
     }
 }

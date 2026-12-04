@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { AlertTriangle, CheckCircle2, FolderOpen, FolderSearch, KeyRound, Pause, Play, RefreshCw, RotateCcw, Sparkles, Square, Stethoscope } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, ChevronDown, FolderOpen, FolderSearch, KeyRound, Pause, Play, RefreshCw, RotateCcw, Sparkles, Square, Stethoscope } from 'lucide-react'
 import { get, send, type PipelineStatus } from '@/lib/api'
 import { go, useLoad } from '@/lib/hooks'
 import { useLang } from '@/lib/lang'
@@ -13,14 +13,14 @@ const activeStates = new Set([
 
 export default function Home() {
   const { language, t } = useLang()
-  const { data, error, reload } = useLoad((signal) => get<PipelineStatus>('pipeline/status', {}, signal), [])
+  const { data, error, loading, reload } = useLoad((signal) => get<PipelineStatus>('pipeline/status', {}, signal), [])
   const [busy, setBusy] = useState(false)
 
   useEffect(() => {
-    if (!data || !activeStates.has(data.state)) return
+    if (loading || !data || !activeStates.has(data.state)) return
     const timer = setTimeout(reload, 800)
     return () => clearTimeout(timer)
-  }, [data?.state, data?.done, data?.updatedAt, reload])
+  }, [data, loading, reload])
 
   const act = async (fn: () => Promise<unknown>) => {
     setBusy(true)
@@ -46,8 +46,17 @@ export default function Home() {
     await send('POST', 'reveal', {})
   })
 
-  if (error) return <Page title={t('อัตโนมัติ', 'Home')}><Note error>{error}</Note></Page>
-  if (!data) return <Page title={t('อัตโนมัติ', 'Home')}><Spinner /></Page>
+  if (error && !data) return <Page title={t('อัตโนมัติ', 'Home')}><Note error>{error}</Note></Page>
+  if (!data) {
+    return (
+      <Page title={t('อัตโนมัติ', 'Home')}>
+        <div className="flex flex-1 flex-col items-center justify-center gap-3 text-neutral-400">
+          <Spinner />
+          <p className="text-xs">{t('กำลังเชื่อมต่อระบบหลังบ้านและตรวจสถานะล่าสุด…', 'Connecting to backend and loading current pipeline status…')}</p>
+        </div>
+      </Page>
+    )
+  }
 
   const running = activeStates.has(data.state)
   const paused = data.state === 'PAUSED'
@@ -56,6 +65,8 @@ export default function Home() {
 
   const headline = language === 'th' ? data.headlineTh : data.headlineEn
   const detail = language === 'th' ? data.detailTh : data.detailEn
+  const cov = data.keyCoverage
+  const categories = Object.entries(data.extractedByCategory ?? {}).filter(([, c]) => c > 0)
 
   return (
     <Page
@@ -66,7 +77,7 @@ export default function Home() {
             {t('เปิดโฟลเดอร์ผลลัพธ์', 'Open output folder')}
           </Button>
           <Button icon={<Stethoscope />} onClick={() => go('diagnostics')}>
-            {t('ดูรายละเอียด', 'View details')}
+            {t('วิเคราะห์เชิงลึก', 'Diagnostics')}
           </Button>
         </>
       }
@@ -91,6 +102,13 @@ export default function Home() {
                 <div className="flex flex-wrap items-center gap-2">
                   <h2 className="text-base font-semibold text-white">{headline}</h2>
                   {data.gameBuild && data.gameBuild !== 'unassociated' && <Badge tone="blue">{t('เวอร์ชัน', 'Build')} {data.gameBuild}</Badge>}
+                  {cov && (
+                    <Badge tone={cov.isAllKeysComplete ? 'green' : 'amber'}>
+                      {cov.isAllKeysComplete
+                        ? t('คีย์ครบ 100%', 'All keys 100%')
+                        : t(`คีย์ ${num(cov.validatedGuidCount)}/${num(cov.expectedGuidCount)} (${cov.coveragePercent}%) · ยังไม่ครบ`, `Keys ${num(cov.validatedGuidCount)}/${num(cov.expectedGuidCount)} (${cov.coveragePercent}%) · NOT COMPLETE`)}
+                    </Badge>
+                  )}
                 </div>
                 <p className="mt-1 text-neutral-300">{detail}</p>
                 {data.gameDir && (
@@ -130,7 +148,7 @@ export default function Home() {
               {!running && !paused && !waiting && (
                 <>
                   <Button icon={<RefreshCw />} loading={busy} onClick={() => void act(() => send('POST', 'pipeline/start', { scope: 'Core' }))}>
-                    {t('สแกนซ้ำ', 'Re-scan')}
+                    {t('ตรวจซ้ำ / ทำต่อ', 'Scan & Resume')}
                   </Button>
                   <Button variant="primary" icon={<Play />} loading={busy} onClick={() => void act(() => send('POST', 'pipeline/start', { scope: 'Full' }))}>
                     {t('แตกไฟล์ที่รองรับทั้งหมด', 'Extract all supported')}
@@ -145,13 +163,15 @@ export default function Home() {
             </div>
           </div>
 
-          {/* Real progress bar */}
+          {/* Real progress bar with speed when meaningful */}
           {(running || paused || (data.total > 0 && data.done > 0 && data.done < data.total)) && (
             <div className="flex flex-col gap-1.5 rounded-lg bg-well p-2.5">
-              <div className="flex items-center justify-between text-[11px] text-neutral-300">
+              <div className="flex items-center justify-between gap-2 text-[11px] text-neutral-300">
                 <span className="truncate">{data.currentItem || t('กำลังจัดเตรียมข้อมูล…', 'Preparing…')}</span>
                 <span className="shrink-0 font-mono">
                   {data.total > 0 ? `${num(data.done)} / ${num(data.total)} (${pct}%)` : t('กำลังนับ…', 'Scanning…')}
+                  {(data.itemsPerSecond ?? 0) > 0 && ` · ${data.itemsPerSecond} /s`}
+                  {(data.bytesPerSecond ?? 0) > 0 && ` · ${bytes(data.bytesPerSecond!)}/s`}
                 </span>
               </div>
               <div className="h-2 overflow-hidden rounded-full bg-white/[.06]">
@@ -160,6 +180,13 @@ export default function Home() {
                   style={pct === null ? undefined : { width: `${pct}%` }}
                 />
               </div>
+              {running && data.recentLogs.length > 0 && (
+                <div className="mt-1 flex flex-col gap-0.5 border-t border-white/[.05] pt-1.5 font-mono text-[10px] text-neutral-400">
+                  {data.recentLogs.slice(-4).map((line, i) => (
+                    <div key={i} className="truncate">{line}</div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </Panel>
@@ -167,36 +194,64 @@ export default function Home() {
         {/* Real measured metrics */}
         <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
           <MetricCard
-            label={t('ชุดไฟล์ที่ตรวจพบ', 'Containers scanned')}
-            value={num(data.containersScanned)}
-            sub={`${num(data.containersReadable)} ${t('เปิดได้', 'readable')} · ${num(data.containersWaitingForKey)} ${t('รอคีย์', 'waiting key')}`}
+            label={t('แพ็กเกจเกมทั้งหมด', 'Game packages')}
+            value={`${num(data.containersReadable)} / ${num(data.containersTotal)}`}
+            sub={data.totalBytes
+              ? `${bytes(data.readableBytes ?? 0)} ${t('เปิดได้', 'readable')} · ${bytes(data.lockedBytes ?? 0)} ${t('ล็อกอยู่', 'locked')}`
+              : `${num(data.containersWaitingForKey)} ${t('รอคีย์', 'waiting key')}`}
             onClick={() => go('diagnostics')}
           />
           <MetricCard
-            label={t('รายการ Asset ที่พบ', 'Assets discovered')}
-            value={num(data.assetsDiscovered)}
-            sub={data.hasKnownIndex ? `${num(data.knownPathsTotal)} ${t('ชื่อจากดัชนีล็อก', 'known locked paths')}` : t('ยังไม่มีดัชนีชื่อไฟล์ที่ล็อก', 'No known locked index loaded')}
+            label={t('ความครอบคลุมคีย์', 'Key coverage')}
+            value={cov ? `${num(cov.validatedGuidCount)} / ${num(cov.expectedGuidCount)}` : (data.hasMainKey ? '1' : '0')}
+            sub={cov
+              ? `${cov.coveragePercent}% · ${t('อัตโนมัติ', 'Auto')} ${num(cov.automaticallyDiscoveredValidatedCount ?? 0)} · ${t('นำเข้าเอง/คอนฟิก', 'Manual/Config')} ${num((cov.manuallyProvidedValidatedCount ?? 0) + (cov.configImportedValidatedCount ?? 0))} · ${cov.isAllKeysComplete ? t('ครบทั้งหมดแล้ว', 'Complete') : t(`ขาด ${num(cov.missingKeyGuidCount)}`, `Missing ${num(cov.missingKeyGuidCount)}`)}`
+              : t('กำลังตรวจสอบ', 'Checking')}
+            tone={cov?.isAllKeysComplete ? 'green' : 'amber'}
+            onClick={() => go('locked')}
+          />
+          <MetricCard
+            label={t('รายการ Asset & ดัชนีชื่อที่รู้', 'Assets & Known Index')}
+            value={data.fileAccounting ? num(data.fileAccounting.discoveredUniqueFiles) : num(data.assetsDiscovered)}
+            sub={data.fileAccounting
+              ? t(
+                  `mounted ${num(data.fileAccounting.discoveredUniqueFiles)} (raw ${num(data.fileAccounting.rawFileCopiesBeforeDedupe)}) · Core ${num(data.fileAccounting.eligibleCoreFiles)} · ไม่รองรับ/On-demand ${num(data.fileAccounting.unsupportedTotal ?? 0)} · รอ Full ${num(data.fileAccounting.pendingFullNonCoreFiles)} · TSV ล็อก ${num(data.fileAccounting.indexedKnownLocked)}`,
+                  `Mounted ${num(data.fileAccounting.discoveredUniqueFiles)} (${num(data.fileAccounting.rawFileCopiesBeforeDedupe)} raw) · Core ${num(data.fileAccounting.eligibleCoreFiles)} · Unsupported ${num(data.fileAccounting.unsupportedTotal ?? 0)} · Pending Full ${num(data.fileAccounting.pendingFullNonCoreFiles)} · TSV locked ${num(data.fileAccounting.indexedKnownLocked)}`,
+                )
+              : data.hasKnownIndex
+                ? t(`นำเข้าดัชนีแล้ว ${num(data.knownPathsTotal)} ชื่อ (เฉพาะชื่อที่ล็อก)`, `Imported ${num(data.knownPathsTotal)} known locked names`)
+                : t('ยังไม่มีดัชนีชื่อไฟล์ที่ล็อก', 'No known index loaded')}
             onClick={() => go('locked')}
           />
           <MetricCard
             label={t('แตกไฟล์และตรวจผ่าน', 'Extracted & verified')}
             value={num(data.assetsVerified)}
-            sub={`${num(data.assetsExtracted)} ${t('ไฟล์ทั้งหมด', 'total extracted')} · ${bytes(data.outputBytes)}`}
+            sub={`${num(data.assetsExtracted)} ${t('ทั้งหมด', 'total')} · ${bytes(data.outputBytes)}${(data.assetsSkippedUnchanged ?? 0) > 0 ? ` · ${t('ข้ามเดิม', 'skipped')} ${num(data.assetsSkippedUnchanged!)}` : ''}`}
             tone="green"
             onClick={() => go('library')}
           />
-          <MetricCard
-            label={t('รอคีย์ / ต้องตรวจสอบ', 'Needs attention')}
-            value={num(data.containersWaitingForKey + data.assetsFailed + data.containersMissingFile)}
-            sub={data.assetsFailed > 0
-              ? `${num(data.assetsFailed)} ${t('รายการแตกไฟล์ไม่สำเร็จ', 'failed items')}`
-              : data.containersWaitingForKey > 0
-                ? t('มีชุดข้อมูลที่ยังไม่มีคีย์ที่ใช้ได้', 'Waiting for authorized keys')
-                : t('ไม่มีรายการติดปัญหา', 'No failed items')}
-            tone={data.containersWaitingForKey + data.assetsFailed > 0 ? 'amber' : 'plain'}
-            onClick={() => go('locked')}
-          />
         </div>
+
+        {/* Category breakdown strip when assets have been extracted */}
+        {categories.length > 0 && (
+          <Panel className="!gap-2 !p-3">
+            <div className="text-[11px] font-semibold text-neutral-400">{t('ไฟล์ที่แตกและตรวจผ่านแยกตามหมวดหมู่', 'Extracted & verified assets by category')}</div>
+            <div className="flex flex-wrap gap-1.5">
+              {categories.map(([cat, count]) => (
+                <Badge key={cat} tone="blue">{cat}: {num(count)}</Badge>
+              ))}
+              {(data.assetsSkippedUnchanged ?? 0) > 0 && (
+                <Badge tone="plain">{t('ข้ามไฟล์เดิมที่ไม่เปลี่ยน', 'Skipped unchanged')}: {num(data.assetsSkippedUnchanged!)}</Badge>
+              )}
+              {(data.assetsUnsupported ?? 0) > 0 && (
+                <Badge tone="amber">{t('ไม่รองรับ/On-demand', 'Unsupported')}: {num(data.assetsUnsupported!)}</Badge>
+              )}
+              {data.assetsFailed > 0 && (
+                <Badge tone="red">{t('ล้มเหลว', 'Failed')}: {num(data.assetsFailed)}</Badge>
+              )}
+            </div>
+          </Panel>
+        )}
 
         {/* Plain-language guidance cards when user action may be helpful */}
         {(data.containersWaitingForKey > 0 || !data.hasMainKey) && (
@@ -205,11 +260,11 @@ export default function Home() {
               <div className="flex items-center gap-2 text-amber-300 font-medium">
                 <KeyRound className="size-4 shrink-0" />
                 {!data.hasMainKey
-                  ? t('ยังไม่มีคีย์หลักของเกม — ระบบเปิดเฉพาะไฟล์ที่ไม่เข้ารหัสได้ แต่ชุดที่เข้ารหัสยังรอคีย์ของคุณ', 'No primary key is configured — unencrypted files work, while encrypted packs are waiting for your authorized key')
-                  : t(`พบ ${num(data.containersWaitingForKey)} ชุดข้อมูลที่ต้องใช้คีย์เฉพาะชุดซึ่งยังไม่มีในเครื่อง (ส่วนอื่นที่เปิดได้ยังคงใช้งานได้ตามปกติ)`, `${num(data.containersWaitingForKey)} pack(s) require keys not currently available; all readable content remains accessible`)}
+                  ? t('ยังไม่มีคีย์หลักของเกม — ระบบเปิดเฉพาะไฟล์ที่ไม่เข้ารหัสได้ ส่วนชุดที่ล็อกยังรอคีย์ที่ได้รับอนุญาต', 'No primary key is configured — unencrypted files work, while encrypted packs wait for authorized keys')
+                  : t(`พบ ${num(data.containersWaitingForKey)} ชุดข้อมูลที่ต้องใช้คีย์เฉพาะชุดซึ่งยังไม่มีในแหล่งที่อนุญาต (ส่วนที่เปิดได้ ${num(data.containersReadable)} ชุดยังใช้งานได้ปกติ)`, `${num(data.containersWaitingForKey)} package(s) require per-package keys not present in any authorized source (${num(data.containersReadable)} readable packages continue normally)`)}
               </div>
               <Button onClick={() => go('locked')}>
-                {t('จัดการคีย์และดูรายการที่ล็อก', 'Manage keys & locked items')}
+                {t('นำเข้าชุดคีย์ / ดูรายการที่ล็อก', 'Import key bundle / Locked items')}
               </Button>
             </div>
           </Panel>
@@ -238,6 +293,52 @@ export default function Home() {
             </div>
           )}
         </Panel>
+
+        {/* Expandable technical Diagnostics / Details area (hidden from beginners by default) */}
+        <details className="rounded-xl border border-white/[.06] bg-card p-3.5 text-[12px] text-neutral-300">
+          <summary className="flex cursor-pointer list-none items-center justify-between font-semibold text-neutral-200">
+            <span>{t('รายละเอียดเชิงเทคนิค (Diagnostics / Details)', 'Technical Diagnostics / Details')}</span>
+            <ChevronDown className="size-4 text-neutral-400" />
+          </summary>
+          <div className="mt-3 flex flex-col gap-2.5">
+            <div className="grid grid-cols-2 gap-2 text-[11px] lg:grid-cols-4">
+              <div className="rounded-lg bg-well p-2">
+                <div className="text-neutral-500">{t('ไฟล์แพ็กเกจบนดิสก์', 'Physical archive files')}</div>
+                <div className="font-mono text-white">{num(data.physicalArchiveFiles ?? 0)}</div>
+              </div>
+              <div className="rounded-lg bg-well p-2">
+                <div className="text-neutral-500">{t('ล็อกตามชนิด (.pak / .utoc)', 'Locked (.pak / .utoc)')}</div>
+                <div className="font-mono text-white">{num(data.lockedPakContainers ?? 0)} / {num(data.lockedUtocContainers ?? 0)}</div>
+              </div>
+              <div className="rounded-lg bg-well p-2">
+                <div className="text-neutral-500">{t('ขนาดข้อมูลรวม', 'Total archive bytes')}</div>
+                <div className="font-mono text-white">{bytes(data.totalBytes ?? 0)}</div>
+              </div>
+              <div className="rounded-lg bg-well p-2">
+                <div className="text-neutral-500">{t('สถานะการค้นหาคีย์', 'Key discovery')}</div>
+                <div className="truncate text-white" title={data.keyDiscoveryReason}>{data.keyDiscoveryReason || '–'}</div>
+              </div>
+            </div>
+            {data.providerReports && data.providerReports.length > 0 && (
+              <div className="flex flex-col gap-1">
+                <div className="text-[11px] font-semibold text-neutral-400">{t('แหล่งค้นหาคีย์ที่ตรวจสอบ', 'Authorized key providers')}</div>
+                <div className="grid gap-1 lg:grid-cols-2">
+                  {data.providerReports.map((p) => (
+                    <div key={p.providerId} className="flex items-center justify-between gap-2 rounded bg-well px-2.5 py-1.5 text-[11px]">
+                      <span className="truncate text-neutral-200">{p.displayName}</span>
+                      <Badge tone={p.status === 'AVAILABLE' ? 'green' : p.status === 'NOT_CONFIGURED' ? 'plain' : 'red'}>
+                        {p.status} ({num(p.candidatesDiscovered)})
+                      </Badge>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+            <div className="flex gap-2">
+              <Button onClick={() => go('diagnostics')}>{t('เปิดหน้า Diagnostics เต็มรูปแบบ', 'Open full Diagnostics')}</Button>
+            </div>
+          </div>
+        </details>
       </div>
     </Page>
   )

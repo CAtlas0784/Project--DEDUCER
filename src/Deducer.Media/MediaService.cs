@@ -16,6 +16,15 @@ public sealed record MediaPage<T>(int Total, IReadOnlyList<T> Items)
     }
 }
 
+public sealed record UassetConversionResult(
+    bool Supported,
+    string Category,
+    string Format,
+    string RelativeSuffix,
+    byte[]? Bytes,
+    string PrimaryClass,
+    string? Reason = null);
+
 /// <summary>One method per media route. Byte results are cached on disk until the game files change.</summary>
 public sealed class MediaService
 {
@@ -72,6 +81,10 @@ public sealed class MediaService
     public byte[] TexturePng(string path, int maxSize = 0) =>
         _cache.GetOrAdd("png", $"{Canonical(path)}|{maxSize}", () => TextureConverter.ToPng(ReadTexture(path), maxSize));
 
+    /// <summary>Decodes a texture directly to PNG without writing a duplicate copy into the UI media cache.</summary>
+    public byte[] TexturePngUncached(string path, int maxSize = 0) =>
+        TextureConverter.ToPng(ReadTexture(path), maxSize);
+
     /// <summary><c>GET anims</c>: clips made for the model's skeleton. Without a model, all clips.</summary>
     public MediaPage<AnimItem> Anims(string? model = null, string? q = null, int offset = 0, int limit = 100)
     {
@@ -126,9 +139,75 @@ public sealed class MediaService
 
     public SequenceInfo ReadSequence(string path) => new SequenceReader(new Source(this)).Read(Canonical(path));
 
+    /// <summary>Reads a level sequence using package-local/lightweight exports only (avoids loading full .umap worlds or scanning AssetIndex during bulk extraction).</summary>
+    public SequenceInfo ReadSequenceLocal(string path)
+    {
+        var canonical = Canonical(path);
+        return new SequenceReader(new LocalSequenceSource(this, canonical)).Read(canonical);
+    }
+
     /// <summary>Binary glTF with embedded PNG textures. A clip is added when it is not additive.</summary>
     public byte[] Glb(string path, string? anim = null, bool textures = true) => GltfExport.ToGlb(ReadModel(path),
         textures ? TryPng : null, anim == null ? null : ReadAnim(anim));
+
+    /// <summary>Binary glTF conversion bypassing the UI DiskCache to prevent double disk footprint during bulk extraction.</summary>
+    public byte[] GlbUncached(string path, bool textures = true) => GltfExport.ToGlb(ReadModel(path),
+        textures ? TryPngUncached : null, null);
+
+    /// <summary>Classifies and structurally converts one .uasset in a single package inspection pass without double-caching.</summary>
+    public UassetConversionResult ConvertUassetUncached(string path, bool includeAnimations = false)
+    {
+        var file = _packages.File(path);
+        var classes = _packages.ClassNames(file);
+        var nonEmpty = classes.Where(c => !string.IsNullOrEmpty(c)).Distinct(StringComparer.Ordinal).ToArray();
+        var primary = nonEmpty.FirstOrDefault(c => c is "Texture2D" or "TextureCube" or "StaticMesh" or "SkeletalMesh" or "DataTable" or "StringTable" or "CurveTable" or "LevelSequence" or "AnimSequence")
+            ?? nonEmpty.LastOrDefault()
+            ?? "(unknown)";
+
+        if (classes.Contains("Texture2D") || classes.Contains("TextureCube"))
+        {
+            var png = TexturePngUncached(file.Path);
+            return new UassetConversionResult(true, "Textures", "png", ".png", png, primary);
+        }
+
+        if (classes.Contains("StaticMesh") || classes.Contains("SkeletalMesh"))
+        {
+            var glb = GlbUncached(file.Path);
+            return new UassetConversionResult(true, "Models", "glb", ".glb", glb, primary);
+        }
+
+        if (classes.Contains("DataTable") || classes.Contains("StringTable") || classes.Contains("CurveTable"))
+        {
+            var pkg = _packages.Load(file.Path);
+            var exports = pkg.GetExports().Where(e => e.ExportType is "DataTable" or "StringTable" or "CurveTable").ToArray();
+            if (exports.Length == 0)
+                exports = pkg.GetExports().ToArray();
+            var jsonText = JsonConvert.SerializeObject(exports, Newtonsoft.Json.Formatting.None);
+            return new UassetConversionResult(true, "Tables", "json", ".json", System.Text.Encoding.UTF8.GetBytes(jsonText), primary);
+        }
+
+        if (classes.Contains("LevelSequence"))
+        {
+            var seq = ReadSequenceLocal(file.Path);
+            var jsonBytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(seq, Container.Json);
+            return new UassetConversionResult(true, "Cutscenes", "json", ".seq.json", jsonBytes, primary);
+        }
+
+        if (classes.Contains("AnimSequence"))
+        {
+            if (includeAnimations)
+            {
+                var data = _anims.Convert(file.Path);
+                var danm = data.IsFinite() ? data.ToDanm() : throw new AnimException("the clip holds values that are not numbers");
+                return new UassetConversionResult(true, "Animations", "danm", ".danm", danm, primary);
+            }
+            return new UassetConversionResult(false, "Animations", "uasset", ".uasset", null, "AnimSequence",
+                "On-demand 3D animation (excluded from bulk dump; preview/export live in Models/Timeline UI)");
+        }
+
+        return new UassetConversionResult(false, "EngineAsset", "uasset", ".uasset", null, primary,
+            $"Unsupported Unreal asset class: {string.Join(", ", nonEmpty.Take(3))}");
+    }
 
     public long CacheBytes() => _cache.Bytes();
     public long ClearCache() => _cache.Clear();
@@ -136,6 +215,12 @@ public sealed class MediaService
     private byte[]? TryPng(string path)
     {
         try { return TexturePng(path); }
+        catch (Exception) { return null; }
+    }
+
+    private byte[]? TryPngUncached(string path)
+    {
+        try { return TexturePngUncached(path); }
         catch (Exception) { return null; }
     }
 
@@ -181,5 +266,28 @@ public sealed class MediaService
         public string? ModelByName(string name) => media._modelNames.Value.GetValueOrDefault(name);
         public PackageDiagnostic? Diagnose(string objectPath) => media._diagnose?.Invoke(objectOrPath(objectPath));
         private static string objectOrPath(string p) => p;
+    }
+
+    private sealed class LocalSequenceSource(MediaService media, string rootPath) : ISequenceSource
+    {
+        public JArray? Exports(string packagePath)
+        {
+            try
+            {
+                var file = media._packages.File(packagePath);
+                if (file.Extension.Equals("umap", StringComparison.OrdinalIgnoreCase) || file.Size > 8 << 20)
+                    return null;
+                if (!file.Path.Equals(rootPath, StringComparison.OrdinalIgnoreCase) &&
+                    media._packages.ClassNames(file).Contains("World"))
+                    return null;
+                return JArray.Parse(JsonConvert.SerializeObject(media._packages.Load(packagePath).GetExports()));
+            }
+            catch (Exception) { return null; }
+        }
+
+        public PackageState State(string objectPath) => media._packages.State(objectPath);
+        public string? FilePath(string objectPath) => media._packages.FilePath(objectPath);
+        public string? ModelByName(string name) => media._modelNames.IsValueCreated ? media._modelNames.Value.GetValueOrDefault(name) : null;
+        public PackageDiagnostic? Diagnose(string objectPath) => media._diagnose?.Invoke(objectPath);
     }
 }

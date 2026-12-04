@@ -39,7 +39,8 @@ public sealed record KnownAssetIndexMetadata(
     IReadOnlyList<KnownAssetInvalidRow> InvalidRowSamples,
     bool VersionMismatch,
     string? LiveGameBuild,
-    string? MismatchWarning);
+    string? MismatchWarning,
+    int SchemaVersion = 1);
 
 public sealed record KnownAssetImportPreview(
     bool CanImport,
@@ -140,7 +141,8 @@ public sealed class KnownAssetIndex
             if (status != null && r.Status != status.Value) continue;
             if (pref != null && !r.NormalizedPath.StartsWith(pref, StringComparison.Ordinal)) continue;
             if (term != null && !r.NormalizedPath.Contains(term, StringComparison.Ordinal) &&
-                !r.ContainerName.Contains(term, StringComparison.OrdinalIgnoreCase)) continue;
+                !r.ContainerName.Contains(term, StringComparison.OrdinalIgnoreCase) &&
+                !r.Id.Contains(term, StringComparison.OrdinalIgnoreCase)) continue;
             hits.Add(r);
         }
         return Page<KnownAssetRecord>.Of(hits, Math.Max(0, offset), Math.Clamp(limit, 1, 5000));
@@ -246,8 +248,23 @@ public static partial class KnownAssetClassifier
 
 public static class KnownAssetImporter
 {
+    public const int CurrentSchemaVersion = 1;
     public const string DefaultStatusReason = "Matched package hash from TSV; payload not inspected";
     private const int MaxInvalidSamples = 25;
+
+    public static string? TryComputeSha256(string path)
+    {
+        try
+        {
+            if (!File.Exists(path)) return null;
+            using var fs = File.OpenRead(path);
+            return Convert.ToHexStringLower(SHA256.HashData(fs));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
 
     public static KnownAssetImportPreview PreviewFile(
         string tsvPath,
@@ -543,8 +560,14 @@ public static class KnownAssetIndexStore
                 {
                     SourceFilename = savedMeta.SourceFilename,
                     SourcePath = savedMeta.SourcePath,
+                    FileSha256 = string.IsNullOrEmpty(savedMeta.FileSha256) ? loaded.Metadata.FileSha256 : savedMeta.FileSha256,
                     ReportDate = string.IsNullOrEmpty(savedMeta.ReportDate) ? loaded.Metadata.ReportDate : savedMeta.ReportDate,
                     ImportedAt = savedMeta.ImportedAt,
+                    TotalRows = savedMeta.TotalRows > 0 ? savedMeta.TotalRows : loaded.Metadata.TotalRows,
+                    DuplicateRows = savedMeta.DuplicateRows,
+                    InvalidRows = savedMeta.InvalidRows,
+                    InvalidRowSamples = savedMeta.InvalidRowSamples ?? loaded.Metadata.InvalidRowSamples,
+                    SchemaVersion = savedMeta.SchemaVersion > 0 ? savedMeta.SchemaVersion : 1,
                 };
                 return new KnownAssetIndex(mergedMeta, loaded.Records);
             }

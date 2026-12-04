@@ -18,8 +18,14 @@ internal sealed class MediaConverterBridge(MediaService media) : IMediaConverter
 {
     public bool IsTextureAsset(string path) => media.IsTexture(path);
     public bool IsModelAsset(string path) => media.IsModel(path);
-    public byte[] ConvertTexturePng(string path) => media.TexturePng(path);
-    public byte[] ConvertModelGlb(string path) => media.Glb(path);
+    public byte[] ConvertTexturePng(string path) => media.TexturePngUncached(path);
+    public byte[] ConvertModelGlb(string path) => media.GlbUncached(path);
+
+    public MediaUassetConversion? ConvertUasset(string path)
+    {
+        var r = media.ConvertUassetUncached(path, includeAnimations: false);
+        return new MediaUassetConversion(r.Supported, r.Category, r.Format, r.RelativeSuffix, r.Bytes, r.Reason);
+    }
 }
 
 /// <summary>Everything that reads one opened install. Compiled into both the app and the MCP server.</summary>
@@ -42,8 +48,8 @@ internal sealed record GameServices(
     {
         var settings = DeducerSettings.Load(root);
         var store = new SecureKeyStore();
-        var (candidates, issues) = KeyDiscoveryService.Discover(root, settings, store);
-        var prelimScan = ContainerScanner.Scan(settings.GameDir, candidates, issues);
+        var discovery = KeyDiscoveryService.DiscoverAll(root, settings, store);
+        var prelimScan = ContainerScanner.Scan(settings.GameDir, discovery);
         var library = GameLibrary.Open(settings.GameDir, prelimScan.ValidatedKeys);
 
         var knownIndex = KnownAssetIndexStore.TryLoad(settings.OutputDir, settings.GameDir, library.Version, library.Version);
@@ -52,7 +58,7 @@ internal sealed record GameServices(
             var (loaded, preview) = KnownAssetImporter.ImportFile(tsv, library.Version);
             if (preview.CanImport && loaded != null) knownIndex = loaded;
         }
-        var finalScan = ContainerScanner.Scan(settings.GameDir, candidates, issues, knownIndex, library.Version);
+        var finalScan = ContainerScanner.Scan(settings.GameDir, discovery, knownIndex, library.Version);
         return FromLibrary(settings, library, knownIndex, finalScan);
     }
 

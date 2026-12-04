@@ -29,11 +29,15 @@ internal sealed class Backend : IDisposable
     private sealed record KeyImportRequest(string? Guid = null, string? Key = null, string? FilePath = null);
     private sealed record ClearLibraryRequest(bool IncludeMediaCache = false);
     private sealed record PickerRequest(string? Title = null, string? Filter = null);
+    private sealed record ExtractedFacetCache(IReadOnlyList<ExtractedAssetRecord> Source, int Verified, int Unverified, object[] Categories, object[] Formats);
+    private sealed record UnsupportedFacetCache(IReadOnlyList<UnsupportedExtractionItem> Source, object[] Categories, object[] Formats);
 
     private readonly string _root;
     private readonly PipelineOrchestrator _orchestrator;
     private readonly object _servicesGate = new();
     private GameServices? _services;
+    private ExtractedFacetCache? _extFacetCache;
+    private UnsupportedFacetCache? _unsupFacetCache;
     private Func<string?, string?>? _pickFolder;
     private Func<string?, string?, string?>? _pickFile;
 
@@ -272,7 +276,20 @@ internal sealed class Backend : IDisposable
                 {
                     mappings = s?.KeyMappings ?? [],
                     issues = s?.KeyIssues ?? [],
+                    coverage = s?.KeyCoverage,
+                    providers = s?.ProviderReports ?? [],
+                    executableInspections = s?.ExecutableInspections ?? [],
+                    missingGuids = s?.MissingGuids ?? [],
                 });
+                return true;
+
+            case ("GET", "asset/provenance"):
+                reply = Reply.Json(_orchestrator.DiagnoseAssetFull(Text("path")));
+                return true;
+
+            case ("POST", "keys/preview"):
+                var previewReq = Body<KeyImportRequest>();
+                reply = Reply.Json(_orchestrator.PreviewKeyImport(previewReq.Guid, previewReq.Key, previewReq.FilePath));
                 return true;
 
             case ("POST", "keys/import"):
@@ -291,25 +308,120 @@ internal sealed class Backend : IDisposable
                 var ws = _orchestrator.GetWorkspaceState();
                 var catFilter = Text("category");
                 var verFilter = Text("status");
-                var extHits = ws.ExtractedAssets.Where(e =>
-                    (string.IsNullOrEmpty(q) || e.SourcePath.Contains(q, StringComparison.OrdinalIgnoreCase) || e.OutputPath.Contains(q, StringComparison.OrdinalIgnoreCase)) &&
-                    (string.IsNullOrEmpty(catFilter) || e.Category.Equals(catFilter, StringComparison.OrdinalIgnoreCase)) &&
-                    (string.IsNullOrEmpty(verFilter) || e.Status.ToString().Equals(verFilter, StringComparison.OrdinalIgnoreCase)))
-                    .ToArray();
+                var fmtFilter = Text("format");
+                var allExt = ws.ExtractedAssets;
+                var extCache = _extFacetCache;
+                if (extCache == null || !ReferenceEquals(extCache.Source, allExt))
+                {
+                    var verified = 0;
+                    var unverified = 0;
+                    var cats = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                    var fmts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var e in allExt)
+                    {
+                        if (e.Status == AssetAvailabilityStatus.EXTRACTED_VERIFIED) verified++;
+                        else if (e.Status == AssetAvailabilityStatus.EXTRACTED_UNVERIFIED) unverified++;
+                        cats[e.Category] = cats.GetValueOrDefault(e.Category) + 1;
+                        fmts[e.Format] = fmts.GetValueOrDefault(e.Format) + 1;
+                    }
+                    extCache = new ExtractedFacetCache(
+                        allExt,
+                        verified,
+                        unverified,
+                        cats.OrderByDescending(kv => kv.Value).Select(kv => (object)new { name = kv.Key, count = kv.Value }).ToArray(),
+                        fmts.OrderByDescending(kv => kv.Value).Select(kv => (object)new { name = kv.Key, count = kv.Value }).ToArray());
+                    _extFacetCache = extCache;
+                }
+                IReadOnlyList<ExtractedAssetRecord> extHits = string.IsNullOrEmpty(q) && string.IsNullOrEmpty(catFilter) && string.IsNullOrEmpty(verFilter) && string.IsNullOrEmpty(fmtFilter)
+                    ? allExt
+                    : allExt.Where(e =>
+                        (string.IsNullOrEmpty(q) || e.SourcePath.Contains(q, StringComparison.OrdinalIgnoreCase) || e.OutputPath.Contains(q, StringComparison.OrdinalIgnoreCase) || e.SourceContainerPath.Contains(q, StringComparison.OrdinalIgnoreCase)) &&
+                        (string.IsNullOrEmpty(catFilter) || e.Category.Equals(catFilter, StringComparison.OrdinalIgnoreCase)) &&
+                        (string.IsNullOrEmpty(verFilter) || e.Status.ToString().Equals(verFilter, StringComparison.OrdinalIgnoreCase)) &&
+                        (string.IsNullOrEmpty(fmtFilter) || e.Format.Equals(fmtFilter, StringComparison.OrdinalIgnoreCase)))
+                        .ToArray();
                 reply = Reply.Json(new
                 {
-                    total = extHits.Length,
+                    total = extHits.Count,
                     items = extHits.Skip(offset).Take(limit).ToArray(),
-                    verifiedCount = ws.ExtractedAssets.Count(e => e.Status == AssetAvailabilityStatus.EXTRACTED_VERIFIED),
-                    unverifiedCount = ws.ExtractedAssets.Count(e => e.Status == AssetAvailabilityStatus.EXTRACTED_UNVERIFIED),
+                    verifiedCount = extCache.Verified,
+                    unverifiedCount = extCache.Unverified,
+                    unsupportedCount = ws.UnsupportedAssets?.Count ?? ws.Status.AssetsUnsupported,
                     failedCount = ws.FailedExtractions.Count,
+                    categories = extCache.Categories,
+                    formats = extCache.Formats,
                     outputFolder = ws.Status.OutputFolder,
+                });
+                return true;
+
+            case ("GET", "library/unsupported"):
+                var wsU = _orchestrator.GetWorkspaceState();
+                var uCat = Text("category");
+                var uFmt = Text("format");
+                var allUnsup = wsU.UnsupportedAssets ?? [];
+                var unsupCache = _unsupFacetCache;
+                if (unsupCache == null || !ReferenceEquals(unsupCache.Source, allUnsup))
+                {
+                    var uCats = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                    var uFmts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var u in allUnsup)
+                    {
+                        uCats[u.Category] = uCats.GetValueOrDefault(u.Category) + 1;
+                        uFmts[u.Format] = uFmts.GetValueOrDefault(u.Format) + 1;
+                    }
+                    unsupCache = new UnsupportedFacetCache(
+                        allUnsup,
+                        uCats.OrderByDescending(kv => kv.Value).Select(kv => (object)new { name = kv.Key, count = kv.Value }).ToArray(),
+                        uFmts.OrderByDescending(kv => kv.Value).Select(kv => (object)new { name = kv.Key, count = kv.Value }).ToArray());
+                    _unsupFacetCache = unsupCache;
+                }
+                IReadOnlyList<UnsupportedExtractionItem> unsupHits = string.IsNullOrEmpty(q) && string.IsNullOrEmpty(uCat) && string.IsNullOrEmpty(uFmt)
+                    ? allUnsup
+                    : allUnsup.Where(u =>
+                        (string.IsNullOrEmpty(q) || u.SourcePath.Contains(q, StringComparison.OrdinalIgnoreCase) || u.Reason.Contains(q, StringComparison.OrdinalIgnoreCase) || u.SourceContainerPath.Contains(q, StringComparison.OrdinalIgnoreCase)) &&
+                        (string.IsNullOrEmpty(uCat) || u.Category.Equals(uCat, StringComparison.OrdinalIgnoreCase)) &&
+                        (string.IsNullOrEmpty(uFmt) || u.Format.Equals(uFmt, StringComparison.OrdinalIgnoreCase)))
+                        .ToArray();
+                reply = Reply.Json(new
+                {
+                    total = unsupHits.Count,
+                    items = unsupHits.Skip(offset).Take(limit).ToArray(),
+                    byCategory = unsupCache.Categories,
+                    byFormat = unsupCache.Formats,
                 });
                 return true;
 
             case ("GET", "library/failed"):
                 var failed = _orchestrator.GetWorkspaceState().FailedExtractions;
                 reply = Reply.Json(new { total = failed.Count, items = failed.Skip(offset).Take(limit).ToArray() });
+                return true;
+
+            case ("GET", "library/file"):
+                var relOut = Need("path");
+                var stLib = _orchestrator.GetStatus();
+                var extractedRoot = ExtractionService.ExtractedRoot(_orchestrator.Settings.OutputDir, _orchestrator.Settings.GameDir, stLib.GameBuild);
+                var safeFull = PathGuard.Resolve(extractedRoot, relOut);
+                if (!File.Exists(safeFull))
+                {
+                    reply = Reply.Error(404, "Extracted file does not exist on disk");
+                    return true;
+                }
+                var extName = Path.GetExtension(safeFull).ToLowerInvariant();
+                var mime = extName switch
+                {
+                    ".png" => "image/png",
+                    ".svg" => "image/svg+xml; charset=utf-8",
+                    ".json" => "application/json; charset=utf-8",
+                    ".proto" or ".txt" or ".ini" or ".cfg" or ".csv" or ".md" or ".xml" or ".uplugin" or ".upluginmanifest" or ".uproject" => "text/plain; charset=utf-8",
+                    ".wav" => "audio/wav",
+                    ".webm" => "video/webm",
+                    ".glb" => "model/gltf-binary",
+                    _ => "application/octet-stream",
+                };
+                var fileBytes = File.ReadAllBytes(safeFull);
+                reply = extName is ".webm" or ".wav"
+                    ? Reply.Ranged(fileBytes, mime, request.Range)
+                    : Reply.Bytes(fileBytes, mime);
                 return true;
 
             case ("GET", "locked") when CurrentServices() == null:
@@ -350,7 +462,18 @@ internal sealed class Backend : IDisposable
                     ready = true,
                     gameDir = s.Library.GameDir,
                     version = s.Library.Version,
-                    counts = s.Library.Counts,
+                    counts = new
+                    {
+                        s.Library.Counts.Paks,
+                        s.Library.Counts.Utocs,
+                        s.Library.Counts.LockedPaks,
+                        s.Library.Counts.LockedUtocs,
+                        s.Library.Counts.Files,
+                        rawCopiesBeforeDedupe = s.Library.RawCopiesBeforeDedupe,
+                    },
+                    reconciledSummary = _orchestrator.ScanResult?.Summary,
+                    keyCoverage = st.KeyCoverage,
+                    fileAccounting = st.FileAccounting,
                     pipelineState = st.State.ToString(),
                     hasMainKey = st.HasMainKey,
                     hasKnownIndex = st.HasKnownIndex,

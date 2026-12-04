@@ -65,6 +65,7 @@ public enum ContainerExtractionStatus
     EXTRACTED_VERIFIED,
     EXTRACTED_UNVERIFIED,
     PARTIAL,
+    SKIPPED_UNCHANGED,
     BLOCKED,
     FAILED,
 }

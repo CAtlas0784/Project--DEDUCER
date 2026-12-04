@@ -1,7 +1,10 @@
 import { useMemo, useState } from 'react'
 import { Download, ExternalLink } from 'lucide-react'
 import type { PageProps } from '@/App'
-import { get, request, send, url, type ExportResult, type FileItem, type Page as Paging, type PatchInfo } from '@/lib/api'
+import {
+  get, request, send, url,
+  type AssetProvenanceSnapshot, type ExportResult, type FileItem, type Page as Paging, type PatchInfo,
+} from '@/lib/api'
 import { go, useDebounced, useLoad, usePaged } from '@/lib/hooks'
 import { useLang } from '@/lib/lang'
 import { baseName, bytes, errorText, num } from '@/lib/util'
@@ -105,10 +108,23 @@ function Preview({ file, exporter }: { file: FileItem; exporter: ReturnType<type
     const data = new Uint8Array(await (await request('raw', { path: file.path, patch }, { signal })).arrayBuffer())
     return textTypes.has(file.ext) ? decode(data).slice(0, 300_000) : hex(data)
   }, [file.path, patch, image])
-  const target = file.ext === 'data' ? 'tables' : file.ext === 'usm' ? 'videos' : /^(sm|sk)_/i.test(name) ? 'models' : /^ls_/i.test(name) ? 'timeline' : null
+  const provenance = useLoad((signal) => get<AssetProvenanceSnapshot>('asset/provenance', { path: file.path }, signal), [file.path])
+  const target = file.ext === 'data' ? 'tables' : file.ext === 'proto' ? 'protocol' : file.ext === 'wem' ? 'audio' : file.ext === 'usm' ? 'videos' : /^(sm|sk)_/i.test(name) ? 'models' : /^ls_/i.test(name) ? 'timeline' : null
   return (
     <Panel className="w-96 shrink-0">
       <div className="break-all" title={file.path}>{name} <Badge>{bytes(file.size)}</Badge></div>
+      {provenance.data && (
+        <div className="flex flex-col gap-0.5 rounded-lg bg-well px-2.5 py-1.5 text-[11px] text-neutral-300">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {provenance.data.containerName && <Badge>{provenance.data.containerName}</Badge>}
+            <Badge tone={provenance.data.keyStatus === 'KEY_VALIDATED' ? 'green' : provenance.data.keyStatus === 'NOT_REQUIRED' ? 'plain' : 'amber'}>{provenance.data.keyStatus}</Badge>
+            <Badge tone={provenance.data.extractionStatus === 'EXTRACTED_VERIFIED' ? 'green' : 'plain'}>{provenance.data.extractionStatus}</Badge>
+          </div>
+          <div className="truncate text-[10px] text-neutral-400" title={`${provenance.data.keyGuid ?? ''} · ${provenance.data.keySource}`}>
+            {provenance.data.keyOrigin} · {provenance.data.keySource}{provenance.data.keyGuid ? ` · ${provenance.data.keyGuid}` : ''}
+          </div>
+        </div>
+      )}
       <div className="flex flex-wrap gap-1.5">
         <Button loading={exporter.busy} icon={<Download />} onClick={() => void exporter.run([file.path], 'raw')}>{t('ส่งออก', 'Export')}</Button>
         {file.ext === 'data' && <Button onClick={() => void exporter.run([file.path], 'json')}>JSON</Button>}

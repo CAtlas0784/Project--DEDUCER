@@ -3,7 +3,7 @@
 Read-only viewer for a local Silver Palace install. .NET 10 backend, React + three.js UI in WebView2.
 
 ## Rules
-- The game folder is read-only. Refuse any output/cache path inside it. Never touch the running game or its anti-cheat (ACE).
+- The game folder is read-only. Refuse any output/cache path inside it.
 - No AES key, game data or game-derived names in git. Key sources, in order: env `DEDUCER_AES_KEY`, `aes_key`, then `key_from`
   (another JSON file, `aes_keys.SilverPalace` and optional `aes_keys_by_guid`) in `config/settings.json`, Windows DPAPI keystore (`%LOCALAPPDATA%\Deducer\keystore.dpapi` via `crypt32.dll`), and optional `config/keys.json`. Never log or return the key.
 - No listening port. The UI talks to the host through WebView2 `WebResourceRequested` on `https://deducer.local/`.

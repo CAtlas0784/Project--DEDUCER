@@ -3,7 +3,7 @@ import { AlertTriangle, Check, Copy, FileUp, KeyRound, ShieldAlert, X } from 'lu
 import {
   get, send,
   type AssetAvailabilityStatus, type ContainerRecord, type ContainerScanSummary,
-  type KeyImportResult, type KnownAssetImportPreview, type KnownAssetPage, type KnownAssetRecord,
+  type KeyImportPreview, type KeyImportResult, type KnownAssetImportPreview, type KnownAssetPage, type KnownAssetRecord,
 } from '@/lib/api'
 import { go, listPaged, useDebounced, useLoad, usePaged } from '@/lib/hooks'
 import { useLang } from '@/lib/lang'
@@ -224,12 +224,14 @@ function AttentionTab({ containers, onUpdated }: { containers: ContainerRecord[]
   const [group, setGroup] = useState<'all' | 'missing_key' | 'index_locked' | 'missing_file' | 'error'>('all')
   const [guidInput, setGuidInput] = useState('')
   const [keyInput, setKeyInput] = useState('')
+  const [selectedFilePath, setSelectedFilePath] = useState('')
+  const [keyPreview, setKeyPreview] = useState<KeyImportPreview | null>(null)
   const [busy, setBusy] = useState(false)
 
   const blocked = useMemo(() => containers.filter((c) => {
     if (c.payloadStatus === 'READABLE' && c.indexStatus === 'READABLE') return false
     if (c.indexStatus === 'PARTIAL_METADATA' && c.keyStatus === 'NOT_REQUIRED') return false
-    if (group === 'missing_key') return c.keyStatus === 'KEY_MISSING' || c.keyStatus === 'KEY_INVALID'
+    if (group === 'missing_key') return c.keyStatus === 'KEY_MISSING' || c.keyStatus === 'KEY_INVALID' || c.keyStatus === 'KEY_VALIDATION_UNKNOWN'
     if (group === 'index_locked') return c.indexStatus === 'LOCKED' || c.indexStatus === 'PARTIAL_METADATA'
     if (group === 'missing_file') return c.indexStatus === 'FILE_MISSING'
     if (group === 'error') return c.indexStatus === 'CORRUPTED' || c.indexStatus === 'UNSUPPORTED_FORMAT' || c.indexStatus === 'ERROR'
@@ -245,12 +247,31 @@ function AttentionTab({ containers, onUpdated }: { containers: ContainerRecord[]
     { key: 'size', label: t('ขนาด', 'Size'), width: 90, render: (c) => (c.fileSizeBytes ? bytes(c.fileSizeBytes) : '–') },
   ], [t])
 
+  const previewBatch = async (overridePath?: string) => {
+    setBusy(true)
+    try {
+      const res = await send<KeyImportPreview>('POST', 'keys/preview', {
+        guid: guidInput || undefined,
+        key: overridePath ? undefined : (keyInput || undefined),
+        filePath: overridePath ?? (selectedFilePath || undefined),
+      })
+      setKeyPreview(res)
+    } catch (e) { toast(errorText(e), true) }
+    setBusy(false)
+  }
+
   const submitKey = async () => {
     setBusy(true)
     try {
-      const res = await send<KeyImportResult>('POST', 'keys/import', { guid: guidInput || undefined, key: keyInput })
-      toast(t(`บันทึกคีย์ที่ได้รับอนุญาตแล้ว (${num(res.importedCount)} รายการ) — กำลังตรวจสอบซ้ำ`, `Imported ${num(res.importedCount)} key(s) securely — re-validating`))
+      const res = await send<KeyImportResult>('POST', 'keys/import', {
+        guid: guidInput || undefined,
+        key: selectedFilePath ? undefined : keyInput,
+        filePath: selectedFilePath || undefined,
+      })
+      toast(t(`บันทึกคีย์ที่ได้รับอนุญาตแล้ว (${num(res.importedCount)} รายการ) — กำลังตรวจสอบและแตกไฟล์เพิ่ม`, `Imported ${num(res.importedCount)} key(s) securely — re-validating & resuming`))
       setKeyInput('')
+      setSelectedFilePath('')
+      setKeyPreview(null)
       onUpdated()
     } catch (e) { toast(errorText(e), true) }
     setBusy(false)
@@ -260,32 +281,50 @@ function AttentionTab({ containers, onUpdated }: { containers: ContainerRecord[]
     setBusy(true)
     try {
       const picked = await send<{ path: string | null }>('POST', 'system/pick-file', {
-        title: t('เลือกไฟล์คีย์ที่ได้รับอนุญาต (.json หรือ .txt)', 'Select authorized key file (.json or .txt)'),
-        filter: 'Key files (*.json;*.txt)|*.json;*.txt|All files (*.*)|*.*',
+        title: t('เลือกไฟล์ชุดคีย์ที่ได้รับอนุญาต (.json, .txt, .tsv, .csv)', 'Select authorized key bundle (.json, .txt, .tsv, .csv)'),
+        filter: 'Key bundles (*.json;*.txt;*.tsv;*.csv)|*.json;*.txt;*.tsv;*.csv|All files (*.*)|*.*',
       })
       if (!picked.path) { setBusy(false); return }
-      const res = await send<KeyImportResult>('POST', 'keys/import', { filePath: picked.path })
-      toast(t(`นำเข้าคีย์แล้ว ${num(res.importedCount)} รายการ`, `Imported ${num(res.importedCount)} key(s)`))
-      onUpdated()
+      setSelectedFilePath(picked.path)
+      const res = await send<KeyImportPreview>('POST', 'keys/preview', { filePath: picked.path })
+      setKeyPreview(res)
     } catch (e) { toast(errorText(e), true) }
     setBusy(false)
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-2.5">
+    <div className="flex min-w-0 flex-1 flex-col gap-2.5">
       <Panel className="!gap-2.5 !p-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 font-semibold text-neutral-200">
             <KeyRound className="size-4 text-amber-300" />
-            {t('เพิ่มคีย์ที่ได้รับอนุญาต (บันทึกแบบเข้ารหัสเฉพาะผู้ใช้บน Windows และไม่เขียนลง log)', 'Import authorized key (stored encrypted via Windows DPAPI, never logged)')}
+            {t('นำเข้าคีย์หรือชุดคีย์แบบ Batch (เข้ารหัสด้วย Windows DPAPI ไม่เขียนลง log)', 'Import authorized key or batch bundle (encrypted via Windows DPAPI, never logged)')}
           </div>
-          <Button icon={<FileUp />} loading={busy} onClick={() => void pickKeyFile()}>{t('นำเข้าจากไฟล์คีย์', 'Import key file')}</Button>
+          <Button icon={<FileUp />} loading={busy} onClick={() => void pickKeyFile()}>{t('เลือกไฟล์ชุดคีย์…', 'Choose key bundle…')}</Button>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Input className="max-w-72 font-mono" value={guidInput} onChange={(e) => setGuidInput(e.target.value)} placeholder={t('GUID (เว้นว่าง = คีย์หลัก GUID ศูนย์)', 'GUID (blank = zero primary GUID)')} />
-          <Input type="password" className="min-w-64 flex-1 font-mono" value={keyInput} onChange={(e) => setKeyInput(e.target.value)} placeholder={t('AES key 64 หลัก (0x...)', '64-hex AES key (0x...)')} />
-          <Button variant="primary" loading={busy} disabled={!keyInput.trim()} onClick={() => void submitKey()}>{t('บันทึกและตรวจสอบคีย์', 'Save & validate')}</Button>
+          <Input className="max-w-72 font-mono" value={guidInput} onChange={(e) => { setGuidInput(e.target.value); setKeyPreview(null) }} placeholder={t('GUID (เว้นว่างถ้าป้อนไฟล์/ชุดคีย์ หรือคีย์หลัก)', 'GUID (blank for batch or primary GUID)')} />
+          <Input type="password" className="min-w-64 flex-1 font-mono" value={keyInput} onChange={(e) => { setKeyInput(e.target.value); setSelectedFilePath(''); setKeyPreview(null) }} placeholder={t('วางคีย์ 64 หลัก หรือข้อความชุดคีย์ (JSON / <GUID> <key>)', '64-hex key or batch lines (JSON / <GUID> <key>)')} />
+          <Button loading={busy} disabled={!keyInput.trim() && !selectedFilePath} onClick={() => void previewBatch()}>{t('ตรวจพรีวิว', 'Preview')}</Button>
+          <Button variant="primary" loading={busy} disabled={!keyInput.trim() && !selectedFilePath} onClick={() => void submitKey()}>{t('บันทึกและตรวจสอบคีย์', 'Save & validate')}</Button>
         </div>
+        {selectedFilePath && (
+          <div className="text-[11px] text-neutral-400">{t('ไฟล์ที่เลือก', 'Selected bundle')}: <span className="font-mono text-neutral-200">{selectedFilePath}</span></div>
+        )}
+        {keyPreview && (
+          <div className="flex flex-col gap-1.5 rounded-lg bg-well p-2.5 text-[11px]">
+            <div className="flex flex-wrap gap-1.5">
+              <Badge tone={keyPreview.canImport ? 'green' : 'red'}>{num(keyPreview.uniqueGuidsCount)} {t('GUID ที่ไม่ซ้ำ', 'unique GUIDs')}</Badge>
+              <Badge tone="blue">{num(keyPreview.matchingMissingGuidsCount)} {t('ปลดล็อก GUID ที่ขาดอยู่', 'unlock missing GUIDs')}</Badge>
+              {keyPreview.duplicateInputCount > 0 && <Badge tone="amber">{num(keyPreview.duplicateInputCount)} {t('ซ้ำ', 'duplicates')}</Badge>}
+              {keyPreview.conflictCount > 0 && <Badge tone="red">{num(keyPreview.conflictCount)} {t('คีย์ขัดแย้ง', 'conflicts')}</Badge>}
+              <Badge>{t('คาดการณ์ความครอบคลุม', 'Projected coverage')}: {num(keyPreview.projectedValidatedGuidsCount)}/{num(keyPreview.currentExpectedGuidsCount)} ({keyPreview.projectedCoveragePercent}%)</Badge>
+            </div>
+            {keyPreview.errors.length > 0 && (
+              <div className="text-rose-300">{keyPreview.errors.slice(0, 3).join(' · ')}</div>
+            )}
+          </div>
+        )}
       </Panel>
 
       <div className="flex items-center gap-2">

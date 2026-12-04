@@ -47,12 +47,64 @@ public sealed class PipelineApiTests : IDisposable
         Assert.Equal(1, doc.RootElement.GetProperty("total").GetInt32());
         Assert.Equal("KNOWN_PATH_ONLY", doc.RootElement.GetProperty("items")[0].GetProperty("status").GetString());
 
-        // Key import/listing never leaks secret material
+        // Key preview & import never leak secret material
         var secret = new string('b', 64);
-        var keyBody = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { guid = "00000000000000000000000000000000", key = secret }));
-        var keyImportReply = await backend.Handle(new Request("POST", "api/keys/import", new Dictionary<string, string>(), keyBody, null), "keys/import");
+        var previewBody = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { guid = "00000000000000000000000000000000", key = secret }));
+        var previewReply = await backend.Handle(new Request("POST", "api/keys/preview", new Dictionary<string, string>(), previewBody, null), "keys/preview");
+        Assert.Equal(200, previewReply.Status);
+        var previewText = Encoding.UTF8.GetString(previewReply.Body.Span);
+        Assert.DoesNotContain(secret, previewText, StringComparison.OrdinalIgnoreCase);
+        Assert.True(JsonDocument.Parse(previewReply.Body).RootElement.GetProperty("canImport").GetBoolean());
+
+        var keyImportReply = await backend.Handle(new Request("POST", "api/keys/import", new Dictionary<string, string>(), previewBody, null), "keys/import");
         Assert.Equal(200, keyImportReply.Status);
         var keysReply = await backend.Handle(new Request("GET", "api/keys", new Dictionary<string, string>(), [], null), "keys");
         Assert.DoesNotContain(secret, Encoding.UTF8.GetString(keysReply.Body.Span), StringComparison.OrdinalIgnoreCase);
+        var keysRoot = JsonDocument.Parse(keysReply.Body).RootElement;
+        Assert.True(keysRoot.TryGetProperty("executableInspections", out _));
+        Assert.True(keysRoot.TryGetProperty("missingGuids", out _));
+
+        var provReply = await backend.Handle(new Request("GET", "api/asset/provenance", new Dictionary<string, string> { ["path"] = "/Game/ArtRes/CharRes/Hero/Munin/SK_Munin" }, [], null), "asset/provenance");
+        Assert.Equal(200, provReply.Status);
+        var provRoot = JsonDocument.Parse(provReply.Body).RootElement;
+        Assert.Equal("/Game/ArtRes/CharRes/Hero/Munin/SK_Munin", provRoot.GetProperty("sourcePath").GetString());
+        Assert.Equal("pakchunk10-WindowsClient", provRoot.GetProperty("containerName").GetString());
+        Assert.Equal("KNOWN_PATH_ONLY", provRoot.GetProperty("knownIndexStatus").GetString());
+        Assert.DoesNotContain(secret, Encoding.UTF8.GetString(provReply.Body.Span), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Backend_serves_library_unsupported_and_library_file_with_traversal_protection()
+    {
+        using var backend = new Backend(_root);
+
+        var unsupReply = await backend.Handle(new Request("GET", "api/library/unsupported", new Dictionary<string, string>(), [], null), "library/unsupported");
+        Assert.Equal(200, unsupReply.Status);
+        using (var doc = JsonDocument.Parse(unsupReply.Body))
+            Assert.Equal(0, doc.RootElement.GetProperty("total").GetInt32());
+
+        var extReply = await backend.Handle(new Request("GET", "api/library/extracted", new Dictionary<string, string>(), [], null), "library/extracted");
+        Assert.Equal(200, extReply.Status);
+        using (var doc = JsonDocument.Parse(extReply.Body))
+        {
+            Assert.True(doc.RootElement.TryGetProperty("unsupportedCount", out _));
+            Assert.True(doc.RootElement.TryGetProperty("categories", out _));
+            Assert.True(doc.RootElement.TryGetProperty("formats", out _));
+        }
+
+        var extractedRoot = Deducer.Core.Pipeline.ExtractionService.ExtractedRoot(Path.Combine(_root, "output"), "", "");
+        var svgFile = Path.Combine(extractedRoot, "UI", "sample.svg");
+        Directory.CreateDirectory(Path.GetDirectoryName(svgFile)!);
+        File.WriteAllText(svgFile, "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>");
+
+        var okFile = await backend.Handle(new Request("GET", "api/library/file", new Dictionary<string, string> { ["path"] = "UI/sample.svg" }, [], null), "library/file");
+        Assert.Equal(200, okFile.Status);
+        Assert.StartsWith("image/svg+xml", okFile.ContentType, StringComparison.OrdinalIgnoreCase);
+
+        var traversal = await backend.Handle(new Request("GET", "api/library/file", new Dictionary<string, string> { ["path"] = "../escape.svg" }, [], null), "library/file");
+        Assert.Equal(400, traversal.Status);
+
+        var missing = await backend.Handle(new Request("GET", "api/library/file", new Dictionary<string, string> { ["path"] = "UI/missing.svg" }, [], null), "library/file");
+        Assert.Equal(404, missing.Status);
     }
 }

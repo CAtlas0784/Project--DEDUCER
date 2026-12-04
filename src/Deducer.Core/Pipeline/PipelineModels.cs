@@ -46,14 +46,26 @@ public sealed record ExtractedAssetRecord(
     AssetAvailabilityStatus Status,
     string VerificationReason,
     DateTimeOffset ExtractedAt,
-    int Attempts = 1);
+    int Attempts = 1,
+    string SourceContainerPath = "");
+
+public sealed record UnsupportedExtractionItem(
+    string SourcePath,
+    string Category,
+    string Format,
+    long SizeBytes,
+    string SourceFingerprint,
+    string Reason,
+    DateTimeOffset RecordedAt,
+    string SourceContainerPath = "");
 
 public sealed record FailedExtractionItem(
     string SourcePath,
     string Format,
     string Error,
     int Attempts,
-    DateTimeOffset FailedAt);
+    DateTimeOffset FailedAt,
+    string SourceContainerPath = "");
 
 public sealed class PipelineCheckpoint
 {
@@ -61,8 +73,13 @@ public sealed class PipelineCheckpoint
     public string GameDir { get; set; } = "";
     public ExtractScope Scope { get; set; } = ExtractScope.Core;
     public PipelineState LastCompletedStage { get; set; } = PipelineState.IDLE;
+    public string KeySourcesFingerprint { get; set; } = "";
+    public string ContainerInventoryFingerprint { get; set; } = "";
+    public DateTimeOffset? LastKeyDiscoveryAt { get; set; }
     public Dictionary<string, string> ContainerFingerprints { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, string> ContainerKeyGuids { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, ExtractedAssetRecord> ExtractedItems { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, UnsupportedExtractionItem> UnsupportedItems { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, FailedExtractionItem> FailedItems { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
 }
@@ -82,7 +99,12 @@ public sealed record PipelineRunHistoryEntry(
     int AssetsVerified,
     int AssetsFailed,
     long OutputBytes,
-    string SummaryMessage);
+    string SummaryMessage,
+    int AssetsSkippedUnchanged = 0,
+    int ExpectedKeyGuids = 0,
+    int ValidatedKeyGuids = 0,
+    string KeyCompletionGate = "NOT_COMPLETE",
+    int AssetsUnsupported = 0);
 
 public sealed record PipelineStatusSnapshot(
     PipelineState State,
@@ -124,7 +146,38 @@ public sealed record PipelineStatusSnapshot(
     IReadOnlyList<string> RecentLogs,
     string RunId,
     DateTimeOffset StartedAt,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt,
+    int AssetsSkippedUnchanged = 0,
+    int PhysicalArchiveFiles = 0,
+    int LockedPakContainers = 0,
+    int LockedUtocContainers = 0,
+    long TotalBytes = 0,
+    long ReadableBytes = 0,
+    long LockedBytes = 0,
+    double ItemsPerSecond = 0,
+    long BytesPerSecond = 0,
+    KeyCoverageSummary? KeyCoverage = null,
+    IReadOnlyDictionary<string, int>? ExtractedByCategory = null,
+    IReadOnlyList<KeyProviderReport>? ProviderReports = null,
+    bool KeyDiscoveryRefreshed = false,
+    string KeyDiscoveryReason = "",
+    FileAccountingSummary? FileAccounting = null,
+    int AssetsUnsupported = 0);
+
+public sealed record AssetProvenanceSnapshot(
+    string SourcePath,
+    string? ContainerName,
+    string? ContainerType,
+    string? PackageFolder,
+    string? KeyGuid,
+    KeyStatus KeyStatus,
+    KeyOriginKind KeyOrigin,
+    string KeySource,
+    string ValidationState,
+    AssetAvailabilityStatus ExtractionStatus,
+    string? ExtractedOutputPath,
+    string? VerificationReason,
+    AssetAvailabilityStatus? KnownIndexStatus);
 
 public sealed record PipelineWorkspaceState(
     PipelineStatusSnapshot Status,
@@ -132,4 +185,5 @@ public sealed record PipelineWorkspaceState(
     KnownAssetIndex? KnownIndex,
     IReadOnlyList<ExtractedAssetRecord> ExtractedAssets,
     IReadOnlyList<FailedExtractionItem> FailedExtractions,
-    IReadOnlyList<PipelineRunHistoryEntry> History);
+    IReadOnlyList<PipelineRunHistoryEntry> History,
+    IReadOnlyList<UnsupportedExtractionItem>? UnsupportedAssets = null);

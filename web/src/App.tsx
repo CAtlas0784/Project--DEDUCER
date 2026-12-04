@@ -53,13 +53,13 @@ export function App() {
 
   useEffect(() => {
     const st = pipe.data?.state
-    if (!st || !activeStates.has(st)) return
+    if (pipe.loading || !st || !activeStates.has(st)) return
     const timer = setTimeout(() => {
       pipe.reload()
       status.reload()
     }, 1500)
     return () => clearTimeout(timer)
-  }, [pipe.data?.state, pipe.data?.done, pipe.data?.updatedAt])
+  }, [pipe.data, pipe.loading])
 
   const ok = status.data?.ready && !status.data.error
   const waiting = pipe.data?.state === 'WAITING_FOR_INPUT'

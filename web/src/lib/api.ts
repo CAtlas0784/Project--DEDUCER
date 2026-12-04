@@ -4,7 +4,7 @@ export type FileItem = { path: string; size: number; ext: string; patches: Patch
 export type Status = {
   ready: boolean; gameDir: string; version: string; error?: string | null
   pipelineState?: PipelineState; hasMainKey?: boolean; hasKnownIndex?: boolean
-  counts: { paks: number; utocs: number; lockedPaks: number; lockedUtocs: number; files: number }
+  counts: { paks: number; utocs: number; lockedPaks: number; lockedUtocs: number; files: number; rawCopiesBeforeDedupe?: number }
 }
 
 export type AssetAvailabilityStatus =
@@ -33,7 +33,7 @@ export type KeyStatus =
 
 export type ContainerIndexStatus = 'READABLE' | 'LOCKED' | 'PARTIAL_METADATA' | 'FILE_MISSING' | 'UNSUPPORTED_FORMAT' | 'CORRUPTED' | 'UNKNOWN' | 'ERROR'
 export type ContainerPayloadStatus = 'READABLE' | 'LOCKED' | 'FILE_MISSING' | 'UNSUPPORTED_FORMAT' | 'CORRUPTED' | 'UNKNOWN' | 'ERROR'
-export type ContainerExtractionStatus = 'NOT_STARTED' | 'IN_PROGRESS' | 'EXTRACTED_VERIFIED' | 'EXTRACTED_UNVERIFIED' | 'PARTIAL' | 'BLOCKED' | 'FAILED'
+export type ContainerExtractionStatus = 'NOT_STARTED' | 'IN_PROGRESS' | 'EXTRACTED_VERIFIED' | 'EXTRACTED_UNVERIFIED' | 'PARTIAL' | 'SKIPPED_UNCHANGED' | 'BLOCKED' | 'FAILED'
 export type ContainerFileType = 'Pak' | 'UtocUcas' | 'Unknown'
 
 export type ContainerRecord = {
@@ -62,6 +62,128 @@ export type ContainerRecord = {
   scannedAt: string
   evidence: string[]
   error?: string | null
+  physicalFileCount?: number
+  isDuplicateArchive?: boolean
+  duplicateOf?: string | null
+  skippedUnchangedCount?: number
+  failedCount?: number
+  validationEvidence?: string | null
+}
+
+export type KeyOriginKind =
+  | 'NONE'
+  | 'MANUALLY_PROVIDED'
+  | 'CONFIG_IMPORTED'
+  | 'AUTHORIZED_PROVIDER'
+  | 'EXECUTABLE_STATIC_ANALYSIS'
+
+export type KeyCoverageSummary = {
+  expectedGuidCount: number
+  validatedGuidCount: number
+  candidateUnverifiedGuidCount: number
+  invalidKeyGuidCount: number
+  missingKeyGuidCount: number
+  sourceUnavailableGuidCount: number
+  coveragePercent: number
+  providerSuccessCount: number
+  providerFailureCount: number
+  isAllKeysComplete: boolean
+  completionGate: string
+  automaticallyDiscoveredValidatedCount?: number
+  manuallyProvidedValidatedCount?: number
+  configImportedValidatedCount?: number
+  executableStaticValidatedCount?: number
+  authorizedProviderValidatedCount?: number
+  totalCandidatesDiscovered?: number
+  staticCandidatesRejectedCount?: number
+}
+
+export type PeBinaryInspection = {
+  fileName: string
+  fileSizeBytes: number
+  executableFingerprint: string
+  timeStampUtc?: string | null
+  sectionCount: number
+  packedOrProtectedSections: string[]
+  maxCodeEntropy: number
+  patternMatches: number
+  uniqueCandidatesCount: number
+  isPackedOrProtected: boolean
+  verdict: string
+}
+
+export type MissingGuidContainerRef = {
+  containerName: string
+  fileType: string
+  packageFolder: string
+  fileSizeBytes?: number | null
+  keyStatus: KeyStatus
+  indexStatus: string
+  knownPathCount: number
+  packageCount?: number | null
+}
+
+export type MissingGuidRecord = {
+  guid: string
+  formattedGuid: string
+  status: KeyStatus
+  validationState: string
+  totalBytes: number
+  totalKnownPaths: number
+  containers: MissingGuidContainerRef[]
+}
+
+export type FileAccountingSummary = {
+  discoveredUniqueFiles: number
+  rawFileCopiesBeforeDedupe: number
+  duplicatePatchOverrides: number
+  indexedKnownPaths: number
+  indexedKnownReadable: number
+  indexedKnownLocked: number
+  eligibleCoreFiles: number
+  eligibleFullFiles: number
+  queuedLastRun: number
+  extractedTotal: number
+  verifiedTotal: number
+  extractedUnverifiedTotal: number
+  failedTotal: number
+  pendingFullNonCoreFiles: number
+  lockedContainers: number
+  lockedBytes: number
+  rawBinaryOnlyFiles: number
+  extensionCounts: Record<string, number>
+  reconciliationNote: string
+  unsupportedTotal?: number
+}
+
+export type AssetProvenanceSnapshot = {
+  sourcePath: string
+  containerName?: string | null
+  containerType?: string | null
+  packageFolder?: string | null
+  keyGuid?: string | null
+  keyStatus: KeyStatus
+  keyOrigin: KeyOriginKind
+  keySource: string
+  validationState: string
+  extractionStatus: AssetAvailabilityStatus
+  extractedOutputPath?: string | null
+  verificationReason?: string | null
+  knownIndexStatus?: AssetAvailabilityStatus | null
+}
+
+export type KeyProviderReport = {
+  providerId: string
+  displayName: string
+  kind: string
+  authorizationScope: string
+  status: 'AVAILABLE' | 'NOT_CONFIGURED' | 'UNAVAILABLE' | 'ERROR'
+  sourceFingerprint: string
+  candidatesDiscovered: number
+  issuesCount: number
+  message?: string | null
+  checkedAt: string
+  origin?: KeyOriginKind
 }
 
 export type ContainerScanSummary = {
@@ -79,6 +201,23 @@ export type ContainerScanSummary = {
   knownIndexTotalPaths: number
   gameBuild?: string | null
   scannedAt: string
+  uniqueContainerNames?: number
+  duplicateContainers?: number
+  physicalArchiveFiles?: number
+  physicalPakFiles?: number
+  physicalUtocFiles?: number
+  physicalUcasFiles?: number
+  physicalSigFiles?: number
+  vfsPakReaders?: number
+  vfsUtocReaders?: number
+  mountedPakReaders?: number
+  mountedUtocReaders?: number
+  encryptedPakReaders?: number
+  encryptedUtocReaders?: number
+  uniqueBytes?: number
+  lockedPakBytes?: number
+  lockedUtocBytes?: number
+  inventoryFingerprint?: string
 }
 
 export type KnownAssetRecord = {
@@ -148,10 +287,45 @@ export type KeyMappingSummary = {
   containerNames: string[]
   addedAt?: string | null
   removable: boolean
+  candidateSourceCount?: number
+  sourceNames?: string[] | null
+  validationEvidence?: string | null
+  hasConflict?: boolean
+  origin?: KeyOriginKind
+  validationState?: string
+  provenanceDetail?: string | null
 }
 
 export type KeyDiscoveryIssue = { sourceName: string; status: KeyStatus; message: string }
 export type KeyImportResult = { importedCount: number; importedGuids: string[]; errors: string[] }
+export type KeyImportPreviewItem = {
+  guid: string
+  formattedGuid: string
+  sourceName: string
+  matchesExpectedContainer: boolean
+  currentlyMissing: boolean
+  alreadyValidated: boolean
+  hasConflict: boolean
+  containerCount: number
+}
+export type KeyImportPreview = {
+  canImport: boolean
+  parsedCount: number
+  uniqueGuidsCount: number
+  duplicateInputCount: number
+  conflictCount: number
+  matchingExpectedGuidsCount: number
+  matchingMissingGuidsCount: number
+  alreadyValidatedGuidsCount: number
+  unmatchedGuidsCount: number
+  currentExpectedGuidsCount: number
+  currentValidatedGuidsCount: number
+  projectedValidatedGuidsCount: number
+  projectedMissingGuidsCount: number
+  projectedCoveragePercent: number
+  items: KeyImportPreviewItem[]
+  errors: string[]
+}
 
 export type PipelineState =
   | 'IDLE'
@@ -215,6 +389,22 @@ export type PipelineStatus = {
   runId: string
   startedAt: string
   updatedAt: string
+  assetsSkippedUnchanged?: number
+  physicalArchiveFiles?: number
+  lockedPakContainers?: number
+  lockedUtocContainers?: number
+  totalBytes?: number
+  readableBytes?: number
+  lockedBytes?: number
+  itemsPerSecond?: number
+  bytesPerSecond?: number
+  keyCoverage?: KeyCoverageSummary | null
+  extractedByCategory?: Record<string, number> | null
+  providerReports?: KeyProviderReport[] | null
+  keyDiscoveryRefreshed?: boolean
+  keyDiscoveryReason?: string
+  fileAccounting?: FileAccountingSummary | null
+  assetsUnsupported?: number
 }
 
 export type PipelineHistoryEntry = {
@@ -233,6 +423,7 @@ export type PipelineHistoryEntry = {
   assetsFailed: number
   outputBytes: number
   summaryMessage: string
+  assetsUnsupported?: number
 }
 
 export type ExtractedAssetRecord = {
@@ -248,6 +439,7 @@ export type ExtractedAssetRecord = {
   verificationReason: string
   extractedAt: string
   attempts: number
+  sourceContainerPath?: string
 }
 
 export type FailedExtractionItem = {
@@ -256,6 +448,18 @@ export type FailedExtractionItem = {
   error: string
   attempts: number
   failedAt: string
+  sourceContainerPath?: string
+}
+
+export type UnsupportedExtractionItem = {
+  sourcePath: string
+  category: string
+  format: string
+  sizeBytes: number
+  sourceFingerprint: string
+  reason: string
+  recordedAt: string
+  sourceContainerPath?: string
 }
 
 export type ExtractedLibraryResponse = {
@@ -263,8 +467,18 @@ export type ExtractedLibraryResponse = {
   items: ExtractedAssetRecord[]
   verifiedCount: number
   unverifiedCount: number
+  unsupportedCount?: number
   failedCount: number
+  categories?: { name: string; count: number }[]
+  formats?: { name: string; count: number }[]
   outputFolder: string
+}
+
+export type UnsupportedLibraryResponse = {
+  total: number
+  items: UnsupportedExtractionItem[]
+  byCategory: { name: string; count: number }[]
+  byFormat: { name: string; count: number }[]
 }
 
 export type LockedPack = { name: string; package: string; category: string; bytes: number; packages: number }

@@ -13,13 +13,18 @@ export function useDebounced<T>(value: T, delay = 250) {
 export function useLoad<T>(load: ((signal: AbortSignal) => Promise<T>) | null, deps: unknown[]) {
   const [state, set] = useState<{ data?: T; error?: string; loading: boolean }>({ loading: !!load })
   const [version, bump] = useState(0)
+  const prevDepsRef = useRef<unknown[] | null>(null)
   useEffect(() => {
+    const depsChanged = !prevDepsRef.current ||
+      prevDepsRef.current.length !== deps.length ||
+      deps.some((d, i) => !Object.is(d, prevDepsRef.current![i]))
+    prevDepsRef.current = deps
     if (!load) { set({ loading: false }); return }
     const abort = new AbortController()
-    set({ loading: true })
+    set((prev) => depsChanged ? { loading: true } : { data: prev.data, error: prev.error, loading: true })
     load(abort.signal).then(
       (data) => { if (!abort.signal.aborted) set({ data, loading: false }) },
-      (error) => { if (!abort.signal.aborted) set({ error: errorText(error), loading: false }) },
+      (error) => { if (!abort.signal.aborted) set((prev) => ({ data: depsChanged ? undefined : prev.data, error: errorText(error), loading: false })) },
     )
     return () => abort.abort()
   }, [...deps, version])

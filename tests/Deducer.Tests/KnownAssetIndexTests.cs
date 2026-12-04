@@ -110,6 +110,8 @@ public sealed class KnownAssetIndexTests : IDisposable
         var reloaded = KnownAssetIndexStore.TryLoad(_box.Root, _box.Game, "1.0.64.0", liveGameBuild: "1.0.64.0");
         Assert.NotNull(reloaded);
         Assert.Equal("1.0.63.6", reloaded.Metadata.SourceBuild);
+        Assert.Equal(goodIdx!.Metadata.FileSha256, reloaded.Metadata.FileSha256);
+        Assert.Equal(1, reloaded.Metadata.SchemaVersion);
         Assert.True(reloaded.Metadata.VersionMismatch);
         Assert.Contains("1.0.63.6", reloaded.Metadata.MismatchWarning);
         Assert.Contains("1.0.64.0", reloaded.Metadata.MismatchWarning);

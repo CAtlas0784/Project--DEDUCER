@@ -12,12 +12,17 @@ public sealed record VerifiedWriteResult(
     string Reason,
     long SizeBytes,
     string Sha256,
-    string? Error = null);
+    string? Error = null,
+    bool IsDiskFull = false);
 
 /// <summary>Atomic output writer and verifier. Never writes inside the game directory and never marks unverified output as verified.</summary>
 public static class OutputVerifier
 {
+    private const int HrDiskFull = unchecked((int)0x80070070);
+    private const int HrHandleDiskFull = unchecked((int)0x80070027);
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
+
+    public static bool IsDiskFull(IOException ex) => ex.HResult is HrDiskFull or HrHandleDiskFull;
 
     public static VerifiedWriteResult WriteAndVerifyAtomic(
         string extractedRoot,
@@ -47,6 +52,11 @@ public static class OutputVerifier
             }
             File.Move(temp, fullTarget, true);
             return verify;
+        }
+        catch (IOException e) when (IsDiskFull(e))
+        {
+            TryDelete(temp);
+            return new VerifiedWriteResult(false, AssetAvailabilityStatus.ERROR, "Insufficient disk space while writing verified output", 0, "", e.Message, IsDiskFull: true);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
@@ -85,7 +95,10 @@ public static class OutputVerifier
             switch (fmt)
             {
                 case "json":
-                    using (var _ = JsonDocument.Parse(bytes)) { }
+                    var jsonMem = bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF
+                        ? bytes.AsMemory(3)
+                        : bytes.AsMemory();
+                    using (var _ = JsonDocument.Parse(jsonMem, new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true })) { }
                     return new VerifiedWriteResult(true, AssetAvailabilityStatus.EXTRACTED_VERIFIED,
                         "Output exists, non-empty, and parsed cleanly as JSON", bytes.Length, sha);
 
@@ -117,6 +130,13 @@ public static class OutputVerifier
                         return new VerifiedWriteResult(false, AssetAvailabilityStatus.CORRUPTED, "WAV RIFF/WAVE header check failed", bytes.Length, sha, "Invalid WAV header");
                     return new VerifiedWriteResult(true, AssetAvailabilityStatus.EXTRACTED_VERIFIED,
                         "Output exists, non-empty, and passed WAV RIFF header check", bytes.Length, sha);
+
+                case "svg":
+                    var svg = StrictUtf8.GetString(bytes);
+                    if (!svg.Contains("<svg", StringComparison.OrdinalIgnoreCase))
+                        return new VerifiedWriteResult(false, AssetAvailabilityStatus.CORRUPTED, "SVG root element missing", bytes.Length, sha, "Invalid SVG content");
+                    return new VerifiedWriteResult(true, AssetAvailabilityStatus.EXTRACTED_VERIFIED,
+                        "Output exists, non-empty, and passed SVG UTF-8 verification", bytes.Length, sha);
 
                 case "proto" or "text":
                     StrictUtf8.GetString(bytes);

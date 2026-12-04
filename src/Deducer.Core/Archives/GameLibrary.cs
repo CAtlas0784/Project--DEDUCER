@@ -56,6 +56,7 @@ public sealed class GameLibrary : IDisposable
     public string GameDir { get; }
     public string Version { get; }
     public Counts Counts { get; }
+    public int RawCopiesBeforeDedupe { get; }
     public IReadOnlyDictionary<string, GameFileEntry> Files => _files;
     /// <summary>All entries ordered by path.</summary>
     public IReadOnlyList<GameFileEntry> Sorted { get; }
@@ -81,16 +82,15 @@ public sealed class GameLibrary : IDisposable
         try
         {
             provider.Initialize();
+            // Populate provider.Keys and unlock encrypted archives BEFORE Mount(), so unencrypted-index .paks
+            // containing per-entry encrypted files (e.g. Base-Ini patches) still receive their bound AesKey.
             if (keys != null && keys.Count > 0)
             {
-                foreach (var (guid, key) in keys)
-                    provider.SubmitKey(guid, new FAesKey(key.Reveal()));
+                provider.SubmitKeys(keys.Select(kv => new KeyValuePair<FGuid, FAesKey>(kv.Key, new FAesKey(kv.Value.Reveal()))));
             }
-            else
-            {
-                provider.Mount();
-            }
+            provider.Mount();
             provider.PostMount();
+            IoStoreCompatibility.PatchSilverPalaceContainerHeaders(provider);
             return new GameLibrary(provider, gameDir);
         }
         catch
@@ -114,7 +114,7 @@ public sealed class GameLibrary : IDisposable
             var version = CopyRules.VersionOf(package) is { Length: > 0 } own ? own
                 : patch == 0 && ReadVersion(Path.Combine(Path.GetDirectoryName(v.Path)!, "version.txt")) is { } installed ? installed
                 : PatchVersions.GetValueOrDefault(patch, "");
-            return v.Files.Values.Select(f => new FileCopy(f, new CopyInfo(patch, version, package, v.Name, f.Size)));
+            return v.Files.Values.Select(f => new FileCopy(f, new CopyInfo(patch, version, package, v.Name, f.Size, v.Path)));
         });
         foreach (var g in copies.GroupBy(c => c.File.Path, StringComparer.OrdinalIgnoreCase))
             _files[g.Key] = new GameFileEntry(g.First().File.Path, CopyRules.Dedupe(g, c => c.Info));
@@ -127,6 +127,7 @@ public sealed class GameLibrary : IDisposable
         Failed = unloaded.Except(locked).Except(fileless).Select(v => v.Path).ToArray();
         Locked = locked.GroupBy(v => Path.ChangeExtension(v.Path, null), StringComparer.OrdinalIgnoreCase)
             .Select(ToLockedPack).OrderBy(p => p.Package, StringComparer.Ordinal).ThenBy(p => p.Name, StringComparer.Ordinal).ToArray();
+        RawCopiesBeforeDedupe = mounted.Sum(v => v.Files.Count);
         Counts = new Counts(mounted.Count(IsPak), mounted.Count(v => !IsPak(v)) + fileless.Length,
             locked.Count(IsPak), locked.Count(v => !IsPak(v)), _files.Count);
         Version = ReadVersion(Path.Combine(gameDir, "SilverPalace", "Saved", "Version", "Version.txt"))
