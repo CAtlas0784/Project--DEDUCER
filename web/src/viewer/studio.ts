@@ -3,6 +3,7 @@ import { baseName, errorText } from '@/lib/util'
 import { Character, type Part } from './character'
 import { parseClip, type Clip } from './clip'
 import { Player } from './player'
+import { attach, disposeProp, findProps, loadProp, pairedClip, propTime, readClip, sockets, type Prop } from './props'
 import { Vector3 } from 'three'
 import { TextureStore } from './textures'
 import { Viewport, type GizmoMode, type Lighting } from './viewport'
@@ -33,6 +34,10 @@ export class Studio {
   wireframe = false
   showBones = true
   version = 0
+  /** Weapons and items of this character set. */
+  props: Prop[] = []
+  /** Items in the set's folder that can be added. */
+  propChoices: { path: string; name: string }[] = []
   private parts: PartRef[] = []
   private textures: TextureStore | null = null
   private abort: AbortController | null = null
@@ -47,6 +52,11 @@ export class Studio {
       if (!character) return
       const wasPlaying = this.player.playing
       this.player.update(character, delta)
+      for (const p of this.props) {
+        if (!p.character) continue
+        attach(p, character)
+        p.character.evaluate(p.clip && this.player.base ? { clip: p.clip, time: propTime(p.clip, this.player.time), weight: 1 } : null)
+      }
       if (wasPlaying !== this.player.playing) this.changed()
       character.group.scale.setScalar(character.edits.size)
       this.viewport.followBone(character, this.selected, this.scaleOnly)
@@ -139,6 +149,7 @@ export class Studio {
       this.viewport.frame(character.bounds())
       if (this.lock.startsWith('bone:') && character.boneIndex(this.lock.slice(5)) < 0) this.lock = 'body'
       this.viewport.showSkeleton(this.showBones ? character : null)
+      void this.loadProps(parts.map((p) => p.path), textures, abort.signal)
     } catch (error) {
       character.dispose()
       textures.dispose()
@@ -149,7 +160,45 @@ export class Studio {
     this.changed()
   }
 
+  /** Find the set's items and put each on a socket: the first in the right hand, the next ones on the other sockets. */
+  private async loadProps(parts: string[], textures: TextureStore, signal: AbortSignal) {
+    try {
+      const body = this.parts.find((p) => p.role === 'body')?.path ?? this.path
+      this.propChoices = (await findProps(body, parts, signal)).map((m) => ({ path: m.path, name: m.name }))
+      const free = sockets(this.character!)
+      this.changed()
+      for (const [i, choice] of this.propChoices.entries()) {
+        const prop = await loadProp(choice.path, free[Math.min(i, free.length - 1)] ?? '', textures, signal)
+        if (signal.aborted) { disposeProp(prop); return }
+        // Only the first item is in the hand at rest; a clip made for an item shows it.
+        prop.visible = i === 0
+        this.props = [...this.props, prop]
+        await this.matchPropClip(prop)
+        this.changed()
+      }
+    } catch (error) {
+      if (!signal.aborted) this.problems = [...this.problems, { path: this.path, error: errorText(error) }]
+      this.changed()
+    }
+  }
+  /** Play the prop's own clip that goes with the body clip, if there is one. */
+  private async matchPropClip(prop: Prop) {
+    const paired = this.basePath ? pairedClip(prop, this.basePath) : null
+    prop.clip = paired ? await readClip(paired.path).catch(() => null) : null
+    if (!prop.chosen) prop.visible = prop.clip ? true : this.basePath ? !this.props.some((p) => p.clip) && prop === this.props[0] : prop === this.props[0]
+  }
+  setProp(prop: Prop, change: { socket?: string; visible?: boolean }) {
+    Object.assign(prop, change)
+    if (change.visible !== undefined) prop.chosen = true
+    if (this.character) attach(prop, this.character)
+    this.changed()
+  }
+  socketNames() { return this.character ? sockets(this.character) : [] }
+
   private release() {
+    for (const p of this.props) disposeProp(p)
+    this.props = []
+    this.propChoices = []
     this.select(-1)
     this.viewport.showSkeleton(null)
     this.character?.dispose()
@@ -224,11 +273,15 @@ export class Studio {
     if (abort.signal.aborted) return
     this.player.play(clip)
     this.basePath = path
+    for (const p of this.props) p.clip = null
+    await Promise.all(this.props.map((p) => this.matchPropClip(p)))
+    for (const p of this.props) await this.matchPropClip(p)
     this.changed()
   }
   stop() {
     this.player.play(null)
     this.basePath = ''
+    for (const p of this.props) { p.clip = null; if (!p.chosen) p.visible = p === this.props[0] }
     this.changed()
   }
   async toggleAdditive(path: string) {

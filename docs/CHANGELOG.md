@@ -8,6 +8,7 @@
 - Camera on the Models and Timeline pages: follow the body or one bone, fly with the right mouse button and WASD, set views, go back to the last view. Speed is in metres and kept between runs.
 - Timeline: starts at the game camera or near one character, not at the whole set; a larger picture with X.
 - Ctrl+Z and Ctrl+Y on both pages, also with a Thai keyboard; they cover hiding parts and pieces.
+- Weapons and items of the character set load with the body: the first goes in the right hand, the others can be shown and moved to any Wp_* socket. A clip made for an item (`AN_X_Rifle01` for `AN_X`) plays with the body clip and shows that item.
 - Pieces of a part can be hidden one by one. Built-in weapons start hidden on the Models page.
 
 ## 0.1.0 (2026-12-03)

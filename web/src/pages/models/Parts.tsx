@@ -36,6 +36,22 @@ export function PartsPanel({ studio }: { studio: Studio }) {
           )}
         </div>
       ))}
+      {studio.props.length > 0 && <div className="mt-1 font-semibold text-neutral-300">{t('อาวุธและของถือ', 'Weapons and items')}</div>}
+      {studio.props.map((p) => (
+        <div key={p.path} className="rounded-lg bg-well p-2" title={p.path}>
+          <Check label={<span className="break-all">{p.name}</span>} checked={p.visible} onChange={(visible) => studio.setProp(p, { visible })} />
+          {p.error ? <div className="mt-1 text-[11px] text-rose-300">{p.error}</div> : (
+            <div className="mt-1 flex items-center gap-2 text-[11px] text-neutral-500">
+              {t('ติดที่', 'On')}
+              <Select aria-label={t('ติดที่กระดูก', 'Socket bone')} value={p.socket} onChange={(e) => studio.setProp(p, { socket: e.target.value })}>
+                {[...new Set([p.socket, ...studio.socketNames()])].filter(Boolean).map((s) => <option key={s} value={s}>{s}</option>)}
+                <option value="">{t('ที่ตัว (ไม่มีกระดูกติด)', 'Body origin')}</option>
+              </Select>
+              {p.clip ? <Badge tone="green" title={p.clip.name}>{t('เล่นท่าของมัน (วางตามตัว)', 'Own clip (placed by the body)')}</Badge> : p.clips.length > 0 && <Badge title={p.clips.map((c) => c.name).join('\n')}>{p.clips.length} {t('ท่า', 'clips')}</Badge>}
+            </div>
+          )}
+        </div>
+      ))}
       <p className="text-neutral-500">{t('กด + ในรายการโมเดลเพื่อเพิ่มชิ้น', 'Press + in the model list to add a part')}</p>
       {studio.problems.length > 0 && (
         <div className="rounded-lg bg-amber-500/10 p-2 text-amber-200">
