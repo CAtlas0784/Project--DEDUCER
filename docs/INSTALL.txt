@@ -1,6 +1,7 @@
 DEDUCER - standalone Windows package
 
-1. Unzip this folder anywhere you can write to (not Program Files, not inside the game folder).
+1. With the MSI: run it; it installs for you only, into %LocalAppData%\Programs\DEDUCER, and adds DEDUCER to Start.
+   With the zip: unzip this folder anywhere you can write to (not Program Files, not inside the game folder).
 2. Open config/settings.json (made from settings.example.json on the first start) and fill in:
    game_dir       the game folder
    aes_key        the game's AES key (or key_from)

@@ -1,0 +1,27 @@
+<!--
+  Installs for the current user only, into %LocalAppData%\Programs\DEDUCER, without asking for administrator rights.
+  The program writes config, cache and output beside itself, so it needs a folder the user can write to; Program
+  Files is not one. Those files are made after installing, so uninstalling leaves the user's settings and cache.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="DEDUCER" Manufacturer="DEDUCER" Version="$(Version)" UpgradeCode="9dedeb94-c636-46c5-9f08-c8e83b17fbb2"
+           Scope="perUser" Compressed="yes">
+    <MajorUpgrade DowngradeErrorMessage="A newer DEDUCER is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <!-- Named outright: a per-user package does not move ProgramFiles folders out of C:\Program Files. -->
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="DEDUCER" />
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="Main">
+      <Files Directory="INSTALLFOLDER" Include="$(PackageDir)\**" />
+      <Component Id="StartMenuShortcut" Directory="ProgramMenuFolder" Guid="000d13e9-3a95-4908-90a0-7416d4decacb">
+        <Shortcut Id="StartMenu" Name="DEDUCER" Target="[INSTALLFOLDER]Deducer.exe" WorkingDirectory="INSTALLFOLDER" />
+        <RegistryValue Root="HKCU" Key="Software\DEDUCER" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </Feature>
+  </Package>
+</Wix>

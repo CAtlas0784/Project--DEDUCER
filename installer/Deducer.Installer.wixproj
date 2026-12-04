@@ -1,0 +1,16 @@
+<Project Sdk="WixToolset.Sdk/5.0.2">
+  <!--
+    Wraps the standalone package (the folder the package workflow puts together) in an MSI.
+    Build after that folder exists:  dotnet build installer -c Release -p:Version=0.4.0 -p:PackageDir=<folder>
+    Windows only, so it is not part of Deducer.sln.
+  -->
+  <PropertyGroup>
+    <Version Condition="'$(Version)' == ''">0.0.0</Version>
+    <PackageDir Condition="'$(PackageDir)' == ''">$(MSBuildThisFileDirectory)..\package\DEDUCER</PackageDir>
+    <OutputName>DEDUCER-$(Version)-win-x64</OutputName>
+    <InstallerPlatform>x64</InstallerPlatform>
+    <DefineConstants>Version=$(Version);PackageDir=$(PackageDir)</DefineConstants>
+    <!-- A per-user install keeps files under the user's profile, which these checks are written against. -->
+    <SuppressIces>ICE38;ICE64;ICE91</SuppressIces>
+  </PropertyGroup>
+</Project>

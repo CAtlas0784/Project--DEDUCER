@@ -1,5 +1,5 @@
-# Builds DEDUCER as one Windows program that needs no .NET or Node.js on the user's machine.
-# Gitea Actions reads this folder too. The package holds no key and no game data: config has only the example.
+# Builds DEDUCER for Windows as a portable zip and an MSI; neither needs .NET or Node.js on the user's machine.
+# Runs on GitHub, where the Gitea repository is mirrored. The packages hold no key and no game data.
 name: package
 
 on:
@@ -9,8 +9,14 @@ on:
 
 jobs:
   windows-x64:
-    # Any runner works: the Windows program is cross-built. Set the repository variable DEDUCER_RUNNER to pick another label.
-    runs-on: ${{ vars.DEDUCER_RUNNER || 'ubuntu-latest' }}
+    # Gitea reads this folder too but has no Windows runner here; leave the job to GitHub.
+    if: github.server_url == 'https://github.com'
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
 
@@ -22,18 +28,21 @@ jobs:
         with:
           dotnet-version: 10.0.x
 
-      - name: Build the page
-        working-directory: web
+      - name: Version
+        # v1.2.3 from a tag; a hand-started run gets 0.0.<run number>. An MSI needs plain numbers.
         run: |
-          npm ci --no-audit --no-fund
-          npm run build
-          npm run test:mock
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then v="${GITHUB_REF_NAME#v}"; else v="0.0.$GITHUB_RUN_NUMBER"; fi
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+
+      - name: Test
+        run: |
+          dotnet test -c Release
+          cd web && npm ci --no-audit --no-fund && npm run build && npm run test:mock
 
       - name: Build the program
         run: >
           dotnet publish src/Deducer.App -c Release -r win-x64 --self-contained true
-          -p:EnableWindowsTargeting=true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true
-          -p:DebugType=none -o package/DEDUCER
+          -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none -o package/DEDUCER
 
       - name: Put the package together
         run: |
@@ -45,7 +54,20 @@ jobs:
           cp docs/INSTALL.txt package/DEDUCER/README.txt
           test ! -e package/DEDUCER/config/settings.json
 
+      - name: Zip and MSI
+        run: |
+          mkdir -p out
+          pwsh -NoProfile -Command "Compress-Archive -Path package/DEDUCER -DestinationPath out/DEDUCER-$VERSION-win-x64.zip"
+          dotnet build installer -c Release -p:Version=$VERSION
+          cp installer/bin/Release/DEDUCER-$VERSION-win-x64.msi out/
+
       - uses: actions/upload-artifact@v4
         with:
-          name: DEDUCER-win-x64
-          path: package/
+          name: DEDUCER-${{ env.VERSION }}-win-x64
+          path: out/
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" out/* --title "DEDUCER $VERSION" --notes "Windows x64: the MSI installs for the current user; the zip runs from any folder you can write to. See README.txt inside."

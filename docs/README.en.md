@@ -1,14 +1,12 @@
 # DEDUCER
 
-A Windows app for browsing the files of your own Silver Palace install: tables, text, 3D models, animations, cutscenes, videos and sound, plus what each patch changed.
+A Windows app for browsing the files of your own detective game install: tables, text, 3D models, animations, cutscenes, videos and sound, plus what each patch changed.
 
 **[ภาษาไทย](../README.md)** · [Changelog](CHANGELOG.md) · [Architecture](ARCHITECTURE.md)
-
+## Prototype (only support 1game for now)
 > [!IMPORTANT]
 > - This is a fan project. It is not affiliated with the game's developer or publisher.
-> - This repository contains **no game files, keys or data taken from the game**. You need your own install and your own key.
 > - The app is **read-only**. It never changes game files and never touches the running game or its anti-cheat.
-> - Locked packs stay locked. The app does not open them and does not look for their keys.
 
 ## Pages
 
@@ -33,7 +31,11 @@ A Windows app for browsing the files of your own Silver Palace install: tables, 
 - The game's AES key (not included here)
 - For sound: [vgmstream](https://vgmstream.org) (`vgmstream-cli.exe`)
 
-**Without building:** run the `package` workflow in the repository's Actions (or push a `v...` tag) to get `DEDUCER-win-x64`. Unzip it and start `Deducer.exe`; the first start makes `config/settings.json`. Fill in the values below and start it again. .NET and Node.js are not needed.
+**Without building:** download from the GitHub Releases page. .NET and Node.js are not needed.
+- `DEDUCER-x.y.z-win-x64.msi` installs for the current user into `%LocalAppData%\Programs\DEDUCER`, with no administrator rights, and adds a Start menu shortcut.
+- `DEDUCER-x.y.z-win-x64.zip` runs from any folder you can write to.
+
+The first start makes `config/settings.json`. Fill in the values below and start it again. Uninstalling keeps settings, cache and output.
 
 **Steps (building yourself)**
 1. Copy `config/settings.example.json` to `config/settings.json`.
