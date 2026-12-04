@@ -7,6 +7,8 @@
 - A Sound page lists Wwise events with their files and voice lines in every language, each playable.
 - `.wem` is decoded by vgmstream (`audio_decoder`) and cached in `cache/audio`.
 - Sound in locked packs shows as dashed bars and is counted, not hidden.
+- Cutscene music: a music state event plays the matching `Mus_` track of the music player (or its intro, then its loop). The state's own file is the sound bed and counts as an effect.
+- Tick boxes for voice, effects and music on the Timeline and Videos pages; the choice is kept between runs.
 - After an export, a button opens Explorer at the saved file (in the message and beside the glTF button); Settings can open the export folder.
 
 ## 0.2.0 (2026-12-04)

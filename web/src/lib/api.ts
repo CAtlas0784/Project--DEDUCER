@@ -42,6 +42,8 @@ export type Sequence = {
 export type AudioCue = {
   time: number; duration: number; kind: 'voice' | 'sound' | 'music'; label: string; text?: string | null
   path?: string | null; readable: boolean; approximate: boolean; how: string
+  /** Repeats until the end; `after` is the path of the intro it follows. */
+  loop?: boolean; after?: string | null
 }
 export type CueSheet = { scenario?: string | null; candidates: string[]; voice: string; voices: string[]; timing: Record<string, number>; cues: AudioCue[] }
 export type AudioMedia = { path: string; name: string; readable: boolean }

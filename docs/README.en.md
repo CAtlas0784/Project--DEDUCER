@@ -90,7 +90,7 @@ Replies are short text with a length limit. Large results are written to `output
 - Hair and cloth do not swing by themselves, but their bones can be posed.
 - Cutscenes lack scenery, lights and effects that are locked or not supported. Missing files are listed beside the picture.
 - Cutscene sound belongs to the cutscene's main file (ending in `MAINSEQ`); a shot opened on its own is silent. Sound in locked packs shows as dashed bars. Dialogue subtitles are locked, so there are none yet.
-- In the game, cutscene music follows live sound states. The app plays the first file of that state, so it may not match everywhere.
+- In the game, cutscene music follows live sound states. The app plays the `Mus_` track named after the state; when that track is locked or missing there is no music, and changes may not land exactly where the game makes them.
 - ImageSharp 3.1.12 has known vulnerabilities, and CUE4Parse-Conversion does not allow a fixed version yet. Only open files from your own install.
 
 ## Development

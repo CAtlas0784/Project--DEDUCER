@@ -8,6 +8,7 @@ using Newtonsoft.Json.Linq;
 
 namespace Deducer.Core.Audio;
 
+/// <param name="Name">The sound designer's file name when the game keeps it, otherwise the packed file's name.</param>
 public sealed record AudioMedia(string Path, string Name, bool Readable);
 
 /// <param name="Duration">Seconds as Wwise reports it; 0 when unknown.</param>
@@ -19,7 +20,11 @@ public sealed record VoiceLine(long PlotId, string Scenario, string Variant, IRe
 /// <param name="Kind"><c>voice</c>, <c>sound</c>, or <c>music</c> (a music state, whose files the game mixes at run time).</param>
 /// <param name="How">Where the time came from: <c>event</c>, <c>trigger</c>, <c>frame</c>, <c>start</c> or <c>after</c>.</param>
 /// <param name="Approximate">The game picks one of several files at run time; this is the first.</param>
-public sealed record AudioCue(double Time, double Duration, string Kind, string Label, string? Text, string? Path, bool Readable, bool Approximate, string How);
+/// <param name="Duration">Seconds; 0 when only the file knows.</param>
+/// <param name="Loop">Repeats until the timeline ends.</param>
+/// <param name="After">Path of the cue this one follows: a loop starts when its intro ends.</param>
+public sealed record AudioCue(double Time, double Duration, string Kind, string Label, string? Text, string? Path, bool Readable, bool Approximate, string How,
+    bool Loop = false, string? After = null);
 
 /// <param name="Scenario">The dialogue graph that plays over the sequence or video; null when none is known.</param>
 /// <param name="Timing">How many nodes got a time each way, plus <c>unresolved</c>.</param>
@@ -45,6 +50,7 @@ public sealed class AudioService(GameLibrary library, TableService tables, WemDe
     private readonly Lazy<IReadOnlyList<string>> _voices = new(() => library.Sorted.Where(f => f.Path.StartsWith(VoiceRoot, StringComparison.OrdinalIgnoreCase))
         .Select(f => f.Path[VoiceRoot.Length..].Split('/')[0]).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.Ordinal).ToArray());
     private Dictionary<string, AudioEventItem>? _events;
+    private Dictionary<string, AudioMedia>? _music;
     private Dictionary<long, string>? _audioData;
     private Dictionary<string, List<long>>? _sequenceConfigs;
     private Dictionary<(long Plot, string Variant, string Lang), string>? _plotMedia;
@@ -174,14 +180,46 @@ public sealed class AudioService(GameLibrary library, TableService tables, WemDe
             var delays = Nums(a, "AudioAt2DDelayTimes").Length > 0 ? Nums(a, "AudioAt2DDelayTimes") : Nums(c, "AudioAt2DDelayTimes");
             for (var i = 0; i < sfx.Length; i++)
             {
-                if (AudioData().GetValueOrDefault((long)sfx[i]) is not { } eventFile || EventIndex().GetValueOrDefault(eventFile) is not { } ev || ev.Media.Count == 0) continue;
-                var media = ev.Media.FirstOrDefault(m => m.Readable) ?? ev.Media[0];
-                var kind = ev.Name.Contains("_Set_State_", StringComparison.OrdinalIgnoreCase) || ev.Name.Contains("_Mus_", StringComparison.OrdinalIgnoreCase) ? "music" : "sound";
-                cues.Add(new AudioCue(w.Time + (i < delays.Length ? delays[i] : 0), ev.Duration, kind, ev.Name, null, media.Path, media.Readable, ev.Media.Count > 1, w.How));
+                if (AudioData().GetValueOrDefault((long)sfx[i]) is not { } eventFile || EventIndex().GetValueOrDefault(eventFile) is not { } ev) continue;
+                var at = w.Time + (i < delays.Length ? delays[i] : 0);
+                if (ev.Media.Count > 0)
+                {
+                    // A state event's own file is the scene's sound bed; the music comes from the state below.
+                    var media = ev.Media.FirstOrDefault(m => m.Readable) ?? ev.Media[0];
+                    var own = ev.Name.Contains("_Mus_", StringComparison.OrdinalIgnoreCase) ? "music" : "sound";
+                    cues.Add(new AudioCue(at, ev.Duration, own, ev.Name, null, media.Path, media.Readable, ev.Media.Count > 1, w.How));
+                }
+                cues.AddRange(MusicFor(ev.Name, at, w.How));
             }
         }
         return new CueSheet(g.Prefix + g.Suffix, names, lang, Voices, timing, cues.OrderBy(c => c.Time).ToArray());
     }
+
+    /// <summary>
+    /// Music of a state event: <c>…_Set_State_X_Y</c> makes the game's music player play <c>Mus_X_Y</c>, or its
+    /// <c>_Intro</c> followed by its <c>_LP</c> loop. The player is one event holding every piece of music.
+    /// </summary>
+    private IEnumerable<AudioCue> MusicFor(string eventName, double at, string how)
+    {
+        var state = System.Text.RegularExpressions.Regex.Match(eventName, "_Set_State_(.+)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        if (!state.Success) yield break;
+        var name = "Mus_" + state.Groups[1].Value;
+        var music = Music();
+        if (music.GetValueOrDefault(name) is { } whole)
+        {
+            yield return new AudioCue(at, 0, "music", name, null, whole.Path, whole.Readable, false, how);
+            yield break;
+        }
+        var intro = music.GetValueOrDefault(name + "_Intro");
+        var loop = music.GetValueOrDefault(name + "_LP");
+        if (intro != null) yield return new AudioCue(at, 0, "music", name + "_Intro", null, intro.Path, intro.Readable, false, how);
+        if (loop != null) yield return new AudioCue(at, 0, "music", name + "_LP", null, loop.Path, loop.Readable, false, how, true, intro?.Path);
+    }
+
+    private Dictionary<string, AudioMedia> Music() => Once(ref _music, () =>
+        EventIndex().Values.Where(e => e.Name.Contains("_Play_Mus_", StringComparison.OrdinalIgnoreCase)).SelectMany(e => e.Media)
+            .GroupBy(m => m.Name, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.FirstOrDefault(m => m.Readable) ?? g.First(), StringComparer.OrdinalIgnoreCase));
 
     private string? VoiceFile(long plot, string variant, string lang)
     {
@@ -284,8 +322,11 @@ public sealed class AudioService(GameLibrary library, TableService tables, WemDe
             try
             {
                 if (Export(file.Path) is not { } e) return;
-                var media = e.SelectTokens("$..Media[*].PackagedFile.PathName").Select(p => Content + p).Distinct(StringComparer.OrdinalIgnoreCase)
-                    .Select(p => new AudioMedia(library.Files.ContainsKey(p) ? library.Get(p).Path : p, System.IO.Path.GetFileName(p), library.Files.ContainsKey(p))).ToArray();
+                var media = e.SelectTokens("$..Media[*]").Select(m => (Path: Content + m["PackagedFile"]?["PathName"], Debug: m["DebugName"]?.ToString()))
+                    .DistinctBy(m => m.Path, StringComparer.OrdinalIgnoreCase)
+                    .Select(m => new AudioMedia(library.Files.ContainsKey(m.Path) ? library.Get(m.Path).Path : m.Path,
+                        m.Debug is { Length: > 0 } d && d != "None" ? System.IO.Path.GetFileNameWithoutExtension(d.Replace((char)92, '/')) : System.IO.Path.GetFileName(m.Path),
+                        library.Files.ContainsKey(m.Path))).ToArray();
                 var group = string.Join('/', file.Path.Split('/').SkipWhile(s => s != "Events").Skip(1).SkipLast(1));
                 result[file.Path] = new AudioEventItem(file.Path, file.Name, group, e["MaximumDuration"]?.Value<double>() ?? 0, media);
             }

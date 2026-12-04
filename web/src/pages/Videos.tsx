@@ -7,6 +7,7 @@ import { useLang } from '@/lib/lang'
 import { bytes, stem } from '@/lib/util'
 import { Button, ListRow, Note, Page, Panel, Select, Spinner, VirtualList } from '@/ui'
 import { CuePlayer, voiceKey } from '@/viewer/audio'
+import { SoundKinds } from './SoundKinds'
 import { useExport } from './Files'
 
 export default function Videos({ params }: PageProps) {
@@ -34,6 +35,7 @@ function VoicedVideo({ path }: { path: string }) {
   const video = useRef<HTMLVideoElement>(null)
   const [voice, setVoice] = useState(() => localStorage.getItem(voiceKey) ?? 'English')
   const [sheet, setSheet] = useState<CueSheet | null>(null)
+  const [, render] = useState(0)
   const [audio] = useState(() => new CuePlayer())
   useEffect(() => () => audio.dispose(), [audio])
   useEffect(() => {
@@ -61,6 +63,7 @@ function VoicedVideo({ path }: { path: string }) {
           <Select aria-label={t('ภาษาเสียงพูด', 'Voice language')} value={sheet.voice} onChange={(e) => { localStorage.setItem(voiceKey, e.target.value); setVoice(e.target.value) }}>
             {sheet.voices.map((v) => <option key={v} value={v}>{v}</option>)}
           </Select>
+          <SoundKinds audio={audio} sheet={sheet} refresh={() => render((n) => n + 1)} />
         </div>
       )}
     </>
