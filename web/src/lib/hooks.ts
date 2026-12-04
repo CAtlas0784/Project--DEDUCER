@@ -72,7 +72,7 @@ export function useRoute() {
     return () => removeEventListener('hashchange', listen)
   }, [])
   const [page, query] = hash.replace(/^#\/?/, '').split('?')
-  return { page: page || 'files', params: new URLSearchParams(query) }
+  return { page: page || 'home', params: new URLSearchParams(query) }
 }
 
 export function go(page: string, params: Record<string, string> = {}) {

@@ -3,39 +3,81 @@ using System.Text.Json;
 using Deducer.Core.Archives;
 using Deducer.Core.Audio;
 using Deducer.Core.Config;
+using Deducer.Core.Diagnostics;
+using Deducer.Core.Pipeline;
 using Deducer.Core.Tables;
 using Deducer.Core.Video;
 using Deducer.Media;
 
 namespace Deducer.App;
 
-/// <summary>Answers every <c>api/</c> route. The game is opened once, in the background.</summary>
+/// <summary>Answers every <c>api/</c> route via the central <see cref="PipelineOrchestrator"/>.</summary>
 internal sealed class Backend : IDisposable
 {
     private sealed record ExportRequest(string[]? Paths, string Kind, string? Anim = null);
-    private sealed record LanguageChange(string? Language);
+    private sealed record SettingsChange(
+        string? Language = null,
+        string? OutputDir = null,
+        string? CacheDir = null,
+        string? GameDir = null,
+        bool? AutoProcessOnLaunch = null,
+        bool? AutoExtractAllOnLaunch = null,
+        int? MaxConcurrency = null);
+    private sealed record RevealRequest(string? Path);
+    private sealed record PipelineStartRequest(string? Scope = null, bool Force = false, bool RetryFailedOnly = false);
+    private sealed record TsvImportRequest(string Path, string? SourceBuild = null, bool ConfirmReplace = false);
+    private sealed record KeyImportRequest(string? Guid = null, string? Key = null, string? FilePath = null);
+    private sealed record ClearLibraryRequest(bool IncludeMediaCache = false);
+    private sealed record PickerRequest(string? Title = null, string? Filter = null);
 
-    private readonly Task<GameServices> _services;
+    private readonly string _root;
+    private readonly PipelineOrchestrator _orchestrator;
+    private readonly object _servicesGate = new();
+    private GameServices? _services;
+    private Func<string?, string?>? _pickFolder;
+    private Func<string?, string?, string?>? _pickFile;
 
     public Backend(string root)
     {
-        _services = Task.Run(() => GameServices.Open(root));
-        // The first scan of a game version takes a while, so it starts before anyone opens the page.
-        _services.ContinueWith(t => { t.Result.Media.Models(limit: 1); t.Result.Media.Anims(limit: 1); t.Result.Audio.Warm(); },
-            TaskContinuationOptions.OnlyOnRanToCompletion);
+        _root = root;
+        _orchestrator = new PipelineOrchestrator(root, adapters: new HostAdapters(this));
+        _orchestrator.StartOnLaunchIfEnabled();
+    }
+
+    public void SetPickers(Func<string?, string?> pickFolder, Func<string?, string?, string?> pickFile)
+    {
+        _pickFolder = pickFolder;
+        _pickFile = pickFile;
     }
 
     public async Task<Reply> Handle(Request request, string route)
     {
-        GameServices services;
-        try { services = await _services; }
-        catch (Exception e)
+        try
         {
-            return route == "status"
-                ? Reply.Json(new { ready = false, gameDir = "", version = "", counts = new Counts(0, 0, 0, 0, 0), error = e.Message })
-                : Reply.Error(503, e.Message);
+            if (TryHandleControlRoute(request, route, out var controlReply))
+                return controlReply;
+
+            var services = CurrentServices();
+            if (services == null)
+            {
+                var st = _orchestrator.GetStatus();
+                return route == "status"
+                    ? Reply.Json(new
+                    {
+                        ready = false,
+                        gameDir = st.GameDir,
+                        version = st.GameBuild == "unassociated" ? "" : st.GameBuild,
+                        counts = new Counts(0, 0, 0, 0, 0),
+                        pipelineState = st.State.ToString(),
+                        hasMainKey = st.HasMainKey,
+                        hasKnownIndex = st.HasKnownIndex,
+                        error = st.State == PipelineState.FAILED ? st.DetailEn : null,
+                    })
+                    : Reply.Error(503, st.State == PipelineState.WAITING_FOR_INPUT ? st.DetailEn : "Pipeline is initializing or waiting for game folder");
+            }
+
+            return await Task.Run(() => RunGameRoute(services, request, route));
         }
-        try { return Run(services, request, route); }
         catch (VideoEncryptedException e) { return Reply.Json(new { error = e.Message, encrypted = true }, 422); }
         catch (FileNotFoundException e) { return Reply.Error(404, e.Message); }
         catch (AudioException e) { return Reply.Error(422, e.Message); }
@@ -47,7 +89,251 @@ internal sealed class Backend : IDisposable
         catch (Exception e) { return Reply.Error(500, $"{e.GetType().Name}: {e.Message}"); }
     }
 
-    private static Reply Run(GameServices s, Request request, string route)
+    private GameServices? CurrentServices()
+    {
+        lock (_servicesGate) return _services;
+    }
+
+    private bool TryHandleControlRoute(Request request, string route, out Reply reply)
+    {
+        string? Text(string name) => request.Query.GetValueOrDefault(name) is { Length: > 0 } v ? v : null;
+        string Need(string name) => Text(name) ?? throw new ArgumentException($"missing parameter: {name}");
+        int? Number(string name) => Text(name) is not { } v ? null : int.TryParse(v, out var n) && n >= 0 ? n : throw new ArgumentException($"not a number: {name}");
+        T Body<T>() => request.Body.Length == 0
+            ? Activator.CreateInstance<T>()
+            : JsonSerializer.Deserialize<T>(request.Body, Reply.JsonOptions) ?? throw new ArgumentException("missing body");
+        var (q, offset, limit) = (Text("q"), Number("offset") ?? 0, Math.Min(Number("limit") ?? 200, 5000));
+
+        switch (request.Method, route)
+        {
+            case ("GET", "pipeline/status"):
+                reply = Reply.Json(_orchestrator.GetStatus());
+                return true;
+
+            case ("POST", "pipeline/start"):
+                var startReq = Body<PipelineStartRequest>();
+                var scope = string.Equals(startReq.Scope, "Full", StringComparison.OrdinalIgnoreCase)
+                    ? ExtractScope.Full
+                    : string.Equals(startReq.Scope, "Core", StringComparison.OrdinalIgnoreCase)
+                        ? ExtractScope.Core
+                        : (ExtractScope?)null;
+                _ = _orchestrator.Start(scope, startReq.Force, startReq.RetryFailedOnly);
+                reply = Reply.Json(_orchestrator.GetStatus());
+                return true;
+
+            case ("POST", "pipeline/pause"):
+                _orchestrator.Pause();
+                reply = Reply.Json(_orchestrator.GetStatus());
+                return true;
+
+            case ("POST", "pipeline/resume"):
+                _orchestrator.Resume();
+                reply = Reply.Json(_orchestrator.GetStatus());
+                return true;
+
+            case ("POST", "pipeline/cancel"):
+                _orchestrator.Cancel();
+                reply = Reply.Json(_orchestrator.GetStatus());
+                return true;
+
+            case ("POST", "pipeline/retry"):
+                _ = _orchestrator.Start(retryFailedOnly: true);
+                reply = Reply.Json(_orchestrator.GetStatus());
+                return true;
+
+            case ("GET", "pipeline/history"):
+                reply = Reply.Json(_orchestrator.GetWorkspaceState().History);
+                return true;
+
+            case ("GET", "pipeline/logs"):
+                reply = Reply.Json(_orchestrator.GetStatus().RecentLogs);
+                return true;
+
+            case ("POST", "pipeline/report"):
+                var (jsonPath, mdPath) = _orchestrator.ExportDiagnosticReport();
+                reply = Reply.Json(new { jsonPath, markdownPath = mdPath });
+                return true;
+
+            case ("POST", "system/pick-folder"):
+                var folderReq = Body<PickerRequest>();
+                var pickedFolder = _pickFolder?.Invoke(folderReq.Title);
+                reply = Reply.Json(new { path = pickedFolder });
+                return true;
+
+            case ("POST", "system/pick-file"):
+                var fileReq = Body<PickerRequest>();
+                var pickedFile = _pickFile?.Invoke(fileReq.Title, fileReq.Filter);
+                reply = Reply.Json(new { path = pickedFile });
+                return true;
+
+            case ("POST", "system/detect-game"):
+                var found = _orchestrator.DetectInstallations();
+                reply = Reply.Json(new { candidates = found, current = _orchestrator.Settings.GameDir });
+                return true;
+
+            case ("POST", "system/clear-library"):
+                var clearReq = Body<ClearLibraryRequest>();
+                var freedLib = _orchestrator.ClearGeneratedOutputs(clearReq.IncludeMediaCache);
+                reply = Reply.Json(new { freedBytes = freedLib });
+                return true;
+
+            case ("POST", "reveal"):
+                Reveal(_orchestrator.Settings.OutputDir, Body<RevealRequest>().Path);
+                reply = Reply.Json(new { shown = true });
+                return true;
+
+            case ("GET", "settings"):
+                reply = Reply.Json(_orchestrator.Settings.View());
+                return true;
+
+            case ("PUT", "settings"):
+                var sc = Body<SettingsChange>();
+                var updated = _orchestrator.UpdateSettings(new SettingsUpdate(
+                    sc.Language, sc.OutputDir, sc.CacheDir, sc.GameDir, sc.AutoProcessOnLaunch, sc.AutoExtractAllOnLaunch, sc.MaxConcurrency));
+                reply = Reply.Json(updated);
+                return true;
+
+            case ("GET", "known-assets/meta"):
+                var idxMeta = _orchestrator.KnownIndex;
+                reply = Reply.Json(new
+                {
+                    loaded = idxMeta != null,
+                    metadata = idxMeta?.Metadata,
+                    facets = idxMeta?.Facets(),
+                });
+                return true;
+
+            case ("GET", "known-assets"):
+                var idx = _orchestrator.KnownIndex;
+                if (idx == null)
+                {
+                    reply = Reply.Json(new
+                    {
+                        loaded = false,
+                        total = 0,
+                        items = Array.Empty<KnownAssetRecord>(),
+                        metadata = (KnownAssetIndexMetadata?)null,
+                        facets = (KnownAssetSearchFacets?)null,
+                    });
+                    return true;
+                }
+                AssetAvailabilityStatus? statusFilter = null;
+                if (Text("status") is { } stText && Enum.TryParse<AssetAvailabilityStatus>(stText, true, out var parsedSt))
+                    statusFilter = parsedSt;
+                var page = idx.Search(q, Text("container"), Text("category"), statusFilter, Text("prefix"), offset, limit);
+                reply = Reply.Json(new
+                {
+                    loaded = true,
+                    total = page.Total,
+                    items = page.Items,
+                    metadata = idx.Metadata,
+                    facets = offset == 0 || Text("facets") == "1" ? idx.Facets() : null,
+                });
+                return true;
+
+            case ("POST", "known-assets/analyze"):
+                var analyzeReq = Body<TsvImportRequest>();
+                reply = Reply.Json(_orchestrator.PreviewTsvImport(analyzeReq.Path, analyzeReq.SourceBuild));
+                return true;
+
+            case ("POST", "known-assets/import"):
+                var importReq = Body<TsvImportRequest>();
+                var importRes = _orchestrator.ImportTsv(importReq.Path, importReq.SourceBuild, importReq.ConfirmReplace);
+                reply = importRes.CanImport
+                    ? Reply.Json(importRes)
+                    : Reply.Json(new { error = importRes.FatalError ?? "Import failed", preview = importRes }, 400);
+                return true;
+
+            case ("GET", "containers"):
+                var scan = _orchestrator.ScanResult;
+                var allContainers = scan?.Containers ?? [];
+                var ft = Text("fileType");
+                var ks = Text("keyStatus");
+                var ist = Text("indexStatus");
+                var filtered = allContainers.Where(c =>
+                    (string.IsNullOrEmpty(q) || c.ContainerName.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                     c.PackageFolder.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                     (c.KeyGuid?.Contains(q, StringComparison.OrdinalIgnoreCase) ?? false)) &&
+                    (string.IsNullOrEmpty(ft) || c.FileType.ToString().Equals(ft, StringComparison.OrdinalIgnoreCase)) &&
+                    (string.IsNullOrEmpty(ks) || c.KeyStatus.ToString().Equals(ks, StringComparison.OrdinalIgnoreCase)) &&
+                    (string.IsNullOrEmpty(ist) || c.IndexStatus.ToString().Equals(ist, StringComparison.OrdinalIgnoreCase)))
+                    .ToArray();
+                reply = Reply.Json(new
+                {
+                    summary = scan?.Summary,
+                    total = filtered.Length,
+                    items = filtered.Skip(offset).Take(limit).ToArray(),
+                });
+                return true;
+
+            case ("GET", "keys"):
+                var s = _orchestrator.ScanResult;
+                reply = Reply.Json(new
+                {
+                    mappings = s?.KeyMappings ?? [],
+                    issues = s?.KeyIssues ?? [],
+                });
+                return true;
+
+            case ("POST", "keys/import"):
+                var kr = Body<KeyImportRequest>();
+                var keyImportResult = _orchestrator.ImportKeys(kr.Guid, kr.Key, kr.FilePath);
+                reply = keyImportResult.Errors.Count > 0 && keyImportResult.ImportedCount == 0
+                    ? Reply.Json(new { error = keyImportResult.Errors[0], result = keyImportResult }, 400)
+                    : Reply.Json(keyImportResult);
+                return true;
+
+            case ("DELETE", "keys"):
+                reply = Reply.Json(new { removed = _orchestrator.RemoveStoredKey(Need("guid")) });
+                return true;
+
+            case ("GET", "library/extracted"):
+                var ws = _orchestrator.GetWorkspaceState();
+                var catFilter = Text("category");
+                var verFilter = Text("status");
+                var extHits = ws.ExtractedAssets.Where(e =>
+                    (string.IsNullOrEmpty(q) || e.SourcePath.Contains(q, StringComparison.OrdinalIgnoreCase) || e.OutputPath.Contains(q, StringComparison.OrdinalIgnoreCase)) &&
+                    (string.IsNullOrEmpty(catFilter) || e.Category.Equals(catFilter, StringComparison.OrdinalIgnoreCase)) &&
+                    (string.IsNullOrEmpty(verFilter) || e.Status.ToString().Equals(verFilter, StringComparison.OrdinalIgnoreCase)))
+                    .ToArray();
+                reply = Reply.Json(new
+                {
+                    total = extHits.Length,
+                    items = extHits.Skip(offset).Take(limit).ToArray(),
+                    verifiedCount = ws.ExtractedAssets.Count(e => e.Status == AssetAvailabilityStatus.EXTRACTED_VERIFIED),
+                    unverifiedCount = ws.ExtractedAssets.Count(e => e.Status == AssetAvailabilityStatus.EXTRACTED_UNVERIFIED),
+                    failedCount = ws.FailedExtractions.Count,
+                    outputFolder = ws.Status.OutputFolder,
+                });
+                return true;
+
+            case ("GET", "library/failed"):
+                var failed = _orchestrator.GetWorkspaceState().FailedExtractions;
+                reply = Reply.Json(new { total = failed.Count, items = failed.Skip(offset).Take(limit).ToArray() });
+                return true;
+
+            case ("GET", "locked") when CurrentServices() == null:
+                var lockedScan = _orchestrator.ScanResult;
+                var idxOnly = _orchestrator.KnownIndex;
+                var knownPage = idxOnly?.Search(q, offset: offset, limit: limit);
+                reply = Reply.Json(new
+                {
+                    packs = Array.Empty<LockedPack>(),
+                    containers = lockedScan?.Containers ?? [],
+                    summary = lockedScan?.Summary,
+                    metadata = idxOnly?.Metadata,
+                    knownNames = knownPage != null
+                        ? new Page<KnownName>(knownPage.Total, knownPage.Items.Select(i => new KnownName(i.ContainerName, i.PackagePath)).ToArray())
+                        : GameLibrary.KnownLockedNames(_orchestrator.Settings.OutputDir, q, offset, limit),
+                });
+                return true;
+        }
+
+        reply = default!;
+        return false;
+    }
+
+    private Reply RunGameRoute(GameServices s, Request request, string route)
     {
         string? Text(string name) => request.Query.GetValueOrDefault(name) is { Length: > 0 } v ? v : null;
         string Need(string name) => Text(name) ?? throw new ArgumentException($"missing parameter: {name}");
@@ -58,10 +344,42 @@ internal sealed class Backend : IDisposable
         switch (request.Method, route)
         {
             case ("GET", "status"):
-                return Reply.Json(new { ready = true, gameDir = s.Library.GameDir, version = s.Library.Version, counts = s.Library.Counts });
+                var st = _orchestrator.GetStatus();
+                return Reply.Json(new
+                {
+                    ready = true,
+                    gameDir = s.Library.GameDir,
+                    version = s.Library.Version,
+                    counts = s.Library.Counts,
+                    pipelineState = st.State.ToString(),
+                    hasMainKey = st.HasMainKey,
+                    hasKnownIndex = st.HasKnownIndex,
+                });
+
             case ("GET", "files"): return Reply.Json(s.Library.Search(q, Text("ext"), Text("dir"), Number("patch"), offset, limit));
+
             case ("GET", "locked"):
-                return Reply.Json(new { packs = s.Library.SearchLocked(q), knownNames = GameLibrary.KnownLockedNames(s.Settings.OutputDir, q, 0, 5000) });
+                var scan = _orchestrator.ScanResult;
+                var idx = _orchestrator.KnownIndex;
+                Page<KnownName>? knownPage = null;
+                if (idx != null)
+                {
+                    var p = idx.Search(q, offset: offset, limit: Math.Min(limit, 5000));
+                    knownPage = new Page<KnownName>(p.Total, p.Items.Select(x => new KnownName(x.ContainerName, x.PackagePath)).ToArray());
+                }
+                else
+                {
+                    knownPage = GameLibrary.KnownLockedNames(s.Settings.OutputDir, q, offset, limit);
+                }
+                return Reply.Json(new
+                {
+                    packs = s.Library.SearchLocked(q),
+                    knownNames = knownPage,
+                    containers = scan?.Containers ?? [],
+                    summary = scan?.Summary,
+                    metadata = idx?.Metadata,
+                });
+
             case ("GET", "raw"): return Reply.Bytes(s.Library.Read(Need("path"), Number("patch")));
             case ("POST", "export"):
                 var export = Body<ExportRequest>();
@@ -101,8 +419,6 @@ internal sealed class Backend : IDisposable
                 return Reply.Json(s.Audio.SequenceCues(sequence, events.Select(e => new SequenceEvent(e.Time, e.Id)).ToArray(), start, fps,
                     Text("voice"), Text("text") ?? s.Settings.Language));
 
-            case ("GET", "settings"): return Reply.Json(s.Settings.View());
-            case ("PUT", "settings"): return Reply.Json(s.Settings.Update(new SettingsUpdate(Body<LanguageChange>().Language)));
             case ("POST", "cache/clear"): return Reply.Json(new { freedBytes = s.Media.ClearCache() + s.Audio.ClearCache() });
 
             case ("GET", "poses") when Text("name") is { } name:
@@ -115,6 +431,18 @@ internal sealed class Backend : IDisposable
         return Reply.Error(404, $"no such route: {request.Method} {route}");
     }
 
+    private static void Reveal(string outputDir, string? path)
+    {
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(outputDir));
+        var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(string.IsNullOrEmpty(path) ? root : path));
+        if (!full.Equals(root, StringComparison.OrdinalIgnoreCase) && !full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("only files in the export folder can be shown");
+        if (full == root) Directory.CreateDirectory(root);
+        else if (!File.Exists(full) && !Directory.Exists(full)) throw new FileNotFoundException("the exported file is no longer there");
+        var arguments = File.Exists(full) ? $"/select,\"{full}\"" : $"\"{full}\"";
+        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", arguments) { UseShellExecute = false })?.Dispose();
+    }
+
     private static object TextPage(TableService tables, string lang, string? q, int offset, int limit)
     {
         var page = tables.Text(lang, q, offset, limit);
@@ -122,8 +450,41 @@ internal sealed class Backend : IDisposable
         return new { name = lang, schema = "", columns = new[] { Column("table", "string"), Column("id", "uint64"), Column("text", "string") }, total = page.Total, rows = page.Items };
     }
 
-    public void Dispose()
+    public void Dispose() => _orchestrator.Dispose();
+
+    private sealed class HostAdapters(Backend owner) : IPipelineHostAdapters
     {
-        if (_services.IsCompletedSuccessfully) _services.Result.Library.Dispose();
+        public IMediaConverterBridge CreateMediaBridge(GameLibrary library, DeducerSettings settings)
+        {
+            var services = owner.CurrentServices();
+            if (services != null && ReferenceEquals(services.Library, library))
+                return new MediaConverterBridge(services.Media);
+            var media = new MediaService(library.Provider, settings.CacheDir, settings.GameDir);
+            return new MediaConverterBridge(media);
+        }
+
+        public void OnLibraryReady(DeducerSettings settings, GameLibrary library)
+        {
+            var services = GameServices.FromLibrary(
+                settings,
+                library,
+                owner._orchestrator.KnownIndex,
+                owner._orchestrator.ScanResult,
+                owner._orchestrator.DiagnosePackage);
+            lock (owner._servicesGate)
+            {
+                owner._services = services;
+            }
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    services.Media.Models(limit: 1);
+                    services.Media.Anims(limit: 1);
+                    services.Audio.Warm();
+                }
+                catch (Exception) { }
+            });
+        }
     }
 }

@@ -7,6 +7,7 @@
 - A Sound page lists Wwise events with their files and voice lines in every language, each playable.
 - `.wem` is decoded by vgmstream (`audio_decoder`) and cached in `cache/audio`.
 - Sound in locked packs shows as dashed bars and is counted, not hidden.
+- After an export, a button opens Explorer at the saved file (in the message and beside the glTF button); Settings can open the export folder.
 
 ## 0.2.0 (2026-12-04)
 

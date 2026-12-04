@@ -302,6 +302,12 @@ public sealed class SequenceReader(ISequenceSource source)
         {
             var package = Packages.PackageName(objectPath);
             if (_missing.Any(m => m.Path == package)) return;
+            var diag = source.Diagnose(package);
+            if (diag != null)
+            {
+                _missing.Add(new SequenceMissing(package, diag.Reason, diag.Status, diag.Container, diag.Detail));
+                return;
+            }
             _missing.Add(new SequenceMissing(package, source.State(package) == PackageState.Locked ? "locked" : "notFound"));
         }
 

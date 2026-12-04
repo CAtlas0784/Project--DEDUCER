@@ -108,7 +108,8 @@ internal sealed class SelfTest
     /// <summary>Every page, with the first entry of each list. Holds no game names.</summary>
     private const string Tour = """
         log(await api('status'));
-        for(const id of ['files','locked','tables','patches','protocol','settings']){await page(id);await shot('page-'+id)}
+        log(await api('pipeline/status'));
+        for(const id of ['home','library','locked','diagnostics','files','tables','patches','protocol','settings']){await page(id);await shot('page-'+id)}
         for(const [id,route,kind] of [['models','models','skeletal'],['models','models','static'],['timeline','sequences',''],['videos','videos','']]){
           const list=await api(route,{kind,limit:1}), first=(list.items??list)[0];
           if(!first){log('empty '+route);continue}

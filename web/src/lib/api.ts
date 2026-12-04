@@ -2,11 +2,279 @@ export type Patch = { patch: number; version: string; package: string }
 export type Page<T> = { total: number; items: T[] }
 export type FileItem = { path: string; size: number; ext: string; patches: Patch[] }
 export type Status = {
-  ready: boolean; gameDir: string; version: string; error?: string
+  ready: boolean; gameDir: string; version: string; error?: string | null
+  pipelineState?: PipelineState; hasMainKey?: boolean; hasKnownIndex?: boolean
   counts: { paks: number; utocs: number; lockedPaks: number; lockedUtocs: number; files: number }
 }
+
+export type AssetAvailabilityStatus =
+  | 'KNOWN_PATH_ONLY'
+  | 'INDEX_READABLE'
+  | 'KEY_MISSING'
+  | 'INDEX_LOCKED'
+  | 'PAYLOAD_READABLE'
+  | 'EXTRACTED_UNVERIFIED'
+  | 'EXTRACTED_VERIFIED'
+  | 'FILE_MISSING'
+  | 'UNSUPPORTED_FORMAT'
+  | 'CORRUPTED'
+  | 'UNRESOLVED_HASH'
+  | 'ERROR'
+  | 'UNKNOWN'
+
+export type KeyStatus =
+  | 'NOT_REQUIRED'
+  | 'KEY_FOUND_UNVALIDATED'
+  | 'KEY_VALIDATED'
+  | 'KEY_MISSING'
+  | 'KEY_INVALID'
+  | 'KEY_SOURCE_UNAVAILABLE'
+  | 'KEY_VALIDATION_UNKNOWN'
+
+export type ContainerIndexStatus = 'READABLE' | 'LOCKED' | 'PARTIAL_METADATA' | 'FILE_MISSING' | 'UNSUPPORTED_FORMAT' | 'CORRUPTED' | 'UNKNOWN' | 'ERROR'
+export type ContainerPayloadStatus = 'READABLE' | 'LOCKED' | 'FILE_MISSING' | 'UNSUPPORTED_FORMAT' | 'CORRUPTED' | 'UNKNOWN' | 'ERROR'
+export type ContainerExtractionStatus = 'NOT_STARTED' | 'IN_PROGRESS' | 'EXTRACTED_VERIFIED' | 'EXTRACTED_UNVERIFIED' | 'PARTIAL' | 'BLOCKED' | 'FAILED'
+export type ContainerFileType = 'Pak' | 'UtocUcas' | 'Unknown'
+
+export type ContainerRecord = {
+  containerName: string
+  containerPath?: string | null
+  packageFolder: string
+  category: string
+  fileType: ContainerFileType
+  companionFiles: string[]
+  fileSizeBytes?: number | null
+  lastModifiedUtc?: string | null
+  fingerprint: string
+  keyGuid?: string | null
+  isEncrypted: boolean
+  keySource: string
+  keyStatus: KeyStatus
+  indexStatus: ContainerIndexStatus
+  payloadStatus: ContainerPayloadStatus
+  extractionStatus: ContainerExtractionStatus
+  packageCount?: number | null
+  fileCount?: number | null
+  knownPathCount: number
+  extractedCount: number
+  verifiedCount: number
+  sourceBuild?: string | null
+  scannedAt: string
+  evidence: string[]
+  error?: string | null
+}
+
+export type ContainerScanSummary = {
+  totalContainers: number
+  readableContainers: number
+  waitingForKeyContainers: number
+  lockedPakContainers: number
+  lockedUtocContainers: number
+  missingFileContainers: number
+  errorContainers: number
+  totalBytes: number
+  readableBytes: number
+  lockedBytes: number
+  knownIndexUniqueContainers: number
+  knownIndexTotalPaths: number
+  gameBuild?: string | null
+  scannedAt: string
+}
+
+export type KnownAssetRecord = {
+  id: string
+  containerName: string
+  packagePath: string
+  normalizedPath: string
+  assetName: string
+  folderPrefix: string
+  category: string
+  categoryInferred: boolean
+  evidenceSource: string
+  sourceBuild: string
+  status: AssetAvailabilityStatus
+  statusReason: string
+}
+
+export type KnownAssetMetadata = {
+  sourceFilename: string
+  sourcePath: string
+  fileSha256: string
+  sourceBuild: string
+  reportDate: string
+  importedAt: string
+  totalRows: number
+  validRows: number
+  uniqueContainers: number
+  uniquePackagePaths: number
+  duplicateRows: number
+  invalidRows: number
+  invalidRowSamples: { lineNumber: number; reason: string }[]
+  versionMismatch: boolean
+  liveGameBuild?: string | null
+  mismatchWarning?: string | null
+}
+
+export type KnownAssetFacets = {
+  containers: { name: string; count: number }[]
+  categories: { name: string; count: number }[]
+  statuses: { status: AssetAvailabilityStatus; count: number }[]
+}
+
+export type KnownAssetPage = {
+  loaded: boolean
+  total: number
+  items: KnownAssetRecord[]
+  metadata?: KnownAssetMetadata | null
+  facets?: KnownAssetFacets | null
+}
+
+export type KnownAssetImportPreview = {
+  canImport: boolean
+  fatalError?: string | null
+  metadata: KnownAssetMetadata
+  hasExistingIndex: boolean
+  existingSourceBuild?: string | null
+  existingRecordCount: number
+  requiresConfirmation: boolean
+}
+
+export type KeyMappingSummary = {
+  guid: string
+  formattedGuid: string
+  sourceName: string
+  status: KeyStatus
+  statusReason?: string | null
+  containerNames: string[]
+  addedAt?: string | null
+  removable: boolean
+}
+
+export type KeyDiscoveryIssue = { sourceName: string; status: KeyStatus; message: string }
+export type KeyImportResult = { importedCount: number; importedGuids: string[]; errors: string[] }
+
+export type PipelineState =
+  | 'IDLE'
+  | 'PREFLIGHT'
+  | 'DETECTING_GAME'
+  | 'SCANNING_CONTAINERS'
+  | 'LOADING_INDEX'
+  | 'DISCOVERING_KEYS'
+  | 'VALIDATING_KEYS'
+  | 'PLANNING'
+  | 'DECRYPTING_INDEX'
+  | 'EXTRACTING'
+  | 'VERIFYING'
+  | 'COMPLETED'
+  | 'PARTIAL_COMPLETED'
+  | 'WAITING_FOR_INPUT'
+  | 'PAUSED'
+  | 'CANCELLED'
+  | 'FAILED'
+
+export type ExtractScope = 'Core' | 'Full'
+
+export type PipelineStatus = {
+  state: PipelineState
+  headlineTh: string
+  headlineEn: string
+  detailTh: string
+  detailEn: string
+  waitingReason?: string | null
+  autoProcessOnLaunch: boolean
+  autoExtractAllOnLaunch: boolean
+  extractScope: ExtractScope
+  done: number
+  total: number
+  currentItem: string
+  bytesProcessed: number
+  containersScanned: number
+  containersTotal: number
+  containersReadable: number
+  containersWaitingForKey: number
+  containersMissingFile: number
+  containersError: number
+  knownPathsTotal: number
+  assetsDiscovered: number
+  assetsExtracted: number
+  assetsVerified: number
+  assetsFailed: number
+  outputBytes: number
+  freeDiskBytes: number
+  minimumDiskBytes: number
+  gameDir: string
+  gameDirSource: string
+  gameBuild: string
+  hasMainKey: boolean
+  hasKnownIndex: boolean
+  knownIndexVersionMismatch: boolean
+  knownIndexWarning?: string | null
+  outputFolder: string
+  blockers: string[]
+  recentLogs: string[]
+  runId: string
+  startedAt: string
+  updatedAt: string
+}
+
+export type PipelineHistoryEntry = {
+  runId: string
+  build: string
+  scope: ExtractScope
+  startedAt: string
+  finishedAt: string
+  finalState: PipelineState
+  containersScanned: number
+  containersReadable: number
+  containersWaitingForKey: number
+  assetsDiscovered: number
+  assetsExtracted: number
+  assetsVerified: number
+  assetsFailed: number
+  outputBytes: number
+  summaryMessage: string
+}
+
+export type ExtractedAssetRecord = {
+  sourcePath: string
+  outputPath: string
+  fullOutputPath: string
+  category: string
+  format: string
+  sizeBytes: number
+  sha256: string
+  sourceFingerprint: string
+  status: AssetAvailabilityStatus
+  verificationReason: string
+  extractedAt: string
+  attempts: number
+}
+
+export type FailedExtractionItem = {
+  sourcePath: string
+  format: string
+  error: string
+  attempts: number
+  failedAt: string
+}
+
+export type ExtractedLibraryResponse = {
+  total: number
+  items: ExtractedAssetRecord[]
+  verifiedCount: number
+  unverifiedCount: number
+  failedCount: number
+  outputFolder: string
+}
+
 export type LockedPack = { name: string; package: string; category: string; bytes: number; packages: number }
-export type Locked = { packs: LockedPack[]; knownNames?: Page<{ pack: string; name: string }> | null }
+export type Locked = {
+  packs: LockedPack[]
+  knownNames?: Page<{ pack: string; name: string }> | null
+  containers?: ContainerRecord[]
+  summary?: ContainerScanSummary | null
+  metadata?: KnownAssetMetadata | null
+}
 export type Row = Record<string, unknown>
 export type TableItem = { path: string; name: string; patches: Patch[] }
 export type TableData = { name: string; schema: string; columns: { name: string; type: string; repeated: boolean; comment?: string }[]; total: number; rows: Row[]; unknownFields?: number }
@@ -27,7 +295,10 @@ export type PartRole = 'body' | 'face' | 'hair' | 'hat' | 'other'
 export type CharacterInfo = { parts: { path: string; role: PartRole }[]; skeleton: string }
 export type AnimItem = { path: string; name: string; duration: number; frames: number; additive: 'none' | 'local' | 'mesh' | boolean | null }
 export type VideoItem = { path: string; name?: string; size?: number; encrypted?: boolean }
-export type Settings = { language: 'th' | 'en'; outputDir: string; cacheDir: string; cacheBytes: number }
+export type Settings = {
+  language: 'th' | 'en'; outputDir: string; cacheDir: string; cacheBytes: number
+  gameDir?: string; autoProcessOnLaunch?: boolean; autoExtractAllOnLaunch?: boolean; maxConcurrency?: number
+}
 export type Key = { t: number; v: number | boolean; interp?: string }
 export type Section = {
   start: number; end: number; anim?: string | null; model?: string | null; binding?: string | null; sequence?: string | null
@@ -35,16 +306,18 @@ export type Section = {
 }
 export type Track = { id: string; binding?: string | null; type: string; rawType: string; name: string; sections: Section[] }
 export type Binding = { id: string; name: string; kind: 'actor' | 'camera' | 'spawnable'; model?: string | null; missing?: boolean | string | null; assemble?: boolean }
+export type SequenceMissing = { path: string; reason: string; status?: string | null; container?: string | null; detail?: string | null }
 export type Sequence = {
   path: string; name: string; fps: number; start: number; end: number
-  bindings: Binding[]; tracks: Track[]; missing: { path: string; reason: string }[]
+  bindings: Binding[]; tracks: Track[]; missing: SequenceMissing[]
 }
 export type AudioCue = {
   time: number; duration: number; kind: 'voice' | 'sound' | 'music'; label: string; text?: string | null
   path?: string | null; readable: boolean; approximate: boolean; how: string
+  status?: string | null; container?: string | null; reason?: string | null
 }
 export type CueSheet = { scenario?: string | null; candidates: string[]; voice: string; voices: string[]; timing: Record<string, number>; cues: AudioCue[] }
-export type AudioMedia = { path: string; name: string; readable: boolean }
+export type AudioMedia = { path: string; name: string; readable: boolean; status?: string | null; container?: string | null; reason?: string | null }
 export type AudioEventItem = { path: string; name: string; group: string; duration: number; media: AudioMedia[] }
 export type VoiceLine = { plotId: number; scenario: string; variant: string; files: Record<string, string | null> }
 export type PoseData = {

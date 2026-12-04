@@ -29,8 +29,9 @@ public sealed class MediaService
     private readonly AssetIndex _index;
     private readonly DiskCache _cache;
     private readonly Lazy<Dictionary<string, string>> _modelNames;
+    private readonly Func<string, PackageDiagnostic?>? _diagnose;
 
-    public MediaService(DefaultFileProvider provider, string cacheDir, string gameDir)
+    public MediaService(DefaultFileProvider provider, string cacheDir, string gameDir, Func<string, PackageDiagnostic?>? diagnose = null)
     {
         _packages = new Packages(provider);
         _materials = new MaterialReader(_packages);
@@ -41,6 +42,7 @@ public sealed class MediaService
         _index = new AssetIndex(_packages, _cache);
         _modelNames = new(() => _index.Models.GroupBy(m => m.Name, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() == 1)
             .ToDictionary(g => g.Key, g => g.First().Path, StringComparer.OrdinalIgnoreCase));
+        _diagnose = diagnose;
     }
 
     /// <summary><c>GET models</c>. The first call on a new game version scans all packages.</summary>
@@ -137,6 +139,26 @@ public sealed class MediaService
         catch (Exception) { return null; }
     }
 
+    public bool IsTexture(string path)
+    {
+        try
+        {
+            var names = _packages.ClassNames(_packages.File(path));
+            return names.Contains("Texture2D") || names.Contains("TextureCube");
+        }
+        catch (Exception) { return false; }
+    }
+
+    public bool IsModel(string path)
+    {
+        try
+        {
+            var names = _packages.ClassNames(_packages.File(path));
+            return names.Contains("SkeletalMesh") || names.Contains("StaticMesh");
+        }
+        catch (Exception) { return false; }
+    }
+
     private UTexture ReadTexture(string path) => _packages.First<UTexture>(path) ?? throw new TextureException("no texture in the package");
     private string Canonical(string path) => _packages.File(path).Path;
     private bool IsSkeletal(string path) => _packages.ClassNames(_packages.File(path)).Contains("SkeletalMesh");
@@ -157,5 +179,7 @@ public sealed class MediaService
         public PackageState State(string objectPath) => media._packages.State(objectPath);
         public string? FilePath(string objectPath) => media._packages.FilePath(objectPath);
         public string? ModelByName(string name) => media._modelNames.Value.GetValueOrDefault(name);
+        public PackageDiagnostic? Diagnose(string objectPath) => media._diagnose?.Invoke(objectOrPath(objectPath));
+        private static string objectOrPath(string p) => p;
     }
 }

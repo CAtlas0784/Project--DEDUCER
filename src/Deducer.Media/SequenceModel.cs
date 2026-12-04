@@ -10,8 +10,10 @@ public sealed record SequenceKey(double T, double V, string Interp);
 /// <param name="Assemble">False when the parts of this character are separate bindings, so no other parts must be added.</param>
 public sealed record SequenceBinding(string Id, string Name, string Kind, string? Parent, string? Model, string? ModelSource, string? Missing, bool Assemble);
 
-/// <param name="Reason"><c>locked</c> or <c>notFound</c>.</param>
-public sealed record SequenceMissing(string Path, string Reason);
+public sealed record PackageDiagnostic(string Reason, string? Status = null, string? Container = null, string? Detail = null);
+
+/// <param name="Reason"><c>locked</c>, <c>knownPathOnly</c> or <c>notFound</c>.</param>
+public sealed record SequenceMissing(string Path, string Reason, string? Status = null, string? Container = null, string? Detail = null);
 
 public sealed class SequenceSection
 {
@@ -43,4 +45,5 @@ public interface ISequenceSource
     string? FilePath(string objectPath);
     /// <summary>A model whose file name matches, or null.</summary>
     string? ModelByName(string name);
+    PackageDiagnostic? Diagnose(string objectPath) => null;
 }

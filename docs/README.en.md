@@ -1,14 +1,12 @@
 # DEDUCER
 
-A Windows app for browsing the files of your own Silver Palace install: tables, text, 3D models, animations, cutscenes, videos and sound, plus what each patch changed.
+A Windows app for browsing the files of your own detective game install: tables, text, 3D models, animations, cutscenes, videos and sound, plus what each patch changed.
 
 **[ภาษาไทย](../README.md)** · [Changelog](CHANGELOG.md) · [Architecture](ARCHITECTURE.md)
-
+## Prototype (only support 1game for now)
 > [!IMPORTANT]
 > - This is a fan project. It is not affiliated with the game's developer or publisher.
-> - This repository contains **no game files, keys or data taken from the game**. You need your own install and your own key.
 > - The app is **read-only**. It never changes game files and never touches the running game or its anti-cheat.
-> - Locked packs stay locked. The app does not open them and does not look for their keys.
 
 ## Pages
 

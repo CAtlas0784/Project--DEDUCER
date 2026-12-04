@@ -49,7 +49,22 @@ const languages: Record<string, string> = { th: 'ข้อความ', en: 'Te
 const proto = 'syntax = "proto2";\n\nmessage LoginReq {\n  optional string token = 1;\n}\n'
 const commands = Array.from({ length: 400 }, (_, i) => ({ id: 1000 + i, name: i ? `CMD_DEMO_${i}` : 'CMD_LOGIN', direction: i % 2 ? 'S2C' : 'C2S', comment: `demo ${i}`, message: i ? null : 'LoginReq', match: null }))
 const poses = new Map<string, { model: string; name: string; saved: string; pose: unknown }>()
-let settings = { language: 'th', outputDir: 'D:/out', cacheDir: 'D:/cache', cacheBytes: 123456789 }
+let settings = {
+  language: 'th', outputDir: 'D:/out', cacheDir: 'D:/cache', cacheBytes: 123456789,
+  gameDir: 'D:/Mock', autoProcessOnLaunch: true, autoExtractAllOnLaunch: false, maxConcurrency: 4,
+}
+let pipelineState: string = 'PARTIAL_COMPLETED'
+const mockKnown = [
+  { id: 'k1', containerName: 'pakchunk1000-ChineseChapter000-WindowsClient', packagePath: '/Game/ArtRes/ScenarioRes/ZH/Chapter000/Act001/Sec001/Cut005/Munin/PlotLip/DT_C_C_30092_PlotLip', normalizedPath: '/game/artres/scenariores/zh/chapter000/act001/sec001/cut005/munin/plotlip/dt_c_c_30092_plotlip', assetName: 'DT_C_C_30092_PlotLip', folderPrefix: '/Game/ArtRes/ScenarioRes/ZH/Chapter000/Act001/Sec001/Cut005/Munin/PlotLip', category: 'Scenario', categoryInferred: true, evidenceSource: 'locked_known_names.tsv', sourceBuild: '1.0.3', status: 'KEY_MISSING', statusReason: 'Matched package hash from TSV; payload not inspected' },
+  { id: 'k2', containerName: 'pakchunk22-ArtResSeqRes-WindowsClient', packagePath: '/Game/ArtRes/SeqRes/Chapter001/LS_Demo_MainSeq', normalizedPath: '/game/artres/seqres/chapter001/ls_demo_mainseq', assetName: 'LS_Demo_MainSeq', folderPrefix: '/Game/ArtRes/SeqRes/Chapter001', category: 'Sequence', categoryInferred: true, evidenceSource: 'locked_known_names.tsv', sourceBuild: '1.0.3', status: 'KNOWN_PATH_ONLY', statusReason: 'Matched package hash from TSV; payload not inspected' },
+]
+const mockContainers = [
+  { containerName: 'pakchunk0-WindowsClient', containerPath: 'D:/Mock/SilverPalace/Content/Paks/pakchunk0-WindowsClient', packageFolder: 'Base-1.0.3', category: 'Base', fileType: 'Pak', companionFiles: ['pakchunk0-WindowsClient.pak'], fileSizeBytes: 51200000, lastModifiedUtc: '2026-12-03T00:00:00Z', fingerprint: 'fp0', keyGuid: '00000000-00000000-00000000-00000000', isEncrypted: true, keySource: 'Settings (config/settings.json)', keyStatus: 'KEY_VALIDATED', indexStatus: 'READABLE', payloadStatus: 'READABLE', extractionStatus: 'EXTRACTED_VERIFIED', packageCount: null, fileCount: 6012, knownPathCount: 0, extractedCount: 12, verifiedCount: 12, sourceBuild: '1.0.3', scannedAt: '2026-12-03T00:00:00Z', evidence: ['Authorized key validated; mounted 6012 files'], error: null },
+  { containerName: 'pakchunk1000-ChineseChapter000-WindowsClient', containerPath: 'D:/Mock/SilverPalace/Content/Paks/pakchunk1000-ChineseChapter000-WindowsClient', packageFolder: 'Chapter000', category: 'Chapter000', fileType: 'UtocUcas', companionFiles: ['pakchunk1000-ChineseChapter000-WindowsClient.utoc', 'pakchunk1000-ChineseChapter000-WindowsClient.ucas'], fileSizeBytes: 24000000, lastModifiedUtc: '2026-12-03T00:00:00Z', fingerprint: 'fp1', keyGuid: '11111111-22222222-33333333-44444444', isEncrypted: true, keySource: 'None', keyStatus: 'KEY_MISSING', indexStatus: 'PARTIAL_METADATA', payloadStatus: 'LOCKED', extractionStatus: 'BLOCKED', packageCount: 42, fileCount: null, knownPathCount: 1, extractedCount: 0, verifiedCount: 0, sourceBuild: '1.0.3', scannedAt: '2026-12-03T00:00:00Z', evidence: ['Unencrypted TOC chunk header lists 42 export bundle entries', 'Encrypted with GUID 11111111-22222222-33333333-44444444; no authorized key available'], error: null },
+]
+const mockExtracted = [
+  { sourcePath: 'Mock/Data/item.data', outputPath: 'Tables/Mock/Data/item.data.json', fullOutputPath: 'D:/out/Library/SilverPalace/1.0.3/Extracted/Tables/Mock/Data/item.data.json', category: 'Tables', format: 'json', sizeBytes: 4096, sha256: 'abc123', sourceFingerprint: '0|4096|pak0', status: 'EXTRACTED_VERIFIED', verificationReason: 'Output exists, non-empty, and parsed cleanly as JSON', extractedAt: '2026-12-04T00:00:00Z', attempts: 1 },
+]
 
 function page<T>(list: T[], q: URLSearchParams, text: (item: T) => string) {
   const word = q.get('q')?.toLowerCase(), hits = word ? list.filter((x) => text(x).toLowerCase().includes(word)) : list
@@ -64,7 +79,44 @@ function tablePage(list: object[], q: URLSearchParams, cols: Column[], title: st
 
 type Handler = (q: URLSearchParams, body: any, method: string) => unknown
 const routes: Record<string, Handler> = {
-  status: () => ({ ready: true, gameDir: 'D:/Mock', version: '1.0.3', counts: { paks: 3, utocs: 4, lockedPaks: 2, lockedUtocs: 1, files: files.length } }),
+  status: () => ({ ready: true, gameDir: 'D:/Mock', version: '1.0.3', pipelineState, hasMainKey: true, hasKnownIndex: true, counts: { paks: 3, utocs: 4, lockedPaks: 2, lockedUtocs: 1, files: files.length } }),
+  'pipeline/status': () => ({
+    state: pipelineState, headlineTh: 'เสร็จแล้ว (มีบางรายการที่ยังเปิดไม่ได้ เพราะไม่มีคีย์ที่ใช้ได้)', headlineEn: 'Finished with locked items awaiting authorized keys',
+    detailTh: 'เปิดได้ 1 ชุด · รอคีย์ 1 ชุด', detailEn: 'Readable: 1 · Waiting for key: 1', waitingReason: null,
+    autoProcessOnLaunch: settings.autoProcessOnLaunch, autoExtractAllOnLaunch: settings.autoExtractAllOnLaunch, extractScope: 'Core',
+    done: 1, total: 1, currentItem: '', bytesProcessed: 4096, containersScanned: 2, containersTotal: 2, containersReadable: 1, containersWaitingForKey: 1,
+    containersMissingFile: 0, containersError: 0, knownPathsTotal: mockKnown.length, assetsDiscovered: files.length + mockKnown.length,
+    assetsExtracted: mockExtracted.length, assetsVerified: mockExtracted.length, assetsFailed: 0, outputBytes: 4096, freeDiskBytes: 50e9, minimumDiskBytes: 128e6,
+    gameDir: settings.gameDir, gameDirSource: 'SavedSetting', gameBuild: '1.0.3', hasMainKey: true, hasKnownIndex: true, knownIndexVersionMismatch: false,
+    knownIndexWarning: null, outputFolder: 'D:/out/Library/SilverPalace/1.0.3', blockers: [], recentLogs: ['[mock] Pipeline ready'], runId: 'mock1',
+    startedAt: '2026-12-04T00:00:00Z', updatedAt: '2026-12-04T00:00:00Z',
+  }),
+  'pipeline/start': () => { pipelineState = 'PARTIAL_COMPLETED'; return routes['pipeline/status'](new URLSearchParams(), {}, 'GET') },
+  'pipeline/pause': () => { pipelineState = 'PAUSED'; return routes['pipeline/status'](new URLSearchParams(), {}, 'GET') },
+  'pipeline/resume': () => { pipelineState = 'PARTIAL_COMPLETED'; return routes['pipeline/status'](new URLSearchParams(), {}, 'GET') },
+  'pipeline/cancel': () => { pipelineState = 'CANCELLED'; return routes['pipeline/status'](new URLSearchParams(), {}, 'GET') },
+  'pipeline/retry': () => routes['pipeline/status'](new URLSearchParams(), {}, 'GET'),
+  'pipeline/history': () => [],
+  'pipeline/logs': () => ['[mock] Pipeline ready'],
+  'pipeline/report': () => ({ jsonPath: 'D:/out/Library/SilverPalace/1.0.3/Reports/diagnostic_report.json', markdownPath: 'D:/out/Library/SilverPalace/1.0.3/Reports/diagnostic_report.md' }),
+  'system/pick-folder': () => ({ path: 'D:/Mock' }),
+  'system/pick-file': () => ({ path: 'D:/Mock/locked_known_names.tsv' }),
+  'system/detect-game': () => ({ candidates: [{ path: 'D:/Mock', source: 'Mock', version: '1.0.3', valid: true }], current: settings.gameDir }),
+  'system/clear-library': () => ({ freedBytes: 4096 }),
+  reveal: () => ({ shown: true }),
+  'known-assets/meta': () => ({
+    loaded: true,
+    metadata: { sourceFilename: 'locked_known_names.tsv', sourcePath: 'D:/Mock/locked_known_names.tsv', fileSha256: 'mocksha', sourceBuild: '1.0.3', reportDate: '2026-12-03', importedAt: '2026-12-04T00:00:00Z', totalRows: mockKnown.length, validRows: mockKnown.length, uniqueContainers: 2, uniquePackagePaths: mockKnown.length, duplicateRows: 0, invalidRows: 0, invalidRowSamples: [], versionMismatch: false, liveGameBuild: '1.0.3', mismatchWarning: null },
+    facets: { containers: [{ name: 'pakchunk1000-ChineseChapter000-WindowsClient', count: 1 }, { name: 'pakchunk22-ArtResSeqRes-WindowsClient', count: 1 }], categories: [{ name: 'Scenario', count: 1 }, { name: 'Sequence', count: 1 }], statuses: [{ status: 'KEY_MISSING', count: 1 }, { status: 'KNOWN_PATH_ONLY', count: 1 }] },
+  }),
+  'known-assets': (q) => ({ loaded: true, ...page(mockKnown.filter((k) => (!q.get('category') || k.category === q.get('category')) && (!q.get('container') || k.containerName === q.get('container')) && (!q.get('status') || k.status === q.get('status'))), q, (k) => `${k.packagePath} ${k.containerName}`), metadata: (routes['known-assets/meta'](new URLSearchParams(), {}, 'GET') as any).metadata, facets: (routes['known-assets/meta'](new URLSearchParams(), {}, 'GET') as any).facets }),
+  'known-assets/analyze': () => ({ canImport: true, fatalError: null, metadata: (routes['known-assets/meta'](new URLSearchParams(), {}, 'GET') as any).metadata, hasExistingIndex: true, existingSourceBuild: '1.0.3', existingRecordCount: mockKnown.length, requiresConfirmation: false }),
+  'known-assets/import': () => routes['known-assets/analyze'](new URLSearchParams(), {}, 'POST'),
+  containers: (q) => ({ summary: { totalContainers: 2, readableContainers: 1, waitingForKeyContainers: 1, lockedPakContainers: 0, lockedUtocContainers: 1, missingFileContainers: 0, errorContainers: 0, totalBytes: 75200000, readableBytes: 51200000, lockedBytes: 24000000, knownIndexUniqueContainers: 2, knownIndexTotalPaths: 2, gameBuild: '1.0.3', scannedAt: '2026-12-04T00:00:00Z' }, ...page(mockContainers, q, (c) => `${c.containerName} ${c.keyGuid ?? ''}`) }),
+  keys: () => ({ mappings: [{ guid: '00000000000000000000000000000000', formattedGuid: '00000000-00000000-00000000-00000000', sourceName: 'Settings (config/settings.json)', status: 'KEY_VALIDATED', statusReason: 'Validated against container header', containerNames: ['pakchunk0-WindowsClient'], addedAt: null, removable: false }], issues: [] }),
+  'keys/import': () => ({ importedCount: 1, importedGuids: ['11111111222222223333333344444444'], errors: [] }),
+  'library/extracted': (q) => ({ ...page(mockExtracted, q, (e) => `${e.sourcePath} ${e.outputPath}`), verifiedCount: 1, unverifiedCount: 0, failedCount: 0, outputFolder: 'D:/out/Library/SilverPalace/1.0.3/Extracted' }),
+  'library/failed': () => ({ total: 0, items: [] }),
   files: (q) => page(files.filter((f) => (!q.get('ext') || f.ext === q.get('ext')) && f.path.startsWith(q.get('dir') ?? '')
     && (!q.get('patch') || f.patches.some((p) => p.patch === Number(q.get('patch'))))), q, (f) => f.path),
   locked: (q) => ({

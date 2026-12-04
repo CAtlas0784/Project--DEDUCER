@@ -8,7 +8,7 @@ using Newtonsoft.Json.Linq;
 
 namespace Deducer.Core.Audio;
 
-public sealed record AudioMedia(string Path, string Name, bool Readable);
+public sealed record AudioMedia(string Path, string Name, bool Readable, string? Status = null, string? Container = null, string? Reason = null);
 
 /// <param name="Duration">Seconds as Wwise reports it; 0 when unknown.</param>
 public sealed record AudioEventItem(string Path, string Name, string Group, double Duration, IReadOnlyList<AudioMedia> Media);
@@ -19,7 +19,7 @@ public sealed record VoiceLine(long PlotId, string Scenario, string Variant, IRe
 /// <param name="Kind"><c>voice</c>, <c>sound</c>, or <c>music</c> (a music state, whose files the game mixes at run time).</param>
 /// <param name="How">Where the time came from: <c>event</c>, <c>trigger</c>, <c>frame</c>, <c>start</c> or <c>after</c>.</param>
 /// <param name="Approximate">The game picks one of several files at run time; this is the first.</param>
-public sealed record AudioCue(double Time, double Duration, string Kind, string Label, string? Text, string? Path, bool Readable, bool Approximate, string How);
+public sealed record AudioCue(double Time, double Duration, string Kind, string Label, string? Text, string? Path, bool Readable, bool Approximate, string How, string? Status = null, string? Container = null, string? Reason = null);
 
 /// <param name="Scenario">The dialogue graph that plays over the sequence or video; null when none is known.</param>
 /// <param name="Timing">How many nodes got a time each way, plus <c>unresolved</c>.</param>
@@ -33,7 +33,7 @@ public sealed record SequenceEvent(double Time, long Id);
 /// Game audio. Sequences hold no sound tracks; the sound comes from the dialogue graph (<c>c_b_*</c> tables for
 /// sequences, <c>c_a_*</c> for videos) whose nodes are started by the sequence's event keys.
 /// </summary>
-public sealed class AudioService(GameLibrary library, TableService tables, WemDecoder decoder)
+public sealed class AudioService(GameLibrary library, TableService tables, WemDecoder decoder, Func<string, string?>? diagnoseMissing = null)
 {
     private const string Content = "SilverPalace/Content/";
     private const string VoiceRoot = Content + "Audio/GeneratedExternalSources/";
@@ -169,7 +169,10 @@ public sealed class AudioService(GameLibrary library, TableService tables, WemDe
                 // The `_h` tables are the other lead's take; their files sit in a per-hero folder.
                 var file = VoiceFile((long)p, g.Suffix != "" ? HeroVariant((long)p, lang) : "", lang);
                 var text = Num(texts.GetValueOrDefault((long)(Num(c, "TextID") ?? -1)), "Text") is { } textId ? TextOf((long)textId, textLang) : null;
-                cues.Add(new AudioCue(w.Time, duration, "voice", $"{(long)p}", text, file ?? ExpectedVoice((long)p, lang), file != null, false, w.How));
+                var voicePath = file ?? ExpectedVoice((long)p, lang);
+                var voiceReason = file == null && voicePath != null ? diagnoseMissing?.Invoke(voicePath) : null;
+                cues.Add(new AudioCue(w.Time, duration, "voice", $"{(long)p}", text, voicePath, file != null, false, w.How,
+                    file != null ? "PAYLOAD_READABLE" : (voiceReason != null ? "KNOWN_OR_LOCKED" : "KEY_MISSING"), null, voiceReason));
             }
             var delays = Nums(a, "AudioAt2DDelayTimes").Length > 0 ? Nums(a, "AudioAt2DDelayTimes") : Nums(c, "AudioAt2DDelayTimes");
             for (var i = 0; i < sfx.Length; i++)
@@ -177,7 +180,7 @@ public sealed class AudioService(GameLibrary library, TableService tables, WemDe
                 if (AudioData().GetValueOrDefault((long)sfx[i]) is not { } eventFile || EventIndex().GetValueOrDefault(eventFile) is not { } ev || ev.Media.Count == 0) continue;
                 var media = ev.Media.FirstOrDefault(m => m.Readable) ?? ev.Media[0];
                 var kind = ev.Name.Contains("_Set_State_", StringComparison.OrdinalIgnoreCase) || ev.Name.Contains("_Mus_", StringComparison.OrdinalIgnoreCase) ? "music" : "sound";
-                cues.Add(new AudioCue(w.Time + (i < delays.Length ? delays[i] : 0), ev.Duration, kind, ev.Name, null, media.Path, media.Readable, ev.Media.Count > 1, w.How));
+                cues.Add(new AudioCue(w.Time + (i < delays.Length ? delays[i] : 0), ev.Duration, kind, ev.Name, null, media.Path, media.Readable, ev.Media.Count > 1, w.How, media.Status, media.Container, media.Reason));
             }
         }
         return new CueSheet(g.Prefix + g.Suffix, names, lang, Voices, timing, cues.OrderBy(c => c.Time).ToArray());
@@ -285,7 +288,13 @@ public sealed class AudioService(GameLibrary library, TableService tables, WemDe
             {
                 if (Export(file.Path) is not { } e) return;
                 var media = e.SelectTokens("$..Media[*].PackagedFile.PathName").Select(p => Content + p).Distinct(StringComparer.OrdinalIgnoreCase)
-                    .Select(p => new AudioMedia(library.Files.ContainsKey(p) ? library.Get(p).Path : p, System.IO.Path.GetFileName(p), library.Files.ContainsKey(p))).ToArray();
+                    .Select(p =>
+                    {
+                        var ok = library.Files.ContainsKey(p);
+                        var resolved = ok ? library.Get(p).Path : p;
+                        var reason = ok ? null : diagnoseMissing?.Invoke(resolved);
+                        return new AudioMedia(resolved, System.IO.Path.GetFileName(p), ok, ok ? "PAYLOAD_READABLE" : "LOCKED_OR_MISSING", null, reason);
+                    }).ToArray();
                 var group = string.Join('/', file.Path.Split('/').SkipWhile(s => s != "Events").Skip(1).SkipLast(1));
                 result[file.Path] = new AudioEventItem(file.Path, file.Name, group, e["MaximumDuration"]?.Value<double>() ?? 0, media);
             }

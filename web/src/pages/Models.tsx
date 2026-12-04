@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { Camera, Download, Grid3x3, Move, Plus, Redo2, RotateCcw, RotateCw, Scaling, Spline, SquareDashed, Undo2 } from 'lucide-react'
+import { Camera, Download, FolderOpen, Grid3x3, Move, Plus, Redo2, RotateCcw, RotateCw, Scaling, Spline, SquareDashed, Undo2 } from 'lucide-react'
 import type { PageProps } from '@/App'
 import { get, type ModelItem, type Page as Paging } from '@/lib/api'
 import { go, useDebounced, usePaged } from '@/lib/hooks'
@@ -135,6 +135,7 @@ function Toolbar({ studio }: { studio: Studio }) {
         {lights.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
       </Select>
       <Button className="ml-auto" disabled={!studio.character} loading={exporter.busy} icon={<Download />} onClick={() => void exporter.run(studio.character!.parts.map((p) => p.path), 'glb', studio.basePath || undefined)}>glTF</Button>
+      {exporter.last && <Button title={t('เปิดโฟลเดอร์ที่เก็บไฟล์ที่ส่งออกล่าสุด', 'Open the folder of the last export')} icon={<FolderOpen />} onClick={() => exporter.reveal()}>{t('เปิดที่เก็บ', 'Show in folder')}</Button>}
       <Button disabled={!studio.character} icon={<Camera />} onClick={() => download(studio.viewport.screenshot(), `${stem(studio.path)}.png`)}>{t('ถ่ายภาพ', 'Screenshot')}</Button>
     </div>
   )

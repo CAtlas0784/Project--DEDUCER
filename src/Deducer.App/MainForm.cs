@@ -21,6 +21,7 @@ internal sealed class MainForm : Form
         Size = new Size(Math.Min((int)(1520 * scale), area.Width * 95 / 100), Math.Min((int)(940 * scale), area.Height * 95 / 100));
         StartPosition = FormStartPosition.CenterScreen;
         Controls.Add(_view);
+        backend.SetPickers(PickFolder, PickFile);
         Load += async (_, _) =>
         {
             try { await Start(); }
@@ -34,6 +35,36 @@ internal sealed class MainForm : Form
     }
 
     protected override bool ShowWithoutActivation => _selfTest != null;
+
+    private string? PickFolder(string? title)
+    {
+        if (_selfTest != null) return null;
+        return Invoke(() =>
+        {
+            using var dialog = new FolderBrowserDialog
+            {
+                Description = string.IsNullOrWhiteSpace(title) ? "Select Silver Palace installation folder" : title,
+                UseDescriptionForTitle = true,
+                ShowNewFolderButton = false,
+            };
+            return dialog.ShowDialog(this) == DialogResult.OK ? dialog.SelectedPath : null;
+        });
+    }
+
+    private string? PickFile(string? title, string? filter)
+    {
+        if (_selfTest != null) return null;
+        return Invoke(() =>
+        {
+            using var dialog = new OpenFileDialog
+            {
+                Title = string.IsNullOrWhiteSpace(title) ? "Select file" : title,
+                Filter = string.IsNullOrWhiteSpace(filter) ? "All files (*.*)|*.*" : filter,
+                CheckFileExists = true,
+            };
+            return dialog.ShowDialog(this) == DialogResult.OK ? dialog.FileName : null;
+        });
+    }
 
     private async Task Start()
     {

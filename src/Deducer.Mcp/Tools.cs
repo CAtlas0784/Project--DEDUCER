@@ -23,9 +23,10 @@ internal sealed class Tools(Func<GameServices> open)
     private static string Status(GameServices s)
     {
         var c = s.Library.Counts;
+        var extra = s.KnownIndex != null ? $"\nknown index: {s.KnownIndex.Records.Count} paths in {s.KnownIndex.ContainerCounts.Count} containers (build {s.KnownIndex.Metadata.SourceBuild})" : "";
         return $"version {s.Library.Version}\nreadable: {c.Files} files in {c.Paks} pak + {c.Utocs} utoc\n" +
                $"locked: {c.LockedPaks} pak + {c.LockedUtocs} utoc, {s.Library.Locked.Sum(l => l.Bytes) >> 20} MB\n" +
-               $"text languages: {string.Join(' ', s.Tables.Languages.Select(l => l.Lang).Distinct().Order())}";
+               $"text languages: {string.Join(' ', s.Tables.Languages.Select(l => l.Lang).Distinct().Order())}{extra}";
     }
 
     private static string Find(GameServices s, Args a)
@@ -51,6 +52,19 @@ internal sealed class Tools(Func<GameServices> open)
             case "video":
                 return a.Page("path\tsize", s.Videos.List().Where(v => Matches(v.Path, q)).Select(v => Format.Join(v.Path, v.Size)).ToArray());
             case "locked":
+                if (s.KnownIndex != null && !string.IsNullOrEmpty(q))
+                {
+                    var knownHits = s.KnownIndex.Search(q, offset: offset, limit: limit);
+                    if (knownHits.Total > 0)
+                        return a.Page("container\tpath\tcategory\tstatus", knownHits.Items.Select(k => Format.Join(k.ContainerName, k.PackagePath, k.Category, k.Status)).ToArray(), knownHits.Total);
+                }
+                if (s.Scan != null)
+                {
+                    var containers = s.Scan.Containers.Where(c => c.PayloadStatus != Core.Archives.ContainerPayloadStatus.READABLE &&
+                        (Matches(c.ContainerName, q) || Matches(c.PackageFolder, q))).ToArray();
+                    return a.Page("pack\ttype\tkeyStatus\tindexStatus\tknownPaths\tbytes",
+                        containers.Select(c => Format.Join(c.ContainerName, c.FileType, c.KeyStatus, c.IndexStatus, c.KnownPathCount, c.FileSizeBytes)).ToArray());
+                }
                 return a.Page("pack\tcategory\tbytes\tpackages", s.Library.SearchLocked(q).Select(l => Format.Join(l.Name, l.Category, l.Bytes, l.Packages)).ToArray());
             case var other: throw new ArgumentException($"unknown kind: {other}");
         }
@@ -125,7 +139,13 @@ internal sealed class Tools(Func<GameServices> open)
 
     private static string Info(GameServices s, Args a)
     {
-        var path = Path(s, a.Need("path"));
+        var requested = a.Need("path");
+        string path;
+        try { path = Path(s, requested); }
+        catch (FileNotFoundException) when (s.KnownIndex?.FindByPath(requested) is { } known)
+        {
+            return $"known locked path\tcontainer={known.ContainerName}\tstatus={known.Status}\tcategory={known.Category}\tbuild={known.SourceBuild}\treason={known.StatusReason}";
+        }
         if (path.EndsWith(".usm", StringComparison.OrdinalIgnoreCase))
         {
             var v = s.Videos.Info(path);

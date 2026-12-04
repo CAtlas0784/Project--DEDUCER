@@ -111,14 +111,73 @@ public static class FakePak
         File.WriteAllBytes(file, s.ToArray());
     }
 
-    private static void Entry(BinaryWriter w, long offset, byte[] data)
+    /// <summary>Version 7 pak with AES-256-ECB encrypted index and payload (for testing per-GUID key validation & decryption).</summary>
+    public static void WriteEncryptedV7(string file, string mount, byte[] guidBytes, byte[] aesKey32, params (string Name, byte[] Data)[] files)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        using var aes = System.Security.Cryptography.Aes.Create();
+        aes.Key = aesKey32;
+        aes.Mode = System.Security.Cryptography.CipherMode.ECB;
+        aes.Padding = System.Security.Cryptography.PaddingMode.None;
+        using var enc = aes.CreateEncryptor();
+
+        byte[] EncryptAligned(byte[] plain)
+        {
+            var alignedLen = (plain.Length + 15) / 16 * 16;
+            if (alignedLen == 0) alignedLen = 16;
+            var padded = new byte[alignedLen];
+            plain.CopyTo(padded, 0);
+            var cipher = new byte[alignedLen];
+            enc.TransformBlock(padded, 0, alignedLen, cipher, 0);
+            return cipher;
+        }
+
+        using var s = new MemoryStream();
+        using var w = new BinaryWriter(s);
+        var offsets = new List<long>();
+        foreach (var (_, data) in files)
+        {
+            offsets.Add(s.Position);
+            Entry(w, 0, data, encrypted: true);
+            w.Write(EncryptAligned(data));
+        }
+
+        byte[] plainIndex;
+        using (var idxStream = new MemoryStream())
+        using (var iw = new BinaryWriter(idxStream))
+        {
+            Name(iw, mount);
+            iw.Write(files.Length);
+            for (var i = 0; i < files.Length; i++)
+            {
+                Name(iw, files[i].Name);
+                Entry(iw, offsets[i], files[i].Data, encrypted: true);
+            }
+            plainIndex = idxStream.ToArray();
+        }
+
+        var encryptedIndex = EncryptAligned(plainIndex);
+        var indexOffset = s.Position;
+        w.Write(encryptedIndex);
+        var indexHash = System.Security.Cryptography.SHA1.HashData(plainIndex);
+        w.Write(guidBytes);
+        w.Write((byte)1);
+        w.Write(0x5A6F12E1u);
+        w.Write(7);
+        w.Write(indexOffset);
+        w.Write((long)encryptedIndex.Length);
+        w.Write(indexHash);
+        File.WriteAllBytes(file, s.ToArray());
+    }
+
+    private static void Entry(BinaryWriter w, long offset, byte[] data, bool encrypted = false)
     {
         w.Write(offset);
         w.Write((long)data.Length);
         w.Write((long)data.Length);
         w.Write(0);
-        w.Write(new byte[20]);
-        w.Write((byte)0);
+        w.Write(System.Security.Cryptography.SHA1.HashData(data));
+        w.Write((byte)(encrypted ? 1 : 0));
         w.Write(0);
     }
 

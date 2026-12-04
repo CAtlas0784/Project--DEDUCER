@@ -11,16 +11,23 @@ import { Badge, Button, Count, Grid, Input, Note, Page, Panel, PatchBadges, Sear
 export function useExport() {
   const { t } = useLang()
   const [busy, setBusy] = useState(false)
+  /** The last file written, so its folder can be opened. */
+  const [last, setLast] = useState('')
+  const reveal = (path = last) => { send('POST', 'reveal', { path }).catch((error) => toast(errorText(error), true)) }
   const run = async (paths: string[], kind: string, anim?: string) => {
     setBusy(true)
     try {
       const r = await send<ExportResult>('POST', 'export', { paths, kind, anim })
-      if (r.written.length) toast(t(`ส่งออก ${num(r.written.length)} ไฟล์แล้ว`, `Exported ${num(r.written.length)} files`))
+      if (r.written.length) {
+        const file = r.written[0]
+        setLast(file)
+        toast(t(`ส่งออก ${num(r.written.length)} ไฟล์แล้ว`, `Exported ${num(r.written.length)} files`), false, { label: t('เปิดที่เก็บ', 'Show in folder'), run: () => reveal(file) })
+      }
       if (r.errors.length) toast(`${t('ส่งออกไม่ได้', 'Failed')} ${num(r.errors.length)}: ${r.errors[0].path}: ${r.errors[0].error}`, true)
     } catch (error) { toast(errorText(error), true) }
     setBusy(false)
   }
-  return { busy, run }
+  return { busy, run, last, reveal }
 }
 
 export default function Files({ params }: PageProps) {
