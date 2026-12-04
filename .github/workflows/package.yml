@@ -1,0 +1,51 @@
+# Builds DEDUCER as one Windows program that needs no .NET or Node.js on the user's machine.
+# Gitea Actions reads this folder too. The package holds no key and no game data: config has only the example.
+name: package
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+jobs:
+  windows-x64:
+    # Any runner works: the Windows program is cross-built. Set the repository variable DEDUCER_RUNNER to pick another label.
+    runs-on: ${{ vars.DEDUCER_RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Build the page
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+          npm run test:mock
+
+      - name: Build the program
+        run: >
+          dotnet publish src/Deducer.App -c Release -r win-x64 --self-contained true
+          -p:EnableWindowsTargeting=true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true
+          -p:DebugType=none -o package/DEDUCER
+
+      - name: Put the package together
+        run: |
+          rm -f package/DEDUCER/*.xml
+          mkdir -p package/DEDUCER/web package/DEDUCER/config
+          cp -r web/dist package/DEDUCER/web/
+          cp config/settings.example.json package/DEDUCER/config/
+          cp LICENSE package/DEDUCER/
+          cp docs/INSTALL.txt package/DEDUCER/README.txt
+          test ! -e package/DEDUCER/config/settings.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DEDUCER-win-x64
+          path: package/

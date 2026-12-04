@@ -6,6 +6,7 @@
 - Each scene shows which sound it has (voice, music, effects, and how many are locked), and the list can be filtered by it. The hero version of a scene is marked H. Scenes the game plays but whose files are locked are counted.
 - On the Models page, a clip used in a scene is marked, and a button opens that scene on the Timeline at the moment the clip starts.
 - The first time on a new game version, sorting the timelines takes a few minutes in the background; the list works meanwhile.
+- A workflow (`.github/workflows/package.yml`, also read by Gitea Actions) builds a standalone Windows package: one `Deducer.exe` with `web/` and `config/`, no .NET or Node.js needed. It runs by hand or on a `v*` tag. On first start the program makes `config/settings.json` from the example.
 - Hair no longer cuts off at the brows. Its colour texture keeps a shading mask in alpha, not opacity, so hair ignores that alpha; bangs that fall over the eyes now show.
 
 ## 0.3.0 (2026-12-04)

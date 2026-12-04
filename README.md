@@ -34,7 +34,9 @@
 - คีย์ AES ของเกม (repo นี้ไม่มีให้)
 - ถ้าจะฟังเสียง: [vgmstream](https://vgmstream.org) (`vgmstream-cli.exe`)
 
-**ขั้นตอน**
+**แบบไม่ต้อง build เอง:** สั่ง workflow `package` ใน Actions ของ repo (หรือ push tag `v...`) จะได้ไฟล์ `DEDUCER-win-x64` แตกไฟล์แล้วเปิด `Deducer.exe` ครั้งแรกแอปจะสร้าง `config/settings.json` ให้ ใส่ค่าตามตารางด้านล่าง แล้วเปิดใหม่ ไม่ต้องลง .NET หรือ Node.js
+
+**ขั้นตอน (build เอง)**
 1. คัดลอก `config/settings.example.json` เป็น `config/settings.json`
 2. แก้ค่าในไฟล์นั้นตามตารางด้านล่าง
 3. ดับเบิลคลิก `DEDUCER.bat`

@@ -33,7 +33,9 @@ A Windows app for browsing the files of your own Silver Palace install: tables, 
 - The game's AES key (not included here)
 - For sound: [vgmstream](https://vgmstream.org) (`vgmstream-cli.exe`)
 
-**Steps**
+**Without building:** run the `package` workflow in the repository's Actions (or push a `v...` tag) to get `DEDUCER-win-x64`. Unzip it and start `Deducer.exe`; the first start makes `config/settings.json`. Fill in the values below and start it again. .NET and Node.js are not needed.
+
+**Steps (building yourself)**
 1. Copy `config/settings.example.json` to `config/settings.json`.
 2. Fill in the values below.
 3. Double-click `DEDUCER.bat`.
