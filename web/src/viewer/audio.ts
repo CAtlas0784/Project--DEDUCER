@@ -103,6 +103,31 @@ export class CuePlayer {
     }
   }
 
+  /**
+   * Mixes what is heard between two clock times, with the current mutes, into one buffer. Waits for every file
+   * first; the live player only loads them as it goes.
+   */
+  async mix(from: number, to: number, rate = 48000) {
+    this.resume()
+    for (const cue of this.cues) this.load(cue)
+    await Promise.all([...this.loading.values()])
+    const ctx = new OfflineAudioContext(2, Math.max(1, Math.ceil((to - from) * rate)), rate)
+    for (const cue of this.cues) {
+      const buffer = cue.path ? this.buffers.get(cue.path) : null, begin = this.start(cue)
+      if (this.muted.has(cue.kind) || !cue.readable || !buffer || begin === null) continue
+      const end = begin + this.length(cue)
+      if (end <= from || begin >= to) continue
+      const node = ctx.createBufferSource()
+      node.buffer = buffer
+      node.loop = !!cue.loop
+      node.connect(ctx.destination)
+      const when = Math.max(0, begin - from), offset = Math.max(0, from - begin)
+      node.start(when, cue.loop ? offset % buffer.duration : offset)
+      if (Number.isFinite(end)) node.stop(Math.max(when, end - from))
+    }
+    return ctx.startRendering()
+  }
+
   /** Cues sounding now, for subtitles and the lanes. */
   active(time: number) {
     return this.cues.filter((c) => { const s = this.start(c); return s !== null && time >= s && time < s + this.length(c) })

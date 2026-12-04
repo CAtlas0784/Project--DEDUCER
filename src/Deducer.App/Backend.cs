@@ -132,6 +132,9 @@ internal sealed class Backend : IDisposable
                 return Reply.Json(s.Audio.SequenceCues(sequence, events.Select(e => new SequenceEvent(e.Time, e.Id)).ToArray(), start, fps,
                     Text("voice"), Text("text") ?? s.Settings.Language));
 
+            // A recorded timeline, sent in pieces because it can be hundreds of megabytes.
+            case ("POST", "video"):
+                return Reply.Json(new { path = s.Exporter.Append($"videos/{Need("name")}.mp4", request.Body, (Number("part") ?? 0) == 0) });
             case ("POST", "reveal"): Reveal(s.Settings.OutputDir, Body<RevealRequest>().Path); return Reply.Json(new { shown = true });
 
             case ("GET", "settings"): return Reply.Json(s.Settings.View());

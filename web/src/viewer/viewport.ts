@@ -104,18 +104,43 @@ export class Viewport {
     this.observer = new ResizeObserver(() => this.resize())
     this.observer.observe(host)
     this.resize()
-    this.renderer.setAnimationLoop((time) => {
-      this.timer.update(time)
-      const delta = Math.min(this.timer.getDelta(), 0.1)
-      this.onFrame(delta)
-      if (!this.activeCamera) this.nav.update(delta)
-      this.render()
-    })
+    this.renderer.setAnimationLoop(this.tick)
   }
+
+  private tick = (time: number) => {
+    this.timer.update(time)
+    const delta = Math.min(this.timer.getDelta(), 0.1)
+    this.onFrame(delta)
+    if (!this.activeCamera) this.nav.update(delta)
+    this.render()
+  }
+
+  /** While recording: the loop stops, the floor grid hides and the picture has a fixed size, drawn only by `draw`. */
+  private held: number | null = null
+  private heldGrid = false
+  hold(width: number, height: number) {
+    this.renderer.setAnimationLoop(null)
+    if (this.held === null) { this.held = this.renderer.getPixelRatio(); this.heldGrid = this.grid.visible }
+    this.grid.visible = false
+    this.renderer.setPixelRatio(1)
+    this.renderer.setSize(width, height, false)
+    this.camera.aspect = width / height
+    this.camera.updateProjectionMatrix()
+  }
+  release() {
+    if (this.held === null) return
+    this.renderer.setPixelRatio(this.held)
+    this.grid.visible = this.heldGrid
+    this.held = null
+    this.resize()
+    this.timer.reset()
+    this.renderer.setAnimationLoop(this.tick)
+  }
+  draw() { this.render() }
 
   private resize() {
     const { clientWidth: w, clientHeight: h } = this.host
-    if (!w || !h) return
+    if (!w || !h || this.held !== null) return
     this.renderer.setSize(w, h, false)
     this.camera.aspect = w / h
     this.camera.updateProjectionMatrix()

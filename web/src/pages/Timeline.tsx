@@ -9,6 +9,7 @@ import { useLang } from '@/lib/lang'
 import { baseName, clock, cn, errorText, stem } from '@/lib/util'
 import { Badge, Button, Count, ListRow, Note, PagedList, Panel, SearchBox, Select, Spinner } from '@/ui'
 import { CameraBar, spots } from './models/CameraBar'
+import { ExportVideo } from './TimelineExport'
 import { CuePlayer, voiceKey, type CueKind } from '@/viewer/audio'
 import { SoundKinds } from './SoundKinds'
 import { cameraKey, typing } from '@/viewer/navigator'
@@ -82,6 +83,7 @@ export default function Timeline({ params }: PageProps) {
   /** `name` or `name|bone`; kept as a name because every shot has its own copy of an actor. */
   /** Only the picture and the transport. */
   const [wide, setWide] = useState(false)
+  const [recording, setRecording] = useState(false)
   const [lock, setLock] = useState('none')
   const history = useRef<{ past: Snapshot[]; future: Snapshot[] }>({ past: [], future: [] })
   const audio = useRef<CuePlayer>(null)
@@ -312,7 +314,7 @@ export default function Timeline({ params }: PageProps) {
           <>
             <div className="flex flex-wrap items-center gap-1.5">
               <Button title={t('กลับต้น', 'To start')} icon={<SkipBack />} onClick={() => { remember(); seek(root.sequence.start) }} />
-              <Button variant="primary" title={c.playing ? t('หยุด', 'Pause') : t('เล่น', 'Play')} icon={c.playing ? <Pause /> : <Play />} onClick={play} />
+              <Button variant="primary" title={c.playing ? t('หยุด', 'Pause') : t('เล่น', 'Play')} icon={c.playing ? <Pause /> : <Play />} disabled={recording} onClick={play} />
               <span className="font-mono text-neutral-300">{clock(c.time)} / {clock(root.sequence.end)} · {Math.round(c.time * root.sequence.fps)}</span>
               <Select aria-label={t('ความเร็ว', 'Speed')} value={c.speed} onChange={(e) => { c.speed = +e.target.value; refresh() }}>
                 {[0.25, 0.5, 1, 2].map((s) => <option key={s} value={s}>{s}×</option>)}
@@ -331,6 +333,7 @@ export default function Timeline({ params }: PageProps) {
                     onClick={() => { const a = audio.current; if (a) { a.resume(); a.volume = a.volume > 0 ? 0 : 1 } refresh() }} />
                 </>
               )}
+              {viewport.current && <ExportVideo path={path} viewport={viewport.current} player={player} clock={c} audio={audio.current} busy={setRecording} />}
               {wide && <input type="range" aria-label={t('เวลา', 'Time')} className="min-w-40 flex-1" min={root.sequence.start} max={root.sequence.end} step={0.001} value={c.time} onPointerDown={remember} onChange={(e) => seek(+e.target.value)} />}
               {c.gameCamera && !player.camera && <span className="text-amber-300">{t('ช่วงนี้ไม่มีกล้องเกม', 'No game camera here')}</span>}
             </div>

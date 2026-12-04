@@ -155,4 +155,17 @@ public sealed class ConfigTests : IDisposable
         Assert.Contains(new string('b', 64), json);
         Assert.Equal(output, _box.Load(null).OutputDir);
     }
+
+    [Fact]
+    public void Append_starts_over_then_adds()
+    {
+        var s = _box.Load();
+        var exporter = new Exporter(s, null!, null!, null!, null!);
+        exporter.Append("videos/a.mp4", [9, 9, 9], true);
+        exporter.Append("videos/a.mp4", [1, 2], true);
+        var file = exporter.Append("videos/a.mp4", [3], false);
+        Assert.Equal([1, 2, 3], File.ReadAllBytes(file));
+        Assert.True(PathGuard.IsInside(file, s.OutputDir));
+        Assert.ThrowsAny<Exception>(() => exporter.Append("../escape.mp4", [1], true));
+    }
 }

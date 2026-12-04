@@ -55,6 +55,11 @@ export type MasterBone = {
 }
 export type Layer = { clip: Clip; time: number; weight: number }
 
+/** Key in `edits.morphs` of the crotch shape that the viewer makes itself; no skeleton has a bone there. */
+export const CROTCH = 'shape:crotch'
+
+/** Where the crotch shape sits, in hip widths: forward of and below the middle of the hip joints, and how far it reaches. */
+const CROTCH_AT = { front: 0.3, down: 0.35, radius: 0.55 }
 const matrix = new THREE.Matrix4(), position = new THREE.Vector3(), rotation = new THREE.Quaternion(), scale = new THREE.Vector3()
 
 /** A model made of one or more parts that share one skeleton by bone name. Also used for single static meshes. */
@@ -75,6 +80,7 @@ export class Character {
   private restWorld: { world: THREE.Quaternion; parent: THREE.Quaternion; position: THREE.Vector3 }[] = []
   private clipMaps = new WeakMap<Clip, Int32Array>()
   private morphValues = new Map<string, number>()
+  private skinned: Set<number> | null = null
 
   constructor(textures: TextureStore) { this.textures = textures }
 
@@ -197,6 +203,7 @@ export class Character {
     p.group.add(mesh)
     p.mesh = mesh
     p.lod = lod
+    this.skinned = null
     this.applyMorphs()
   }
 
@@ -224,7 +231,66 @@ export class Character {
         return attribute
       })
     }
+    const crotch = index === 0 ? this.crotchShape(p, geometry) : null
+    if (crotch) {
+      geometry.morphTargetsRelative = true
+      ;(geometry.morphAttributes.position ??= []).push(crotch)
+    }
     return geometry
+  }
+
+  /**
+   * A shape key that swells the front of the crotch, made from the rest skeleton: centred in front of and below the
+   * hip joints, fading out over about half the hip width, and only on skin that the pelvis or thighs move.
+   */
+  private crotchShape(p: LoadedPart, geometry: THREE.BufferGeometry) {
+    const at = (name: string) => { const i = this.boneIndex(name); return i < 0 ? null : this.restWorld[i].position }
+    const left = at('thigh_l'), right = at('thigh_r'), pelvis = at('pelvis'), spine = at('spine_01'), foot = at('foot_l'), toe = at('ball_l')
+    const index = geometry.getAttribute('skinIndex'), weight = geometry.getAttribute('skinWeight'), place = geometry.getAttribute('position')
+    if (!left || !right || !pelvis || !spine || !foot || !toe || !index || !weight || !p.json.bones) return null
+    const width = left.distanceTo(right)
+    const up = spine.clone().sub(pelvis).normalize()
+    const front = toe.clone().sub(foot)
+    front.addScaledVector(up, -front.dot(up)).normalize()
+    const middle = left.clone().add(right).multiplyScalar(0.5)
+    const centre = middle.clone().addScaledVector(front, CROTCH_AT.front * width).addScaledVector(up, -CROTCH_AT.down * width)
+    const radius = CROTCH_AT.radius * width
+    const hips = new Set(p.json.bones.flatMap((b, i) => (/^(pelvis|thigh_[lr]|thigh_twist_01_[lr])$/i.test(b.name) ? [i] : [])))
+    const delta = new Float32Array(place.count * 3), v = new THREE.Vector3(), d = new THREE.Vector3()
+    let any = false
+    for (let i = 0; i < place.count; i++) {
+      v.fromBufferAttribute(place, i)
+      const t = v.distanceTo(centre) / radius
+      if (t >= 1) continue
+      let mask = 0
+      for (let k = 0; k < 4; k++) if (hips.has(index.getComponent(i, k))) mask += weight.getComponent(i, k)
+      // Front half only, so the buttocks between the legs do not move.
+      const side = THREE.MathUtils.clamp((v.clone().sub(middle).dot(front) / width + 0.05) / 0.25, 0, 1)
+      const f = (1 - t * t) ** 2 * mask * side
+      if (f <= 0) continue
+      d.copy(v).sub(centre).addScaledVector(front, radius * 0.5).multiplyScalar(f).toArray(delta, i * 3)
+      any = true
+    }
+    if (!any) return null
+    const attribute = new THREE.BufferAttribute(delta, 3)
+    attribute.name = CROTCH
+    return attribute
+  }
+
+  /** Whether some part has the made-up crotch shape. */
+  get hasCrotch() { return this.parts.some((p) => (p.mesh?.morphTargetInfluences?.length ?? 0) > p.morphs.length) }
+
+  /** Bones that move some skin, by index; a bone with none changes nothing when scaled. */
+  skinnedBones() {
+    if (this.skinned) return this.skinned
+    const out = new Set<number>()
+    for (const p of this.parts) {
+      const g = p.mesh?.geometry, index = g?.getAttribute('skinIndex'), weight = g?.getAttribute('skinWeight')
+      if (!index || !weight || !p.json.bones) continue
+      for (let v = 0; v < index.count; v++) for (let k = 0; k < 4; k++)
+        if (weight.getComponent(v, k) > 0.01) out.add(this.boneIndex(p.json.bones[index.getComponent(v, k)].name))
+    }
+    return (this.skinned = out)
   }
 
   private freeMesh(p: LoadedPart) {
@@ -332,6 +398,7 @@ export class Character {
       p.morphs.forEach((m, i) => {
         influences[i] = (this.morphValues.get(m.name.toLowerCase()) ?? 0) + (this.edits.morphs.get(m.name) ?? 0)
       })
+      if (influences.length > p.morphs.length) influences[p.morphs.length] = this.edits.morphs.get(CROTCH) ?? 0
     }
   }
 
@@ -388,7 +455,7 @@ export class Character {
     this.edits.commit()
   }
   resetEvery(kinds: readonly EditKind[]) {
-    if (kinds.includes('s')) this.edits.size = 1
+    if (kinds.includes('s')) { this.edits.size = 1; this.edits.morphs.delete(CROTCH) }
     this.reset(this.bones.map((_, i) => i), kinds)
   }
 

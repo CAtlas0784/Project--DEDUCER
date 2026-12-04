@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.0 (2026-12-04)
+
+- Timeline: Export video saves the whole timeline as MP4 (H.264 and AAC) into `output/videos`, at 720p to 4K and 24, 30 or 60 fps, through the camera in use and with the sound that is switched on. Frames are drawn one by one rather than captured while playing, so none are dropped; a 22-second scene at 720p takes about 5 seconds. Encoding runs inside WebView2 (WebCodecs, with mediabunny writing the MP4), so no ffmpeg is needed.
+- Body proportions: a Butt slider for characters that have buttock bones (Munin, Ashley, Cynthia, Lisa, Alf).
+- Body proportions: a Crotch slider. No skeleton in the game has a bone there, so the viewer makes its own shape key: it swells the skin at the front of the crotch that the pelvis and thighs move, and fades out over about half the hip width. Poses save it.
+- Sliders for bones that move no skin are no longer shown (Firtho has buttock bones with nothing on them).
+- The logo is the standard Windows Forms window icon again, on the exe, shortcuts, installer, window tab and sidebar.
+
 ## 0.5.0 (2026-12-04)
 
 - The MSI now shows install screens: the licence, Install, and a last page that can open DEDUCER. It adds a desktop shortcut as well as the Start menu one.
