@@ -75,6 +75,16 @@ public sealed class AudioService(GameLibrary library, TableService tables, WemDe
         return decoder.Wav($"{copy.File.Path}|{copy.Patch}|{copy.Info.Size}", copy.Read);
     }
 
+    /// <summary>Decodes one embedded <c>.wem</c> entry out of a mounted <c>.bnk</c> SoundBank.</summary>
+    public byte[] BankWemWav(string bankPath, uint wemId)
+    {
+        if (!bankPath.EndsWith(".bnk", StringComparison.OrdinalIgnoreCase)) throw new ArgumentException("only .bnk files are soundbanks");
+        var copy = library.GetCopy(bankPath);
+        return decoder.Wav($"{copy.File.Path}|{copy.Patch}|{copy.Info.Size}|wem:{wemId}", () =>
+            WwiseBankReader.ExtractWemSlice(copy.Read(), wemId)
+            ?? throw new ArgumentException($"embedded WEM {wemId} is not present or has no DATA payload in {bankPath}"));
+    }
+
     public Page<AudioEventItem> Events(string? q, int offset, int limit) => Page<AudioEventItem>.Of(
         EventIndex().Values.Where(e => Matches(e.Path, q)).OrderBy(e => e.Path, StringComparer.OrdinalIgnoreCase).ToArray(), offset, limit);
 

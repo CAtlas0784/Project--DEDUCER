@@ -14,7 +14,13 @@ export type Part = {
   slots: { index: number; name: string; visible: boolean }[]
 }
 export type ModelFile = Container<ModelJson>
-export const loadModel = async (path: string, signal: AbortSignal): Promise<ModelFile> => new Container<ModelJson>(await getBinary('model', { path }, signal), 'DMDL')
+export const loadModel = async (path: string, signal: AbortSignal): Promise<ModelFile> =>
+  new Container<ModelJson>(
+    path.startsWith('skelrig:')
+      ? await getBinary('anim/skeleton-rig', { path: path.slice(8) }, signal)
+      : await getBinary('model', { path }, signal),
+    'DMDL',
+  )
 
 // Copies of one model, such as a prop used in many shots, share their buffers.
 const geometries = new WeakMap<ModelFile, Map<number, THREE.BufferGeometry>>()

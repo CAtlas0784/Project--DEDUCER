@@ -203,7 +203,7 @@ export default function Diagnostics({ params }: PageProps) {
           {accounting && (
             <div className="flex flex-col gap-1 rounded-lg border border-edge bg-well/60 px-3 py-2 text-[11px] text-neutral-300">
               <div className="font-medium text-neutral-200">
-                {t('การกระทบยอดจำนวนไฟล์ทั้งหมด', 'File accounting reconciliation')}: Mounted {num(accounting.discoveredUniqueFiles)} (Raw copies {num(accounting.rawFileCopiesBeforeDedupe)}, Overrides {num(accounting.duplicatePatchOverrides)}) · Core {num(accounting.eligibleCoreFiles)} · Extracted {num(accounting.extractedTotal)} · Unsupported {num(accounting.unsupportedTotal ?? 0)} · Failed {num(accounting.failedTotal)} · Pending Full {num(accounting.pendingFullNonCoreFiles)} · TSV locked {num(accounting.indexedKnownLocked)}
+                {t('การกระทบยอดจำนวนไฟล์ทั้งหมด (Mutually Exclusive)', 'File accounting reconciliation (Mutually Exclusive)')}: Mounted {num(accounting.discoveredUniqueFiles)} = Extracted {num(accounting.mountedExtractedTotal ?? accounting.extractedTotal)} + Unsupported {num(accounting.unsupportedTotal ?? 0)} ({num(accounting.onDemandPreviewableTotal ?? 0)} on-demand / {num(accounting.genuineUnsupportedTotal ?? 0)} no-parser) + Failed {num(accounting.failedTotal)} + Pending {num(accounting.pendingTotal ?? accounting.pendingFullNonCoreFiles)} · Derived +{num(accounting.derivedArtifactsTotal ?? 0)} (Total Ext {num(accounting.extractedTotal)}) · TSV locked {num(accounting.indexedKnownLocked)}
               </div>
               <div className="text-neutral-400">{accounting.reconciliationNote}</div>
             </div>

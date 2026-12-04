@@ -154,6 +154,11 @@ export type FileAccountingSummary = {
   extensionCounts: Record<string, number>
   reconciliationNote: string
   unsupportedTotal?: number
+  mountedExtractedTotal?: number
+  derivedArtifactsTotal?: number
+  pendingTotal?: number
+  onDemandPreviewableTotal?: number
+  genuineUnsupportedTotal?: number
 }
 
 export type AssetProvenanceSnapshot = {
@@ -460,6 +465,11 @@ export type UnsupportedExtractionItem = {
   reason: string
   recordedAt: string
   sourceContainerPath?: string
+  primaryClass?: string
+  supportTier?: 'ON_DEMAND_VIEWABLE' | 'NO_PARSER' | string
+  hasParentPackage?: boolean
+  parentPackagePath?: string | null
+  previewCapability?: string
 }
 
 export type ExtractedLibraryResponse = {
@@ -479,6 +489,392 @@ export type UnsupportedLibraryResponse = {
   items: UnsupportedExtractionItem[]
   byCategory: { name: string; count: number }[]
   byFormat: { name: string; count: number }[]
+  byTier?: { name: string; count: number }[]
+  byClass?: { name: string; count: number }[]
+  byCapability?: { name: string; count: number }[]
+}
+
+export type AssetExportSummary = { index: number; name: string; type: string }
+export type CurveKeyPoint = { time: number; value: number; interpMode: string }
+export type CurveChannelData = { name: string; color: string; keys: CurveKeyPoint[] }
+export type AssetMaterialTextureRef = { parameterName: string; objectPath: string; filePath?: string | null; previewable: boolean }
+export type AssetMaterialScalarRef = { name: string; value: number }
+export type AssetMaterialVectorRef = { name: string; r: number; g: number; b: number; a: number; hex: string }
+export type AssetMaterialInfo = {
+  parentObjectPath?: string | null
+  parentFilePath?: string | null
+  blendMode: string
+  twoSided: boolean
+  opacityMaskClipValue?: number | null
+  scalars: AssetMaterialScalarRef[]
+  vectors: AssetMaterialVectorRef[]
+  textures: AssetMaterialTextureRef[]
+}
+export type AssetMontageSegment = {
+  slotOrGroup: string
+  sectionName?: string | null
+  startTime: number
+  length: number
+  playRate: number
+  animObjectPath?: string | null
+  animFilePath?: string | null
+  sampleX?: number | null
+  sampleY?: number | null
+}
+export type AssetAnimationLink = {
+  blendXName?: string | null
+  blendXMin?: number | null
+  blendXMax?: number | null
+  blendYName?: string | null
+  blendYMin?: number | null
+  blendYMax?: number | null
+  duration?: number | null
+  frames?: number | null
+  fps?: number | null
+  additive?: string | null
+  boneCount?: number | null
+  curveCount?: number | null
+  segments: AssetMontageSegment[]
+}
+export type AssetPhysicsInfo = {
+  bodyCount: number
+  constraintCount: number
+  sphereCount: number
+  boxCount: number
+  capsuleCount: number
+  convexCount: number
+  bones: string[]
+}
+export type AssetSkeletonInfo = {
+  boneCount: number
+  socketCount: number
+  bones: string[]
+  sockets: string[]
+}
+export type AssetAudioMediaRef = {
+  language: string
+  mediaId: number
+  relativePath: string
+  filePath?: string | null
+  readable: boolean
+  soundBankPath?: string | null
+}
+export type AssetWorldClassCount = { className: string; count: number }
+export type AssetWorldInfo = {
+  totalExports: number
+  classHistogram: AssetWorldClassCount[]
+  actors: AssetExportSummary[]
+  sublevels: string[]
+}
+export type WwiseBankChunk = { tag: string; offset: number; size: number }
+export type WwiseEmbeddedWem = { wemId: number; offsetInData: number; sizeBytes: number; streamable: boolean }
+export type WwiseHircTypeCount = { typeName: string; count: number }
+export type WwiseHircObjectRef = { typeId: number; typeName: string; objectId: number; sizeBytes: number }
+export type WwiseBankInfo = {
+  totalBytes: number
+  bankId?: number | null
+  bankGeneratorVersion?: number | null
+  hircObjectCount: number
+  hasDataChunk: boolean
+  dataOffset: number
+  dataSize: number
+  chunks: WwiseBankChunk[]
+  embeddedWems: WwiseEmbeddedWem[]
+  warning?: string | null
+  hircTypeCounts?: WwiseHircTypeCount[] | null
+  hircObjects?: WwiseHircObjectRef[] | null
+}
+export type LuaInstructionInfo = { pc: number; line?: number | null; rawWord: number; opName: string; operands: string; comment?: string | null }
+export type LuaConstantInfo = { index: number; kind: string; value: string }
+export type LuaUpvalueInfo = { index: number; name?: string | null; inStack: boolean; slotIndex: number; kind: number }
+export type LuaLocalVarInfo = { index: number; name: string; startPc: number; endPc: number }
+export type LuaPrototypeInfo = {
+  id: number
+  depth: number
+  source?: string | null
+  lineDefined: number
+  lastLineDefined: number
+  numParams: number
+  isVarArg: boolean
+  maxStackSize: number
+  instructionCount: number
+  constantCount: number
+  upvalueCount: number
+  childCount: number
+  constants: LuaConstantInfo[]
+  upvalues: LuaUpvalueInfo[]
+  locals: LuaLocalVarInfo[]
+  instructions: LuaInstructionInfo[]
+  childIds: number[]
+  instructionsTruncated: boolean
+}
+export type LuaBytecodeInfo = {
+  isValidLuaBytecode: boolean
+  isSupportedLua54: boolean
+  versionByte: number
+  versionLabel: string
+  formatByte: number
+  instructionSize: number
+  luaIntSize: number
+  luaNumSize: number
+  testInt: number
+  testNumber: number
+  topUpvalues: number
+  totalPrototypes: number
+  totalInstructions: number
+  totalConstants: number
+  prototypes: LuaPrototypeInfo[]
+  error?: string | null
+}
+export type IcuResourceInfo = {
+  validMagic: boolean
+  isBigEndian: boolean
+  dataFormat: string
+  formatVersion: string
+  dataVersion: string
+  headerSize: number
+  payloadBytes: number
+  copyrightNotice?: string | null
+  warning?: string | null
+}
+export type LocMetaInfo = {
+  validMagic: boolean
+  version: number
+  nativeCulture: string
+  nativeLocRes: string
+  compiledCultures: string[]
+  warning?: string | null
+}
+export type BgidDataInfo = {
+  validMagic: boolean
+  version: number
+  uncompressedBytes: number
+  compressedBytes: number
+  extractedStrings: string[]
+  warning?: string | null
+}
+export type TextureArrayInfo = { width: number; height: number; sliceCount: number; pixelFormat: string; mipCount: number }
+export type AssetNiagaraRendererInfo = {
+  rendererType: string
+  name: string
+  emitterName?: string | null
+  materialObjectPath?: string | null
+  materialFilePath?: string | null
+  meshObjectPath?: string | null
+  meshFilePath?: string | null
+}
+export type AssetNiagaraInfo = {
+  kind: string
+  emitters: string[]
+  renderers: AssetNiagaraRendererInfo[]
+  exportCount: number
+  scriptCount: number
+  dataInterfaceCount: number
+}
+export type MaterialPbrJson = {
+  name: string
+  baseColor: string | null
+  normal: string | null
+  orm: string | null
+  ormLayout: string | null
+  emissive: string | null
+  opacity: string | null
+  color: [number, number, number, number]
+  metallic: number
+  roughness: number
+  blend: string
+  alphaCutoff: number
+  doubleSided: boolean
+}
+export type MaterialPreviewData = {
+  name: string
+  className: string
+  filePath: string
+  parentObjectPath?: string | null
+  parentFilePath?: string | null
+  blendMode: string
+  shadingModel: string
+  twoSided: boolean
+  opacityMaskClipValue?: number | null
+  pbr: MaterialPbrJson
+  scalars: { name: string; value: number; definedIn: string }[]
+  vectors: { name: string; rgba: number[]; hex: string; definedIn: string }[]
+  textures: { name: string; objectPath?: string | null; filePath?: string | null; mappedChannel?: string | null; definedIn: string }[]
+  staticSwitches: { name: string; value: boolean; definedIn: string }[]
+  mappedChannels: string[]
+  unsupportedProperties: string[]
+}
+export type AnimCompatibleModel = { path: string; name: string; kind: string }
+export type MontageSegmentInfo = {
+  slotName: string
+  animName?: string | null
+  animObjectPath?: string | null
+  animFilePath?: string | null
+  startPos: number
+  animStartTime: number
+  animEndTime: number
+  playRate: number
+  loopingCount: number
+  loadable: boolean
+}
+export type MontageSectionInfo = {
+  name: string
+  nextSection?: string | null
+  segmentBeginTime: number
+  segmentLength: number
+  linkedAnimFilePath?: string | null
+}
+export type BlendSpaceAxisInfo = { displayName: string; min: number; max: number; gridNum: number }
+export type BlendSpaceSampleInfo = {
+  animName?: string | null
+  animObjectPath?: string | null
+  animFilePath?: string | null
+  x: number
+  y: number
+  z: number
+  rateScale: number
+  duration?: number | null
+  isAdditive?: boolean | null
+  loadable: boolean
+}
+export type AnimResolveResult = {
+  assetPath: string
+  assetName: string
+  exportType: string
+  skeletonObjectPath?: string | null
+  skeletonFilePath?: string | null
+  duration: number
+  compatibleModels: AnimCompatibleModel[]
+  canUseSkeletonRigFallback: boolean
+  skeletonBones?: { name: string; parent: number }[] | null
+  montageSections?: MontageSectionInfo[] | null
+  montageSegments?: MontageSegmentInfo[] | null
+  axisX?: BlendSpaceAxisInfo | null
+  axisY?: BlendSpaceAxisInfo | null
+  blendSamples?: BlendSpaceSampleInfo[] | null
+}
+export type PhysicsShape3D = {
+  kind: 'sphere' | 'box' | 'capsule' | 'convex' | string
+  name?: string | null
+  center: [number, number, number]
+  rotation: [number, number, number, number]
+  dimensions: number[]
+  collisionEnabled?: string | null
+}
+export type PhysicsBody3D = {
+  boneName: string
+  boneIndex: number
+  boneWorldPos: [number, number, number]
+  boneWorldQuat: [number, number, number, number]
+  physMaterial?: string | null
+  collisionTraceFlag?: string | null
+  shapes: PhysicsShape3D[]
+}
+export type PhysicsPreviewData = {
+  assetPath: string
+  assetName: string
+  skeletonFilePath?: string | null
+  compatibleModels: AnimCompatibleModel[]
+  totalShapes: number
+  bodies: PhysicsBody3D[]
+  constraints: { jointName: string; bone1: string; bone2: string }[]
+}
+export type WorldMeshRef = {
+  meshId: string
+  objectPath?: string | null
+  filePath?: string | null
+  embeddedExportIndex?: number | null
+  state: 'readable' | 'locked' | 'notFound' | string
+}
+export type WorldComponentNode = {
+  id: string
+  actorId: string
+  actorName: string
+  actorClass: string
+  componentName: string
+  componentClass: string
+  parentComponentId?: string | null
+  position: [number, number, number]
+  rotation: [number, number, number, number]
+  scale: [number, number, number]
+  localPosition: [number, number, number]
+  localRotation: [number, number, number, number]
+  localScale: [number, number, number]
+  meshId?: string | null
+  overrideMaterials?: (string | null)[] | null
+  instanceCount: number
+  truncatedInstances: number
+  instanceTransforms?: number[] | null
+}
+export type WorldActorSummary = {
+  id: string
+  name: string
+  className: string
+  rootComponentId?: string | null
+  position: [number, number, number]
+  rotation: [number, number, number, number]
+  scale: [number, number, number]
+  componentCount: number
+  renderableCount: number
+}
+export type WorldScenePage = {
+  mapPath: string
+  mapName: string
+  fileBytes: number
+  hasFastGeoContainer: boolean
+  totalExports: number
+  totalActors: number
+  totalRenderables: number
+  totalInstances: number
+  offset: number
+  limit: number
+  hasMore: boolean
+  missingMeshRefs: number
+  actors: WorldActorSummary[]
+  renderables: WorldComponentNode[]
+  meshCatalog: WorldMeshRef[]
+}
+export type AssetParentPackageRef = {
+  path: string
+  mounted: boolean
+  provenance?: AssetProvenanceSnapshot | null
+}
+export type AssetInspectResponse = {
+  path: string
+  ext: string
+  sizeBytes: number
+  patchCount: number
+  provenance?: AssetProvenanceSnapshot | null
+  primaryClass: string
+  previewKind: string
+  exports?: AssetExportSummary[] | null
+  curveChannels?: CurveChannelData[] | null
+  material?: AssetMaterialInfo | null
+  animation?: AssetAnimationLink | null
+  physics?: AssetPhysicsInfo | null
+  skeleton?: AssetSkeletonInfo | null
+  audioRefs?: AssetAudioMediaRef[] | null
+  world?: AssetWorldInfo | null
+  bankInfo?: WwiseBankInfo | null
+  parentPackage?: AssetParentPackageRef | null
+  texturePreviewPath?: string | null
+  modelPreviewPath?: string | null
+  fontResourcePath?: string | null
+  referencedSourceFilename?: string | null
+  jsonText?: string | null
+  textPreview?: string | null
+  hexDump?: string | null
+  syntaxError?: string | null
+  totalChars: number
+  truncated: boolean
+  note?: string | null
+  previewCapability?: string | null
+  luaBytecode?: LuaBytecodeInfo | null
+  icuInfo?: IcuResourceInfo | null
+  locMeta?: LocMetaInfo | null
+  bgidData?: BgidDataInfo | null
+  textureArray?: TextureArrayInfo | null
+  niagara?: AssetNiagaraInfo | null
 }
 
 export type LockedPack = { name: string; package: string; category: string; bytes: number; packages: number }

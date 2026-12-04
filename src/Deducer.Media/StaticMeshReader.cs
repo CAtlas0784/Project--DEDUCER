@@ -14,7 +14,7 @@ public sealed record StaticMeshLods(IReadOnlyList<MeshLod> Lods, int End, int De
 /// </summary>
 public static class StaticMeshReader
 {
-    private const int MaxLods = 8, MaxSections = 128, RtHeaderBytes = 24;
+    private const int MaxLods = 8, MaxSections = 2048, RtHeaderBytes = 24;
 
     /// <param name="bulk">Returns the bytes of a bulk data entry, empty when it is not shipped, or null when it does not exist or cannot be read.</param>
     /// <param name="materials">Number of material slots, used to reject false matches. 0 = unknown.</param>
@@ -77,9 +77,10 @@ public static class StaticMeshReader
         if (pos + 46 > d.Length || d[pos] > 7 || d[pos + 1] > 15) return false;
         var sections = BinaryPrimitives.ReadInt32LittleEndian(d[(pos + 2)..]);
         if (sections is < 1 or > MaxSections) return false;
+        var matLimit = materials > 0 ? materials : MaxSections;
         var material = BinaryPrimitives.ReadInt32LittleEndian(d[(pos + 6)..]);
         var first = BinaryPrimitives.ReadInt32LittleEndian(d[(pos + 10)..]);
-        return material >= 0 && material < (materials > 0 ? materials : 256) && first >= 0 && first < 1 << 28;
+        return material >= 0 && material < matLimit && first >= 0 && first < 1 << 28;
     }
 
     private readonly record struct Section(int Material, int First, int Triangles, int MinVertex, int MaxVertex);
@@ -90,11 +91,12 @@ public static class StaticMeshReader
         var cls = r.Byte();
         Check(global <= 7 && cls <= 15, "strip flags");
         var sections = new Section[r.Count(MaxSections, 40)];
+        var matLimit = materials > 0 ? materials : MaxSections;
         for (var i = 0; i < sections.Length; i++)
         {
             sections[i] = new Section(r.Int(), r.Int(), r.Int(), r.Int(), r.Int());
             var s = sections[i];
-            Check(s.Material >= 0 && s.Material < (materials > 0 ? materials : 256), "section material");
+            Check(s.Material >= 0 && s.Material < matLimit, "section material");
             Check(s.First >= 0 && s.Triangles >= 0 && s.MinVertex >= 0 && s.MaxVertex >= s.MinVertex, "section range");
             for (var b = 0; b < 5; b++) r.Bool();
         }

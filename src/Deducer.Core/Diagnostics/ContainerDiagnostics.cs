@@ -109,7 +109,12 @@ public sealed record FileAccountingSummary(
     int RawBinaryOnlyFiles,
     IReadOnlyDictionary<string, int> ExtensionCounts,
     string ReconciliationNote,
-    int UnsupportedTotal = 0);
+    int UnsupportedTotal = 0,
+    int MountedExtractedTotal = 0,
+    int DerivedArtifactsTotal = 0,
+    int PendingTotal = 0,
+    int OnDemandPreviewableTotal = 0,
+    int GenuineUnsupportedTotal = 0);
 
 public sealed record ContainerScanSummary(
     int TotalContainers,
@@ -1275,8 +1280,10 @@ public static class DiagnosticReportWriter
             sb.AppendLine("## File Accounting & Reconciliation");
             sb.AppendLine($"- Mounted unique virtual paths (`GameLibrary.Open`): {fileAccounting.DiscoveredUniqueFiles:N0} (raw VFS entries before patch dedup: {fileAccounting.RawFileCopiesBeforeDedupe:N0}, duplicate patch overrides: {fileAccounting.DuplicatePatchOverrides:N0})");
             sb.AppendLine($"- Core scope target (`.data` + `.proto`): {fileAccounting.EligibleCoreFiles:N0}");
-            sb.AppendLine($"- Full scope target (all readable extensions): {fileAccounting.EligibleFullFiles:N0} (raw binary/no structural converter: {fileAccounting.RawBinaryOnlyFiles:N0}, pending Full non-Core: {fileAccounting.PendingFullNonCoreFiles:N0})");
-            sb.AppendLine($"- Extracted / Verified / Unverified / Unsupported / Failed: {fileAccounting.ExtractedTotal:N0} / {fileAccounting.VerifiedTotal:N0} / {fileAccounting.ExtractedUnverifiedTotal:N0} / {fileAccounting.UnsupportedTotal:N0} / {fileAccounting.FailedTotal:N0}");
+            sb.AppendLine($"- Full scope target (all readable extensions): {fileAccounting.EligibleFullFiles:N0} (raw binary/no structural converter: {fileAccounting.RawBinaryOnlyFiles:N0}, pending: {fileAccounting.PendingTotal:N0}, pending non-Core: {fileAccounting.PendingFullNonCoreFiles:N0})");
+            var mountedExt = fileAccounting.MountedExtractedTotal > 0 ? fileAccounting.MountedExtractedTotal : Math.Max(0, fileAccounting.ExtractedTotal - fileAccounting.DerivedArtifactsTotal);
+            sb.AppendLine($"- Mutually Exclusive Partition (`Mounted = Extracted + Unsupported + Failed + Pending`): {mountedExt:N0} + {fileAccounting.UnsupportedTotal:N0} + {fileAccounting.FailedTotal:N0} + {fileAccounting.PendingTotal:N0} = {mountedExt + fileAccounting.UnsupportedTotal + fileAccounting.FailedTotal + fileAccounting.PendingTotal:N0} (expected {fileAccounting.DiscoveredUniqueFiles:N0})");
+            sb.AppendLine($"- Secondary Outputs & Classifications: Derived outputs={fileAccounting.DerivedArtifactsTotal:N0}, Total Extracted={fileAccounting.ExtractedTotal:N0} (Verified={fileAccounting.VerifiedTotal:N0}, Unverified={fileAccounting.ExtractedUnverifiedTotal:N0}), On-Demand Viewable inside Unsupported={fileAccounting.OnDemandPreviewableTotal:N0}, No-Parser Raw={fileAccounting.GenuineUnsupportedTotal:N0}");
             sb.AppendLine($"- Known Asset Index (TSV, name-only separated): {fileAccounting.IndexedKnownPaths:N0} ({fileAccounting.IndexedKnownReadable:N0} in readable containers, {fileAccounting.IndexedKnownLocked:N0} locked)");
             sb.AppendLine($"- Reconciliation: {fileAccounting.ReconciliationNote}");
         }

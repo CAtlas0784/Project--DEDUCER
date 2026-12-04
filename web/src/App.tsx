@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, type ComponentType } from 'react'
-import { Activity, AudioLines, Box, CircleDot, Clapperboard, Files, Film, FolderCheck, GitCompare, Lock, Network, Settings, Stethoscope, Table } from 'lucide-react'
+import { Activity, AudioLines, Box, CircleDot, Clapperboard, Files, Film, FolderCheck, GitCompare, Globe, Lock, Network, Settings, Stethoscope, Table } from 'lucide-react'
 import { get, type PipelineStatus, type Status } from './lib/api'
 import { go, useLoad, useRoute } from './lib/hooks'
 import { useLang } from './lib/lang'
@@ -28,6 +28,7 @@ const pages: { th: string; en: string; items: Entry[] }[] = [
   {
     th: 'ภาพและเสียง', en: 'Visual', items: [
       { id: 'models', th: 'โมเดล', en: 'Models', icon: Box, page: lazy(() => import('./pages/Models')) },
+      { id: 'world', th: 'ฉาก 3D', en: 'World Scene', icon: Globe, page: lazy(() => import('./pages/World')) },
       { id: 'timeline', th: 'ไทม์ไลน์', en: 'Timeline', icon: Clapperboard, page: lazy(() => import('./pages/Timeline')) },
       { id: 'videos', th: 'วิดีโอ', en: 'Videos', icon: Film, page: lazy(() => import('./pages/Videos')) },
       { id: 'audio', th: 'เสียง', en: 'Sound', icon: AudioLines, page: lazy(() => import('./pages/Audio')) },

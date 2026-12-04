@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { CheckCircle2, ExternalLink, FolderOpen, HelpCircle, RotateCcw, ShieldAlert } from 'lucide-react'
+import type { PageProps } from '@/App'
 import {
   get, send, url,
   type AssetProvenanceSnapshot, type ExtractedAssetRecord, type ExtractedLibraryResponse,
@@ -9,32 +10,45 @@ import {
 import { go, listPaged, useDebounced, useLoad, usePaged } from '@/lib/hooks'
 import { useLang } from '@/lib/lang'
 import { baseName, bytes, errorText, num } from '@/lib/util'
+import AssetInspectorPanel from '@/ui/AssetInspectorPanel'
 import { Badge, Button, Count, Grid, Note, Page, Panel, SearchBox, Select, Spinner, Tabs, toast, type Column } from '@/ui'
 
-export default function Library() {
+export default function Library({ params }: Partial<PageProps> = {}) {
   const { t } = useLang()
   const [tab, setTab] = useState<'extracted' | 'unsupported' | 'failed'>('extracted')
   const [text, setText] = useState('')
   const [category, setCategory] = useState('')
   const [format, setFormat] = useState('')
+  const [supportTier, setSupportTier] = useState('')
+  const [capability, setCapability] = useState('')
+  const [className, setClassName] = useState('')
   const [status, setStatus] = useState('')
   const [selected, setSelected] = useState<ExtractedAssetRecord | null>(null)
   const [selectedUnsup, setSelectedUnsup] = useState<UnsupportedExtractionItem | null>(null)
+  const [selectedFailed, setSelectedFailed] = useState<FailedExtractionItem | null>(null)
+  const [inspectOverride, setInspectOverride] = useState<string | null>(null)
   const [badImgPath, setBadImgPath] = useState('')
   const [textPreview, setTextPreview] = useState<{ path: string; content: string; truncated: boolean } | null>(null)
   const q = useDebounced(text)
+
+  const inspectParam = params?.get('inspect') ?? ''
+  useEffect(() => {
+    if (!inspectParam) return
+    setTab('unsupported')
+    setInspectOverride(inspectParam)
+  }, [inspectParam])
 
   const extracted = usePaged<ExtractedAssetRecord>(
     (offset, limit, signal) => get<ExtractedLibraryResponse>('library/extracted', { q, category, format, status, offset, limit }, signal),
     [q, category, format, status],
   )
   const unsupported = usePaged<UnsupportedExtractionItem>(
-    (offset, limit, signal) => get<UnsupportedLibraryResponse>('library/unsupported', { q, category, format, offset, limit }, signal),
-    [q, category, format],
+    (offset, limit, signal) => get<UnsupportedLibraryResponse>('library/unsupported', { q, category, format, supportTier, capability, className, offset, limit }, signal),
+    [q, category, format, supportTier, capability, className],
   )
   const meta = useLoad((signal) => get<ExtractedLibraryResponse>('library/extracted', { format, limit: 1 }, signal), [q, category, format, status])
   const unsupMeta = useLoad((signal) => get<UnsupportedLibraryResponse>('library/unsupported', { limit: 1 }, signal), [tab])
-  const failed = useLoad((signal) => get<Paging<FailedExtractionItem>>('library/failed', { limit: 500 }, signal), [tab])
+  const failed = useLoad((signal) => get<Paging<FailedExtractionItem>>('library/failed', { q, limit: 500 }, signal), [tab, q])
 
   const activeSourcePath = tab === 'extracted' ? selected?.sourcePath : tab === 'unsupported' ? selectedUnsup?.sourcePath : undefined
   const provenance = useLoad(
@@ -75,11 +89,21 @@ export default function Library() {
   ], [t])
 
   const unsupportedColumns = useMemo<Column<UnsupportedExtractionItem>[]>(() => [
-    { key: 'name', label: t('ไฟล์ต้นทาง', 'Source file'), width: 260, render: (u) => <span title={u.sourcePath}>{baseName(u.sourcePath)}</span> },
-    { key: 'category', label: t('หมวด', 'Category'), width: 105, render: (u) => <Badge>{u.category}</Badge> },
-    { key: 'format', label: t('รูปแบบ', 'Format'), width: 80, render: (u) => <Badge tone="amber">{u.format}</Badge> },
+    { key: 'name', label: t('ไฟล์ต้นทาง', 'Source file'), width: 240, render: (u) => <span title={u.sourcePath}>{baseName(u.sourcePath)}</span> },
+    { key: 'class', label: t('คลาส UObject', 'Class'), width: 155, render: (u) => <Badge tone="blue">{u.primaryClass ?? u.category}</Badge> },
+    {
+      key: 'tier', label: t('การรองรับ', 'Support'), width: 215, render: (u) => (
+        <div className="flex flex-wrap items-center gap-1">
+          <Badge tone={u.supportTier === 'NO_PARSER' ? 'amber' : 'green'}>
+            {u.supportTier === 'NO_PARSER' ? 'NO_PARSER' : 'ON_DEMAND'}
+          </Badge>
+          {u.previewCapability && <Badge tone="blue">{u.previewCapability}</Badge>}
+        </div>
+      ),
+    },
+    { key: 'format', label: t('รูปแบบ', 'Format'), width: 75, render: (u) => <Badge>{u.format}</Badge> },
     { key: 'size', label: t('ขนาดเดิม', 'Source size'), width: 85, render: (u) => bytes(u.sizeBytes) },
-    { key: 'reason', label: t('เหตุผลที่ไม่ถอดรหัส', 'Reason'), width: 380, render: (u) => <span className="text-neutral-400">{u.reason}</span> },
+    { key: 'reason', label: t('รายละเอียด', 'Details'), width: 290, render: (u) => <span className="text-neutral-400">{u.reason}</span> },
   ], [t])
 
   const failedColumns = useMemo<Column<FailedExtractionItem>[]>(() => [
@@ -125,7 +149,7 @@ export default function Library() {
               {meta.data.failedCount > 0 && <Badge tone="red"><ShieldAlert className="mr-1 inline size-3" />{num(meta.data.failedCount)} {t('พลาด', 'failed')}</Badge>}
             </div>
           )}
-          <Tabs value={tab} onChange={(nextTab) => { setTab(nextTab); setCategory(''); setFormat(''); setStatus(''); }} items={[
+          <Tabs value={tab} onChange={(nextTab) => { setTab(nextTab); setCategory(''); setFormat(''); setSupportTier(''); setClassName(''); setStatus(''); setInspectOverride(null); }} items={[
             ['extracted', `${t('ไฟล์ที่แตกแล้ว', 'Extracted')} (${num(meta.data?.total ?? extracted.total)})`],
             ['unsupported', `${t('ไม่รองรับ / On-demand', 'Unsupported')} (${num(unsupMeta.data?.total ?? meta.data?.unsupportedCount ?? 0)})`],
             ['failed', `${t('ผิดพลาด', 'Failed')} (${num(failed.data?.total ?? 0)})`],
@@ -237,7 +261,25 @@ export default function Library() {
         <>
           <div className="flex min-w-0 flex-1 flex-col gap-2">
             <div className="flex flex-wrap items-center gap-2">
-              <SearchBox value={text} onChange={setText} placeholder={t('ค้นหาไฟล์ที่ยังไม่รองรับหรือเปิด on-demand', 'Search unsupported or on-demand files')} />
+              <SearchBox value={text} onChange={setText} placeholder={t('ค้นหาไฟล์ on-demand, คลาส (Curve/Material/Anim) หรือเหตุผล', 'Search on-demand assets, UObject classes, or paths')} />
+              <Select className="!h-8" value={supportTier} onChange={(e) => setSupportTier(e.target.value)} aria-label={t('ระดับการรองรับ', 'Support tier')}>
+                <option value="">{t('ทุกระดับการรองรับ', 'All tiers')}</option>
+                {(unsupMeta.data?.byTier ?? []).map((tier) => (
+                  <option key={tier.name} value={tier.name}>
+                    {tier.name === 'ON_DEMAND_VIEWABLE' ? t('เปิดดูได้ On-Demand', 'On-Demand Viewable') : t('ไบนารีไม่มี Parser', 'No Parser (Raw)')} ({num(tier.count)})
+                  </option>
+                ))}
+              </Select>
+              <Select className="!h-8" value={capability} onChange={(e) => setCapability(e.target.value)} aria-label={t('ความสามารถพรีวิว', 'Preview capability')}>
+                <option value="">{t('ทุกความสามารถพรีวิว', 'All capabilities')}</option>
+                {(unsupMeta.data?.byCapability ?? []).map((cap) => (
+                  <option key={cap.name} value={cap.name}>{cap.name} ({num(cap.count)})</option>
+                ))}
+              </Select>
+              <Select className="!h-8 max-w-52" value={className} onChange={(e) => setClassName(e.target.value)} aria-label={t('คลาส UObject', 'UObject class')}>
+                <option value="">{t('ทุกคลาส UObject', 'All classes')}</option>
+                {(unsupMeta.data?.byClass ?? []).map((c) => <option key={c.name} value={c.name}>{c.name} ({num(c.count)})</option>)}
+              </Select>
               <Select className="!h-8" value={category} onChange={(e) => setCategory(e.target.value)} aria-label={t('หมวด', 'Category')}>
                 <option value="">{t('ทุกหมวด', 'All categories')}</option>
                 {(unsupMeta.data?.byCategory ?? []).map((c) => <option key={c.name} value={c.name}>{c.name} ({num(c.count)})</option>)}
@@ -251,66 +293,56 @@ export default function Library() {
 
             {unsupported.loading ? <Spinner /> : !unsupported.total && !unsupported.error ? (
               <Panel className="flex-1 items-center justify-center">
-                <Note>{t('ไม่มีรายการไฟล์ที่ไม่รองรับในผลลัพธ์ชุดนี้', 'No unsupported files recorded in this scope yet')}</Note>
+                <Note>{t('ไม่มีรายการในเงื่อนไขที่เลือก', 'No records match these filters')}</Note>
               </Panel>
             ) : (
-              <Grid columns={unsupportedColumns} data={unsupported} onSelect={(i) => setSelectedUnsup(unsupported.row(i) ?? null)} isSelected={(u) => u.sourcePath === selectedUnsup?.sourcePath} />
+              <Grid
+                columns={unsupportedColumns}
+                data={unsupported}
+                onSelect={(i) => {
+                  const row = unsupported.row(i) ?? null
+                  setSelectedUnsup(row)
+                  setInspectOverride(null)
+                }}
+                isSelected={(u) => u.sourcePath === selectedUnsup?.sourcePath}
+              />
             )}
           </div>
 
-          {selectedUnsup && (
-            <Panel className="w-88 shrink-0 !gap-3">
-              <div className="font-semibold break-all">{baseName(selectedUnsup.sourcePath)}</div>
-              <div className="flex flex-wrap gap-1.5">
-                <Badge tone="amber">UNSUPPORTED_FORMAT</Badge>
-                <Badge>{selectedUnsup.category}</Badge>
-                <Badge tone="blue">{selectedUnsup.format}</Badge>
-                <Badge>{bytes(selectedUnsup.sizeBytes)}</Badge>
-              </div>
-              <div className="text-[11px] text-neutral-300">{selectedUnsup.reason}</div>
-              <div className="flex flex-col gap-1 rounded-lg bg-well p-2 text-[11px]">
-                <span className="text-neutral-500">{t('ไฟล์ต้นทางในเกม', 'Source path')}</span>
-                <span className="font-mono break-all text-neutral-300">{selectedUnsup.sourcePath}</span>
-                {(selectedUnsup.sourceContainerPath || provenance.data?.containerName) && (
-                  <>
-                    <span className="mt-1 text-neutral-500">{t('คอนเทนเนอร์ / Key Provenance', 'Container / Key provenance')}</span>
-                    <span className="font-mono break-all text-neutral-300">
-                      {provenance.data?.containerName ?? selectedUnsup.sourceContainerPath}
-                      {provenance.data?.keyGuid ? ` · GUID ${provenance.data.keyGuid}` : ''}
-                    </span>
-                    {provenance.data && (
-                      <span className="text-neutral-400">{provenance.data.keyOrigin} · {provenance.data.keyStatus}</span>
-                    )}
-                  </>
-                )}
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <Button variant="primary" icon={<ExternalLink />} onClick={() => go('files', { q: baseName(selectedUnsup.sourcePath) })}>
-                  {t('ดูไฟล์ต้นฉบับใน Files', 'Inspect in Files')}
+          {(selectedUnsup || inspectOverride) && (
+            <div className="flex shrink-0 flex-col gap-1.5">
+              {selectedUnsup && inspectOverride && inspectOverride !== selectedUnsup.sourcePath && (
+                <Button onClick={() => setInspectOverride(null)}>
+                  ← {t('กลับไปไฟล์ที่เลือก', 'Back to selected')}: {baseName(selectedUnsup.sourcePath)}
                 </Button>
-                {selectedUnsup.category === 'Animations' && (
-                  <Button icon={<ExternalLink />} onClick={() => go('models')}>
-                    {t('เปิดเล่นใน Models', 'Open Models viewer')}
-                  </Button>
-                )}
-              </div>
-            </Panel>
+              )}
+              <AssetInspectorPanel
+                key={inspectOverride ?? selectedUnsup!.sourcePath}
+                path={inspectOverride ?? selectedUnsup!.sourcePath}
+                onNavigateAsset={(nextPath) => setInspectOverride(nextPath)}
+              />
+            </div>
           )}
         </>
       ) : (
-        <Panel className="flex-1">
-          <div className="flex items-center justify-between">
-            <span className="text-neutral-400">{t('รายการที่แตกไฟล์ไม่สำเร็จ (ส่วนอื่นยังคงทำงานต่อ)', 'Items that failed extraction (other items continued normally)')}</span>
-            {(failed.data?.total ?? 0) > 0 && (
-              <Button variant="primary" icon={<RotateCcw />} onClick={() => void retryFailed()}>
-                {t('ลองใหม่รายการที่พลาด', 'Retry failed')}
-              </Button>
-            )}
-          </div>
-          {failed.error ? <Note error>{failed.error}</Note> : !failed.data ? <Spinner />
-            : failed.data.items.length === 0 ? <Note>{t('ไม่มีรายการที่ล้มเหลว', 'No failed extractions')}</Note>
-              : <Grid columns={failedColumns} data={listPaged(failed.data.items)} />}
-        </Panel>
+        <>
+          <Panel className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <SearchBox value={text} onChange={setText} placeholder={t('ค้นหารายการที่ล้มเหลวหรือข้อความ error', 'Search failed assets or error reason')} />
+              {(failed.data?.total ?? 0) > 0 && (
+                <Button variant="primary" icon={<RotateCcw />} onClick={() => void retryFailed()}>
+                  {t('ลองใหม่รายการที่พลาด', 'Retry failed')}
+                </Button>
+              )}
+            </div>
+            {failed.error ? <Note error>{failed.error}</Note> : !failed.data ? <Spinner />
+              : failed.data.items.length === 0 ? <Note>{t('ไม่มีรายการที่ล้มเหลว', 'No failed extractions')}</Note>
+                : <Grid columns={failedColumns} data={listPaged(failed.data.items)} onSelect={(i) => setSelectedFailed(failed.data!.items[i] ?? null)} isSelected={(f) => f.sourcePath === selectedFailed?.sourcePath} />}
+          </Panel>
+          {selectedFailed && (
+            <AssetInspectorPanel key={selectedFailed.sourcePath} path={selectedFailed.sourcePath} />
+          )}
+        </>
       )}
     </Page>
   )

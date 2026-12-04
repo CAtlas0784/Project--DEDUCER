@@ -30,10 +30,25 @@ internal sealed class Backend : IDisposable
     private sealed record ClearLibraryRequest(bool IncludeMediaCache = false);
     private sealed record PickerRequest(string? Title = null, string? Filter = null);
     private sealed record ExtractedFacetCache(IReadOnlyList<ExtractedAssetRecord> Source, int Verified, int Unverified, object[] Categories, object[] Formats);
-    private sealed record UnsupportedFacetCache(IReadOnlyList<UnsupportedExtractionItem> Source, object[] Categories, object[] Formats);
+    private sealed record UnsupportedRowEntry(
+        UnsupportedExtractionItem Item,
+        string PrimaryClass,
+        string SupportTier,
+        bool HasParentPackage,
+        string? ParentPackagePath,
+        string PreviewCapability);
+    private sealed record UnsupportedFacetCache(
+        IReadOnlyList<UnsupportedExtractionItem> Source,
+        UnsupportedRowEntry[] Entries,
+        object[] Categories,
+        object[] Formats,
+        object[] Tiers,
+        object[] Classes,
+        object[] Capabilities);
 
     private readonly string _root;
     private readonly PipelineOrchestrator _orchestrator;
+    private readonly AssetInspectService _inspector;
     private readonly object _servicesGate = new();
     private GameServices? _services;
     private ExtractedFacetCache? _extFacetCache;
@@ -45,6 +60,7 @@ internal sealed class Backend : IDisposable
     {
         _root = root;
         _orchestrator = new PipelineOrchestrator(root, adapters: new HostAdapters(this));
+        _inspector = new AssetInspectService(_orchestrator);
         _orchestrator.StartOnLaunchIfEnabled();
     }
 
@@ -358,42 +374,88 @@ internal sealed class Backend : IDisposable
                 var wsU = _orchestrator.GetWorkspaceState();
                 var uCat = Text("category");
                 var uFmt = Text("format");
+                var uTier = Text("supportTier");
+                var uClass = Text("className");
+                var uCap = Text("capability");
                 var allUnsup = wsU.UnsupportedAssets ?? [];
                 var unsupCache = _unsupFacetCache;
                 if (unsupCache == null || !ReferenceEquals(unsupCache.Source, allUnsup))
                 {
                     var uCats = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
                     var uFmts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-                    foreach (var u in allUnsup)
+                    var uTiers = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                    var uClasses = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                    var uCaps = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                    var entries = new UnsupportedRowEntry[allUnsup.Count];
+                    for (var i = 0; i < allUnsup.Count; i++)
                     {
+                        var u = allUnsup[i];
+                        var c = AssetCatalogClassifier.ClassifyUnsupported(u);
+                        entries[i] = new UnsupportedRowEntry(u, c.PrimaryClass, c.SupportTier, c.HasParentPackage, c.ParentPackagePath, c.PreviewCapability);
                         uCats[u.Category] = uCats.GetValueOrDefault(u.Category) + 1;
                         uFmts[u.Format] = uFmts.GetValueOrDefault(u.Format) + 1;
+                        uTiers[c.SupportTier] = uTiers.GetValueOrDefault(c.SupportTier) + 1;
+                        uClasses[c.PrimaryClass] = uClasses.GetValueOrDefault(c.PrimaryClass) + 1;
+                        uCaps[c.PreviewCapability] = uCaps.GetValueOrDefault(c.PreviewCapability) + 1;
                     }
                     unsupCache = new UnsupportedFacetCache(
                         allUnsup,
+                        entries,
                         uCats.OrderByDescending(kv => kv.Value).Select(kv => (object)new { name = kv.Key, count = kv.Value }).ToArray(),
-                        uFmts.OrderByDescending(kv => kv.Value).Select(kv => (object)new { name = kv.Key, count = kv.Value }).ToArray());
+                        uFmts.OrderByDescending(kv => kv.Value).Select(kv => (object)new { name = kv.Key, count = kv.Value }).ToArray(),
+                        uTiers.OrderByDescending(kv => kv.Value).Select(kv => (object)new { name = kv.Key, count = kv.Value }).ToArray(),
+                        uClasses.OrderByDescending(kv => kv.Value).Take(150).Select(kv => (object)new { name = kv.Key, count = kv.Value }).ToArray(),
+                        uCaps.OrderByDescending(kv => kv.Value).Select(kv => (object)new { name = kv.Key, count = kv.Value }).ToArray());
                     _unsupFacetCache = unsupCache;
                 }
-                IReadOnlyList<UnsupportedExtractionItem> unsupHits = string.IsNullOrEmpty(q) && string.IsNullOrEmpty(uCat) && string.IsNullOrEmpty(uFmt)
-                    ? allUnsup
-                    : allUnsup.Where(u =>
-                        (string.IsNullOrEmpty(q) || u.SourcePath.Contains(q, StringComparison.OrdinalIgnoreCase) || u.Reason.Contains(q, StringComparison.OrdinalIgnoreCase) || u.SourceContainerPath.Contains(q, StringComparison.OrdinalIgnoreCase)) &&
-                        (string.IsNullOrEmpty(uCat) || u.Category.Equals(uCat, StringComparison.OrdinalIgnoreCase)) &&
-                        (string.IsNullOrEmpty(uFmt) || u.Format.Equals(uFmt, StringComparison.OrdinalIgnoreCase)))
+                IReadOnlyList<UnsupportedRowEntry> unsupHits =
+                    string.IsNullOrEmpty(q) && string.IsNullOrEmpty(uCat) && string.IsNullOrEmpty(uFmt) && string.IsNullOrEmpty(uTier) && string.IsNullOrEmpty(uClass) && string.IsNullOrEmpty(uCap)
+                    ? unsupCache.Entries
+                    : unsupCache.Entries.Where(r =>
+                        (string.IsNullOrEmpty(q) || r.Item.SourcePath.Contains(q, StringComparison.OrdinalIgnoreCase) || r.PrimaryClass.Contains(q, StringComparison.OrdinalIgnoreCase) || r.Item.Reason.Contains(q, StringComparison.OrdinalIgnoreCase) || r.Item.SourceContainerPath.Contains(q, StringComparison.OrdinalIgnoreCase)) &&
+                        (string.IsNullOrEmpty(uCat) || r.Item.Category.Equals(uCat, StringComparison.OrdinalIgnoreCase)) &&
+                        (string.IsNullOrEmpty(uFmt) || r.Item.Format.Equals(uFmt, StringComparison.OrdinalIgnoreCase)) &&
+                        (string.IsNullOrEmpty(uTier) || r.SupportTier.Equals(uTier, StringComparison.OrdinalIgnoreCase)) &&
+                        (string.IsNullOrEmpty(uClass) || r.PrimaryClass.Equals(uClass, StringComparison.OrdinalIgnoreCase)) &&
+                        (string.IsNullOrEmpty(uCap) || r.PreviewCapability.Equals(uCap, StringComparison.OrdinalIgnoreCase)))
                         .ToArray();
                 reply = Reply.Json(new
                 {
                     total = unsupHits.Count,
-                    items = unsupHits.Skip(offset).Take(limit).ToArray(),
+                    items = unsupHits.Skip(offset).Take(limit).Select(r => new
+                    {
+                        r.Item.SourcePath,
+                        r.Item.Category,
+                        r.Item.Format,
+                        r.Item.SizeBytes,
+                        r.Item.SourceFingerprint,
+                        r.Item.Reason,
+                        r.Item.RecordedAt,
+                        r.Item.SourceContainerPath,
+                        r.PrimaryClass,
+                        r.SupportTier,
+                        r.HasParentPackage,
+                        r.ParentPackagePath,
+                        r.PreviewCapability,
+                    }).ToArray(),
                     byCategory = unsupCache.Categories,
                     byFormat = unsupCache.Formats,
+                    byTier = unsupCache.Tiers,
+                    byClass = unsupCache.Classes,
+                    byCapability = unsupCache.Capabilities,
                 });
                 return true;
 
             case ("GET", "library/failed"):
-                var failed = _orchestrator.GetWorkspaceState().FailedExtractions;
-                reply = Reply.Json(new { total = failed.Count, items = failed.Skip(offset).Take(limit).ToArray() });
+                var allFailed = _orchestrator.GetWorkspaceState().FailedExtractions;
+                IReadOnlyList<FailedExtractionItem> failedHits = string.IsNullOrEmpty(q)
+                    ? allFailed
+                    : allFailed.Where(f =>
+                        f.SourcePath.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                        f.Format.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                        f.Error.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                        f.SourceContainerPath.Contains(q, StringComparison.OrdinalIgnoreCase)).ToArray();
+                reply = Reply.Json(new { total = failedHits.Count, items = failedHits.Skip(offset).Take(limit).ToArray() });
                 return true;
 
             case ("GET", "library/file"):
@@ -522,8 +584,46 @@ internal sealed class Backend : IDisposable
             case ("GET", "model"): return Reply.Bytes(s.Media.Model(Need("path")));
             case ("GET", "model/character"): return Reply.Json(s.Media.Character(Need("path")));
             case ("GET", "texture"): return Reply.Bytes(s.Media.Texture(Need("path"), Number("maxSize") ?? 0));
-            case ("GET", "texture.png"): return Reply.Bytes(s.Media.TexturePng(Need("path"), Number("maxSize") ?? 0), "image/png");
-            case ("GET", "anims"): return Reply.Json(s.Media.Anims(Text("model"), q, offset, limit));
+            case ("GET", "texture.png"):
+            {
+                var texPath = Need("path");
+                var max = Number("maxSize") ?? 0;
+                var png = Number("slice") is { } sIdx && sIdx >= 0
+                    ? s.Media.TextureSlicePng(texPath, sIdx, max)
+                    : s.Media.TexturePng(texPath, max);
+                return Reply.Bytes(png, "image/png");
+            }
+            case ("GET", "material/preview"):
+                return s.Media.PreviewMaterial(Need("path")) is { } matPrev
+                    ? Reply.Json(matPrev)
+                    : Reply.Error(404, "Material preview unavailable");
+            case ("GET", "anim/resolve"):
+                return Reply.Json(s.Media.ResolveAnimation(Need("path")));
+            case ("GET", "anim/skeleton-rig"):
+                return Reply.Bytes(s.Media.SkeletonRigDmdl(Need("path")));
+            case ("GET", "physics/preview"):
+                return Reply.Json(s.Media.PreviewPhysics(Need("path")));
+            case ("GET", "world/scene"):
+                return Reply.Json(s.Media.ReadWorldScene(Need("path"), offset, Number("limit") ?? 250));
+            case ("GET", "world/mesh"):
+            {
+                var wmesh = s.Media.ReadEmbeddedWorldMeshDmdl(Need("umap"), Number("exportIndex") ?? -1);
+                return wmesh is { Length: > 0 }
+                    ? Reply.Bytes(wmesh)
+                    : Reply.Error(404, "Embedded static mesh not found in world package");
+            }
+            case ("GET", "anims"):
+            {
+                var modelParam = Text("model");
+                if (modelParam != null && modelParam.StartsWith("skelrig:", StringComparison.OrdinalIgnoreCase))
+                {
+                    var resolved = s.Media.ResolveAnimation(modelParam["skelrig:".Length..]);
+                    modelParam = resolved.CompatibleModels.FirstOrDefault()?.Path;
+                    if (modelParam == null)
+                        return Reply.Json(new { total = 0, items = Array.Empty<object>() });
+                }
+                return Reply.Json(s.Media.Anims(modelParam, q, offset, limit));
+            }
             case ("GET", "anim"): return Reply.Bytes(s.Media.Anim(Need("path")));
             case ("GET", "sequences"): return Reply.Json(s.Media.Sequences(q, offset, limit));
             case ("GET", "sequence"): return Reply.Bytes(s.Media.Sequence(Need("path")), "application/json; charset=utf-8");
@@ -534,6 +634,18 @@ internal sealed class Backend : IDisposable
             case ("GET", "audio/events"): return Reply.Json(s.Audio.Events(q, offset, limit));
             case ("GET", "audio/voices"): return Reply.Json(s.Audio.VoiceLines(q, offset, limit));
             case ("GET", "audio/wav"): return Reply.Bytes(s.Audio.Wav(Need("path")), "audio/wav");
+            case ("GET", "audio/bank-wem"):
+                if (!uint.TryParse(Need("wemId"), out var wemId)) throw new ArgumentException("invalid wemId");
+                return Reply.Bytes(s.Audio.BankWemWav(Need("path"), wemId), "audio/wav");
+            case ("GET", "font"):
+                var fontPath = Need("path").Replace('\\', '/');
+                if (!s.Library.Files.ContainsKey(fontPath)) throw new FileNotFoundException($"Font file not found: {fontPath}");
+                var fontBytes = s.Library.GetCopy(fontPath).Read();
+                var (validFont, fontMime) = AssetInspectService.ValidateFontHeader(fontBytes);
+                if (!validFont) return Reply.Error(422, "Requested file does not start with a valid TTF/OTF/SFNT header.");
+                return Reply.Bytes(fontBytes, fontMime);
+            case ("GET", "asset/inspect"):
+                return Reply.Json(_inspector.Inspect(s, Need("path"), Number("maxChars") ?? 65_000));
             case ("GET", "audio/cues") when Text("video") is { } video:
                 return Reply.Json(s.Audio.VideoCues(video, Text("voice"), Text("text") ?? s.Settings.Language));
             case ("GET", "audio/cues"):

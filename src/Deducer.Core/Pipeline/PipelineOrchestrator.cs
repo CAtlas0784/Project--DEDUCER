@@ -751,6 +751,7 @@ public sealed class PipelineOrchestrator : IDisposable
                 _checkpoint = checkpoint;
                 _history = history;
                 RefreshStatsLocked(checkpoint);
+                _cachedFileAccounting = BuildFileAccounting(nextLib, finalScan, index, checkpoint, _lastQueuedCount);
             }
             _adapters?.OnLibraryReady(_settings, nextLib);
             previousLib?.Dispose();
@@ -895,9 +896,7 @@ public sealed class PipelineOrchestrator : IDisposable
                 _total = workQueue.Count;
                 _done = 0;
                 _extractStartedAt = DateTimeOffset.UtcNow;
-                var initialNonCoreDone = checkpoint.ExtractedItems.Keys.Count(k => nextLib.Files.TryGetValue(k, out var e) && e.Ext is not ("data" or "proto"));
-                var initialUnsupportedNonCore = checkpoint.UnsupportedItems.Keys.Count(k => nextLib.Files.TryGetValue(k, out var e) && e.Ext is not ("data" or "proto"));
-                _cachedFileAccounting = BuildFileAccounting(nextLib, finalScan, index, _cachedExtractedCount, _cachedVerifiedCount, _cachedFailedCount, _lastQueuedCount, initialNonCoreDone, _cachedUnsupportedCount, initialUnsupportedNonCore);
+                _cachedFileAccounting = BuildFileAccounting(nextLib, finalScan, index, checkpoint, _lastQueuedCount);
             }
 
             if (skippedUnchanged > 0)
@@ -1016,11 +1015,7 @@ public sealed class PipelineOrchestrator : IDisposable
                 var finalIndex = EnrichKnownIndex(index, finalScan, nextLib, checkpoint);
                 lock (_stateGate) { _knownIndex = finalIndex; }
             }
-            var finalNonCoreDone = checkpoint.ExtractedItems.Keys.Count(k => nextLib.Files.TryGetValue(k, out var e) && e.Ext is not ("data" or "proto"));
-            var finalUnsupportedNonCore = checkpoint.UnsupportedItems.Keys.Count(k => nextLib.Files.TryGetValue(k, out var e) && e.Ext is not ("data" or "proto"));
-            var fileAccounting = BuildFileAccounting(nextLib, finalScan, _knownIndex, checkpoint.ExtractedItems.Count,
-                checkpoint.ExtractedItems.Values.Count(e => e.Status == AssetAvailabilityStatus.EXTRACTED_VERIFIED),
-                checkpoint.FailedItems.Count, workQueue.Count, finalNonCoreDone, checkpoint.UnsupportedItems.Count, finalUnsupportedNonCore);
+            var fileAccounting = BuildFileAccounting(nextLib, finalScan, _knownIndex, checkpoint, workQueue.Count);
             lock (_stateGate)
             {
                 _scan = finalScan;
@@ -1616,35 +1611,76 @@ public sealed class PipelineOrchestrator : IDisposable
         return scan with { Summary = updatedSummary, Containers = updatedContainers };
     }
 
-    private static FileAccountingSummary BuildFileAccounting(
+    internal static FileAccountingSummary BuildFileAccounting(
         GameLibrary library,
         ContainerScanResult scan,
         KnownAssetIndex? knownIndex,
-        int extractedTotal,
-        int verifiedTotal,
-        int failedTotal,
-        int queuedLastRun,
-        int extractedNonCoreLibraryFiles = 0,
-        int unsupportedTotal = 0,
-        int unsupportedNonCoreLibraryFiles = 0)
+        PipelineCheckpoint checkpoint,
+        int queuedLastRun)
     {
-        var extCounts = library.Sorted
-            .GroupBy(f => string.IsNullOrEmpty(f.Ext) ? "(none)" : f.Ext.ToLowerInvariant(), StringComparer.OrdinalIgnoreCase)
-            .OrderByDescending(g => g.Count())
-            .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
+        var extRaw = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var rawBinaryOnly = 0;
+        var mountedExtracted = 0;
+        var mountedUnsupported = 0;
+        var mountedFailed = 0;
+        var mountedPending = 0;
+        var pendingFullNonCore = 0;
+        var onDemandPreviewable = 0;
+        var genuineUnsupported = 0;
+
+        foreach (var f in library.Sorted)
+        {
+            var extKey = string.IsNullOrEmpty(f.Ext) ? "(none)" : f.Ext.ToLowerInvariant();
+            extRaw[extKey] = extRaw.GetValueOrDefault(extKey) + 1;
+            var isCore = extKey is "data" or "proto";
+            if (extKey is not ("data" or "proto" or "usm" or "wem" or "uasset" or "locres" or "png" or "svg" or "txt" or "ini" or "cfg" or "json" or "uplugin" or "upluginmanifest" or "uproject" or "xml" or "csv" or "lua" or "md" or "tps" or "pem"))
+                rawBinaryOnly++;
+
+            // Strictly mutually exclusive primary partition across all unique mounted virtual paths:
+            // Extracted > Unsupported > Failed > Pending
+            if (checkpoint.ExtractedItems.ContainsKey(f.Path))
+            {
+                mountedExtracted++;
+            }
+            else if (checkpoint.UnsupportedItems.TryGetValue(f.Path, out var unsup))
+            {
+                mountedUnsupported++;
+                if (AssetCatalogClassifier.IsOnDemandPreviewable(unsup))
+                    onDemandPreviewable++;
+                else
+                    genuineUnsupported++;
+            }
+            else if (checkpoint.FailedItems.ContainsKey(f.Path))
+            {
+                mountedFailed++;
+            }
+            else
+            {
+                mountedPending++;
+                if (!isCore)
+                    pendingFullNonCore++;
+            }
+        }
+
+        var extCounts = extRaw
+            .OrderByDescending(kv => kv.Value)
+            .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase);
 
         var eligibleCore = extCounts.GetValueOrDefault("data") + extCounts.GetValueOrDefault("proto");
-        var rawBinaryOnly = library.Sorted.Count(f => f.Ext is not ("data" or "proto" or "usm" or "wem" or "uasset" or "locres" or "png" or "svg" or "txt" or "ini" or "cfg" or "json" or "uplugin" or "upluginmanifest" or "uproject" or "xml" or "csv" or "lua" or "md" or "tps" or "pem"));
         var rawCopies = library.RawCopiesBeforeDedupe > 0 ? library.RawCopiesBeforeDedupe : library.Sorted.Count;
         var dupOverrides = Math.Max(0, rawCopies - library.Sorted.Count);
         var indexedTotal = knownIndex?.Records.Count ?? 0;
         var indexedReadable = knownIndex?.Records.Count(r => r.Status is AssetAvailabilityStatus.PAYLOAD_READABLE or AssetAvailabilityStatus.EXTRACTED_VERIFIED or AssetAvailabilityStatus.EXTRACTED_UNVERIFIED) ?? 0;
         var indexedLocked = Math.Max(0, indexedTotal - indexedReadable);
+
+        var extractedTotal = checkpoint.ExtractedItems.Count;
+        var verifiedTotal = checkpoint.ExtractedItems.Values.Count(e => e.Status == AssetAvailabilityStatus.EXTRACTED_VERIFIED);
         var unverified = Math.Max(0, extractedTotal - verifiedTotal);
-        var pendingFullNonCore = Math.Max(0, library.Sorted.Count - eligibleCore - extractedNonCoreLibraryFiles - unsupportedNonCoreLibraryFiles);
-        var derivedCount = Math.Max(0, extractedTotal - Math.Min(extractedTotal, eligibleCore + extractedNonCoreLibraryFiles));
-        var derivedNote = derivedCount > 0 ? $" (+{derivedCount:N0} derived artifact e.g. Protocol/cmd_id.json)" : "";
-        var note = $"Mounted {library.Sorted.Count:N0} unique virtual files across {scan.Summary.ReadableContainers} unlocked containers ({rawCopies:N0} raw VFS entries minus {dupOverrides:N0} patch overrides). Core: .data ({extCounts.GetValueOrDefault("data"):N0}) + .proto ({extCounts.GetValueOrDefault("proto"):N0}) = {eligibleCore:N0}{derivedNote}; unsupported/on-demand tracked without raw dump: {unsupportedTotal:N0}; pending Full non-Core: {pendingFullNonCore:N0}. TSV index ({indexedTotal:N0} name-only rows) covers {indexedLocked:N0} locked + {indexedReadable:N0} readable paths separately.";
+        var failedTotal = checkpoint.FailedItems.Count;
+        var unsupportedTotal = checkpoint.UnsupportedItems.Count;
+        var derivedTotal = Math.Max(0, extractedTotal - mountedExtracted);
+        var derivedNote = derivedTotal > 0 ? $" + {derivedTotal:N0} derived artifact(s) e.g. Protocol/cmd_id.json = {extractedTotal:N0} total extracted" : "";
+        var note = $"Mounted {library.Sorted.Count:N0} unique virtual files across {scan.Summary.ReadableContainers} unlocked containers ({rawCopies:N0} raw VFS entries minus {dupOverrides:N0} patch overrides). Exact partition: {mountedExtracted:N0} mounted extracted + {mountedUnsupported:N0} unsupported/on-demand ({onDemandPreviewable:N0} viewable + {genuineUnsupported:N0} no-parser) + {mountedFailed:N0} failed + {mountedPending:N0} pending = {mountedExtracted + mountedUnsupported + mountedFailed + mountedPending:N0}{derivedNote}. Core (.data + .proto): {eligibleCore:N0}. TSV index ({indexedTotal:N0} name-only rows) covers {indexedLocked:N0} locked + {indexedReadable:N0} readable paths separately.";
 
         return new FileAccountingSummary(
             DiscoveredUniqueFiles: library.Sorted.Count,
@@ -1666,7 +1702,12 @@ public sealed class PipelineOrchestrator : IDisposable
             RawBinaryOnlyFiles: rawBinaryOnly,
             ExtensionCounts: extCounts,
             ReconciliationNote: note,
-            UnsupportedTotal: unsupportedTotal);
+            UnsupportedTotal: unsupportedTotal,
+            MountedExtractedTotal: mountedExtracted,
+            DerivedArtifactsTotal: derivedTotal,
+            PendingTotal: mountedPending,
+            OnDemandPreviewableTotal: onDemandPreviewable,
+            GenuineUnsupportedTotal: genuineUnsupported);
     }
 
     public void Dispose()

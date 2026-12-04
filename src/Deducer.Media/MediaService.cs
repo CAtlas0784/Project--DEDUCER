@@ -36,6 +36,7 @@ public sealed class MediaService
     private readonly SkeletalMeshConverter _skeletal;
     private readonly AnimSequenceConverter _anims;
     private readonly AssetIndex _index;
+    private readonly AssetInspector _inspector;
     private readonly DiskCache _cache;
     private readonly Lazy<Dictionary<string, string>> _modelNames;
     private readonly Func<string, PackageDiagnostic?>? _diagnose;
@@ -49,6 +50,7 @@ public sealed class MediaService
         _anims = new AnimSequenceConverter(_packages);
         _cache = new DiskCache(cacheDir, _packages.Stamp(), gameDir);
         _index = new AssetIndex(_packages, _cache);
+        _inspector = new AssetInspector(_packages, ReadAnim);
         _modelNames = new(() => _index.Models.GroupBy(m => m.Name, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() == 1)
             .ToDictionary(g => g.Key, g => g.First().Path, StringComparer.OrdinalIgnoreCase));
         _diagnose = diagnose;
@@ -209,6 +211,59 @@ public sealed class MediaService
             $"Unsupported Unreal asset class: {string.Join(", ", nonEmpty.Take(3))}");
     }
 
+    /// <summary>Lazy per-asset UObject inspector for rich UI previewing without bulk loading.</summary>
+    public AssetInspectorPayload InspectAsset(string path, int maxChars = 65_000) =>
+        _inspector.InspectPackage(Canonical(path), maxChars);
+
+    private MaterialPreviewReader? _materialPreview;
+    private AnimSceneReader? _animScene;
+    private PhysicsSceneReader? _physicsScene;
+    private WorldSceneReader? _worldScene;
+
+    private MaterialPreviewReader MaterialPreview => _materialPreview ??= new MaterialPreviewReader(_packages, _materials);
+    private AnimSceneReader AnimScene => _animScene ??= new AnimSceneReader(_packages, _cache);
+    private PhysicsSceneReader PhysicsScene => _physicsScene ??= new PhysicsSceneReader(_packages, AnimScene);
+    private WorldSceneReader WorldScene => _worldScene ??= new WorldSceneReader(_packages, _materials);
+
+    public TextureArrayInfo? InspectTextureArray(string path)
+    {
+        var canon = Canonical(path);
+        var arr = _packages.First<CUE4Parse.UE4.Assets.Exports.Texture.UTexture2DArray>(canon);
+        return arr == null ? null : TextureArrayConverter.Inspect(arr);
+    }
+
+    public byte[] TextureSlicePng(string path, int slice, int maxSize = 0)
+    {
+        var canon = Canonical(path);
+        var arr = _packages.First<CUE4Parse.UE4.Assets.Exports.Texture.UTexture2DArray>(canon);
+        if (arr == null) return TexturePng(canon, maxSize);
+        return _cache.GetOrAdd("png-arr", $"{canon}|{slice}|{maxSize}", () =>
+            TextureArrayConverter.ToPng(arr, slice, maxSize)
+            ?? throw new InvalidDataException($"Unable to decode Texture2DArray slice {slice} from {canon}"));
+    }
+
+    public MaterialPreviewData? PreviewMaterial(string path) => MaterialPreview.ReadPreview(Canonical(path));
+
+    public AnimResolveResult ResolveAnimation(string path) => AnimScene.Resolve(Canonical(path));
+
+    public byte[] SkeletonRigDmdl(string path)
+    {
+        var canon = Canonical(path);
+        return _cache.GetOrAdd("skelrig", canon, () => AnimScene.BuildSkeletonRigDmdl(canon));
+    }
+
+    public PhysicsPreviewData PreviewPhysics(string path) => PhysicsScene.Read(Canonical(path));
+
+    public WorldScenePage ReadWorldScene(string path, int offset = 0, int limit = 250) =>
+        WorldScene.ReadPage(Canonical(path), offset, limit);
+
+    public byte[]? ReadEmbeddedWorldMeshDmdl(string umapPath, int exportIndex)
+    {
+        var canon = Canonical(umapPath);
+        return _cache.GetOrAdd("wmesh", $"{canon}|{exportIndex}", () =>
+            WorldScene.ReadEmbeddedStaticMeshDmdl(canon, exportIndex) ?? []);
+    }
+
     public long CacheBytes() => _cache.Bytes();
     public long ClearCache() => _cache.Clear();
 
@@ -275,10 +330,11 @@ public sealed class MediaService
             try
             {
                 var file = media._packages.File(packagePath);
-                if (file.Extension.Equals("umap", StringComparison.OrdinalIgnoreCase) || file.Size > 8 << 20)
+                var isRoot = file.Path.Equals(rootPath, StringComparison.OrdinalIgnoreCase);
+                var maxBytes = isRoot ? MaxLevelBytes : (8L << 20);
+                if (file.Extension.Equals("umap", StringComparison.OrdinalIgnoreCase) || file.Size > maxBytes)
                     return null;
-                if (!file.Path.Equals(rootPath, StringComparison.OrdinalIgnoreCase) &&
-                    media._packages.ClassNames(file).Contains("World"))
+                if (!isRoot && media._packages.ClassNames(file).Contains("World"))
                     return null;
                 return JArray.Parse(JsonConvert.SerializeObject(media._packages.Load(packagePath).GetExports()));
             }

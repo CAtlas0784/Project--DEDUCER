@@ -88,7 +88,9 @@ export class Studio {
 
   async open(path: string) {
     const abort = this.begin(path)
-    const info = await get<CharacterInfo>('model/character', { path }, abort.signal).catch(() => null)
+    const info = path.startsWith('skelrig:')
+      ? null
+      : await get<CharacterInfo>('model/character', { path }, abort.signal).catch(() => null)
     if (abort.signal.aborted) return
     await this.build(info?.parts?.length ? info.parts : [{ path, role: 'body' }], abort)
   }
