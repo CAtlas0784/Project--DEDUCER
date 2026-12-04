@@ -13,4 +13,10 @@
     <!-- A per-user install keeps files under the user's profile, which these checks are written against. -->
     <SuppressIces>ICE38;ICE64;ICE91</SuppressIces>
   </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Install screens, and the action that opens the program from the last one. -->
+    <PackageReference Include="WixToolset.UI.wixext" Version="5.0.2" />
+    <PackageReference Include="WixToolset.Util.wixext" Version="5.0.2" />
+  </ItemGroup>
 </Project>

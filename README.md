@@ -33,7 +33,7 @@
 - ถ้าจะฟังเสียง: [vgmstream](https://vgmstream.org) (`vgmstream-cli.exe`)
 
 **แบบไม่ต้อง build เอง:** โหลดจากหน้า Releases บน GitHub เลือกได้สองแบบ ไม่ต้องลง .NET หรือ Node.js
-- `DEDUCER-x.y.z-win-x64.msi` ติดตั้งเฉพาะผู้ใช้คนนี้ ไว้ที่ `%LocalAppData%\Programs\DEDUCER` ไม่ต้องใช้สิทธิ์ admin และมีทางลัดใน Start
+- `DEDUCER-x.y.z-win-x64.msi` ติดตั้งเฉพาะผู้ใช้คนนี้ ไว้ที่ `%LocalAppData%\Programs\DEDUCER` ไม่ต้องใช้สิทธิ์ admin มีหน้าจอติดตั้ง และมีทางลัดใน Start กับบนหน้าจอ เปิดครั้งแรกแอปจะถามที่อยู่เกมและคีย์เอง
 - `DEDUCER-x.y.z-win-x64.zip` แตกไฟล์ไว้ที่ไหนก็ได้ที่เขียนไฟล์ได้
 
 เปิดครั้งแรกแอปจะสร้าง `config/settings.json` ให้ ใส่ค่าตามตารางด้านล่าง แล้วเปิดใหม่ ถอนการติดตั้งแล้ว settings, cache และ output จะยังอยู่

@@ -16,24 +16,34 @@ internal sealed class Backend : IDisposable
     private sealed record LanguageChange(string? Language);
     private sealed record RevealRequest(string? Path);
 
-    private readonly Task<GameServices> _services;
+    private readonly string _root;
+    private volatile Task<GameServices> _services;
 
     public Backend(string root)
     {
-        _services = Task.Run(() => GameServices.Open(root));
+        _root = root;
+        _services = Open();
+    }
+
+    private Task<GameServices> Open()
+    {
+        var services = Task.Run(() => GameServices.Open(_root));
         // The first scan of a game version takes a while, so it starts before anyone opens the page.
-        _services.ContinueWith(t => { t.Result.Media.Models(limit: 1); t.Result.Media.Anims(limit: 1); t.Result.Audio.Warm(); },
+        services.ContinueWith(t => { t.Result.Media.Models(limit: 1); t.Result.Media.Anims(limit: 1); t.Result.Audio.Warm(); },
             TaskContinuationOptions.OnlyOnRanToCompletion);
+        return services;
     }
 
     public async Task<Reply> Handle(Request request, string route)
     {
+        if (route == "setup") return await Setup(request);
         GameServices services;
         try { services = await _services; }
         catch (Exception e)
         {
             return route == "status"
-                ? Reply.Json(new { ready = false, gameDir = "", version = "", counts = new Counts(0, 0, 0, 0, 0), error = e.Message })
+                // A missing or wrong setting is not a fault: the page shows the first-run screen for it.
+                ? Reply.Json(new { ready = false, gameDir = "", version = "", counts = new Counts(0, 0, 0, 0, 0), error = e.Message, setup = e is ConfigException })
                 : Reply.Error(503, e.Message);
         }
         try { return Run(services, request, route); }
@@ -46,6 +56,23 @@ internal sealed class Backend : IDisposable
             return Reply.Error(422, e.Message);
         }
         catch (Exception e) { return Reply.Error(500, $"{e.GetType().Name}: {e.Message}"); }
+    }
+
+    /// <summary>
+    /// <c>GET setup</c> reads the first-run values; <c>POST setup</c> saves them and opens the game again. Both work
+    /// before the game is open, which is when they are needed.
+    /// </summary>
+    private async Task<Reply> Setup(Request request)
+    {
+        if (request.Method != "POST") return Reply.Json(DeducerSettings.Setup(_root));
+        try
+        {
+            DeducerSettings.SaveSetup(_root, JsonSerializer.Deserialize<SetupChange>(request.Body, Reply.JsonOptions) ?? new SetupChange());
+            await (_services = Open());
+            return Reply.Json(new { ready = true });
+        }
+        catch (Exception e) when (e is ConfigException or JsonException) { return Reply.Json(new { ready = false, error = e.Message }); }
+        catch (Exception e) { return Reply.Json(new { ready = false, error = $"{e.GetType().Name}: {e.Message}" }); }
     }
 
     private static Reply Run(GameServices s, Request request, string route)

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0 (2026-12-04)
+
+- The MSI now shows install screens: the licence, Install, and a last page that can open DEDUCER. It adds a desktop shortcut as well as the Start menu one.
+- The program has its own icon (window, taskbar, shortcuts, Apps list) and a logo in the sidebar.
+- First start: when the game folder or the key is missing, a setup screen asks for them (game folder, AES key or a JSON file holding it, and vgmstream if wanted) instead of showing an error. It checks the folder, saves `config/settings.json` and opens the game without a restart. The key is never sent back to the screen.
+- The packaging workflow installs the MSI on a clean Windows machine, starts the installed program, checks that the setup screen and logo appear and that the key stays hidden, then uninstalls it. A package that fails this is not released.
+
 ## 0.4.0 (2026-12-04)
 
 - The Timeline list shows the scenes the game plays (from its sequence table) by default, grouped by folder: story chapter, character show, ultimate, character creation, team. Shots and layers inside a scene, and other working files, are a choice away.

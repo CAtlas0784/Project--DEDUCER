@@ -127,4 +127,32 @@ public sealed class ConfigTests : IDisposable
         Assert.False(store.Delete("dir/Model", "../ท่า: 1"));
         Assert.Null(store.Get("dir/Model", "../ท่า: 1"));
     }
+
+    [Fact]
+    public void Setup_never_shows_the_key()
+    {
+        _box.Configure(aesKey: "0x" + new string('a', 64));
+        var view = DeducerSettings.Setup(_box.Root);
+        Assert.True(view.KeySet);
+        Assert.True(view.GameFound);
+        Assert.DoesNotContain("aaaa", JsonSerializer.Serialize(view));
+    }
+
+    [Fact]
+    public void SaveSetup_rejects_a_wrong_folder_and_a_bad_key()
+    {
+        Assert.Throws<ConfigException>(() => DeducerSettings.SaveSetup(_box.Root, new SetupChange(GameDir: _box.Root + "/nowhere")));
+        Assert.Throws<ConfigException>(() => DeducerSettings.SaveSetup(_box.Root, new SetupChange(AesKey: "0x12")));
+    }
+
+    [Fact]
+    public void SaveSetup_keeps_the_key_and_other_settings()
+    {
+        var output = Path.Combine(_box.Root, "out");
+        _box.Configure(output: output, aesKey: "0x" + new string('b', 64));
+        DeducerSettings.SaveSetup(_box.Root, new SetupChange(GameDir: "\"" + _box.Game + "\"", AesKey: ""));
+        var json = File.ReadAllText(Path.Combine(_box.Root, "config", "settings.json"));
+        Assert.Contains(new string('b', 64), json);
+        Assert.Equal(output, _box.Load(null).OutputDir);
+    }
 }

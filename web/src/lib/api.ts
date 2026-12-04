@@ -3,6 +3,8 @@ export type Page<T> = { total: number; items: T[] }
 export type FileItem = { path: string; size: number; ext: string; patches: Patch[] }
 export type Status = {
   ready: boolean; gameDir: string; version: string; error?: string
+  /** True when the game folder or key is missing or wrong: the first-run screen is shown. */
+  setup?: boolean
   counts: { paks: number; utocs: number; lockedPaks: number; lockedUtocs: number; files: number }
 }
 export type LockedPack = { name: string; package: string; category: string; bytes: number; packages: number }

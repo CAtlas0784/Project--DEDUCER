@@ -23,3 +23,5 @@ dist/
 
 # Built by the package workflow
 package/
+out/
+smoke/

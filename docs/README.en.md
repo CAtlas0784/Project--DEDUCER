@@ -32,7 +32,7 @@ A Windows app for browsing the files of your own detective game install: tables,
 - For sound: [vgmstream](https://vgmstream.org) (`vgmstream-cli.exe`)
 
 **Without building:** download from the GitHub Releases page. .NET and Node.js are not needed.
-- `DEDUCER-x.y.z-win-x64.msi` installs for the current user into `%LocalAppData%\Programs\DEDUCER`, with no administrator rights, and adds a Start menu shortcut.
+- `DEDUCER-x.y.z-win-x64.msi` installs for the current user into `%LocalAppData%\Programs\DEDUCER`, with no administrator rights, shows install screens, and adds Start menu and desktop shortcuts. On first start the program asks for the game folder and the key.
 - `DEDUCER-x.y.z-win-x64.zip` runs from any folder you can write to.
 
 The first start makes `config/settings.json`. Fill in the values below and start it again. Uninstalling keeps settings, cache and output.
