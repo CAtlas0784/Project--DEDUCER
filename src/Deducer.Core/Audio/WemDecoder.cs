@@ -1,0 +1,78 @@
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
+
+namespace Deducer.Core.Audio;
+
+public sealed class AudioException(string message) : Exception(message);
+
+/// <summary>
+/// Turns Wwise <c>.wem</c> files into WAV with vgmstream-cli. Results are kept in <c>cache/audio</c>; the game folder
+/// is never written to.
+/// </summary>
+public sealed class WemDecoder
+{
+    private static readonly TimeSpan Limit = TimeSpan.FromSeconds(30);
+    // A timeline asks for every line at once; a few decoders at a time keep the machine responsive.
+    private readonly SemaphoreSlim _slots = new(3);
+    private readonly string? _exe;
+    private readonly string _folder;
+
+    public WemDecoder(string? exe, string cacheDir)
+    {
+        _exe = exe;
+        _folder = Path.Combine(Path.GetFullPath(cacheDir), "audio");
+    }
+
+    public bool Available => _exe != null;
+
+    /// <param name="key">Says which game file and copy the bytes are, so the cache can be reused.</param>
+    public byte[] Wav(string key, Func<byte[]> wem)
+    {
+        if (_exe == null) throw new AudioException("no audio decoder: set audio_decoder in config/settings.json to vgmstream-cli.exe");
+        var name = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key.ToLowerInvariant())))[..32].ToLowerInvariant();
+        var wav = Path.Combine(_folder, name[..2], name + ".wav");
+        try { return File.ReadAllBytes(wav); }
+        catch (IOException) { }
+
+        _slots.Wait();
+        var work = Path.Combine(_folder, "work", Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(work);
+            var input = Path.Combine(work, "in.wem");
+            var output = Path.Combine(work, "out.wav");
+            File.WriteAllBytes(input, wem());
+            Run(input, output);
+            var data = File.ReadAllBytes(output);
+            Directory.CreateDirectory(Path.GetDirectoryName(wav)!);
+            File.Move(output, wav, true);
+            return data;
+        }
+        finally
+        {
+            _slots.Release();
+            try { Directory.Delete(work, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    private void Run(string input, string output)
+    {
+        var start = new ProcessStartInfo(_exe!)
+        {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
+            WorkingDirectory = Path.GetDirectoryName(_exe!)!,
+        };
+        foreach (var a in new[] { "-o", output, input }) start.ArgumentList.Add(a);
+        using var process = Process.Start(start) ?? throw new AudioException("the audio decoder did not start");
+        var errors = process.StandardError.ReadToEndAsync();
+        _ = process.StandardOutput.ReadToEndAsync();
+        if (!process.WaitForExit(Limit))
+        {
+            process.Kill(true);
+            throw new AudioException("the audio decoder took too long");
+        }
+        if (process.ExitCode != 0 || !File.Exists(output))
+            throw new AudioException($"the audio decoder failed: {errors.Result.Trim().Split('\n').LastOrDefault()}");
+    }
+}

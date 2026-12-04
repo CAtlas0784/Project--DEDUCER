@@ -25,6 +25,24 @@ public sealed class ConfigTests : IDisposable
     }
 
     [Fact]
+    public void The_audio_decoder_is_borrowed_relative_to_the_other_tool()
+    {
+        // The other tool keeps its decoder path relative to its own folder, which holds its config folder.
+        var tool = Path.Combine(_box.Root, "tool");
+        Directory.CreateDirectory(Path.Combine(tool, "config"));
+        Directory.CreateDirectory(Path.Combine(tool, "bin"));
+        File.WriteAllText(Path.Combine(tool, "bin", "decode.exe"), "");
+        var other = Path.Combine(tool, "config", "settings.json");
+        File.WriteAllText(other, "{\"decoder_path\":\"bin/decode.exe\",\"aes_keys\":{\"SilverPalace\":\"0x" + new string('c', 64) + "\"}}");
+        _box.Configure(keyFrom: other);
+        Assert.Equal(Path.Combine(tool, "bin", "decode.exe"), _box.Load(null).AudioDecoder);
+
+        // A decoder that does not exist is no decoder: only sound stops working.
+        File.Delete(Path.Combine(tool, "bin", "decode.exe"));
+        Assert.Null(_box.Load(null).AudioDecoder);
+    }
+
+    [Fact]
     public void Key_is_never_shown()
     {
         var secret = new string('d', 64);

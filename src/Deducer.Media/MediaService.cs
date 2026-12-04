@@ -95,6 +95,33 @@ public sealed class MediaService
     /// <summary><c>GET sequence</c>: JSON bytes.</summary>
     public byte[] Sequence(string path) => _cache.GetOrAdd("sequence", Canonical(path), () => System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(ReadSequence(path), Container.Json));
 
+    /// <summary>
+    /// Keys of the game's event tracks in the sequence's own time, also those inside its shots. Keys of the sequence
+    /// itself come first, so they win when a shot repeats one.
+    /// </summary>
+    public (double Start, double Fps, List<(double Time, long Id)> Events) SequenceEvents(string path, int depth = 0)
+    {
+        var info = System.Text.Json.JsonSerializer.Deserialize<SequenceInfo>(Sequence(path), Container.Json)
+                   ?? throw new InvalidDataException("the sequence could not be read");
+        var events = info.Tracks.Where(t => t.Type == "event").SelectMany(t => t.Sections)
+            .SelectMany(s => s.Channels?.GetValueOrDefault("event") ?? []).Select(k => (k.T, (long)k.V)).ToList();
+        if (depth >= 2) return (info.Start, info.Fps, events);
+        foreach (var shot in info.Tracks.Where(t => t.Type == "shot").SelectMany(t => t.Sections))
+        {
+            if (shot.Sequence is not { } inner || _packages.FilePath(inner) == null) continue;
+            (double Start, double Fps, List<(double Time, long Id)> Events) child;
+            try { child = SequenceEvents(inner, depth + 1); }
+            catch (Exception e) when (e is IOException or InvalidDataException or System.Text.Json.JsonException) { continue; }
+            var rate = shot.PlayRate is > 0 ? shot.PlayRate.Value : 1;
+            foreach (var (time, id) in child.Events)
+            {
+                var at = shot.Start + (time - child.Start - (shot.StartOffset ?? 0)) / rate;
+                if (at >= shot.Start - 1e-6 && at <= shot.End + 1e-6) events.Add((at, id));
+            }
+        }
+        return (info.Start, info.Fps, events);
+    }
+
     public SequenceInfo ReadSequence(string path) => new SequenceReader(new Source(this)).Read(Canonical(path));
 
     /// <summary>Binary glTF with embedded PNG textures. A clip is added when it is not additive.</summary>

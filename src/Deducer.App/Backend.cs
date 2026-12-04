@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using Deducer.Core.Archives;
+using Deducer.Core.Audio;
 using Deducer.Core.Config;
 using Deducer.Core.Tables;
 using Deducer.Core.Video;
@@ -20,7 +21,7 @@ internal sealed class Backend : IDisposable
     {
         _services = Task.Run(() => GameServices.Open(root));
         // The first scan of a game version takes a while, so it starts before anyone opens the page.
-        _services.ContinueWith(t => { t.Result.Media.Models(limit: 1); t.Result.Media.Anims(limit: 1); },
+        _services.ContinueWith(t => { t.Result.Media.Models(limit: 1); t.Result.Media.Anims(limit: 1); t.Result.Audio.Warm(); },
             TaskContinuationOptions.OnlyOnRanToCompletion);
     }
 
@@ -37,6 +38,7 @@ internal sealed class Backend : IDisposable
         try { return Run(services, request, route); }
         catch (VideoEncryptedException e) { return Reply.Json(new { error = e.Message, encrypted = true }, 422); }
         catch (FileNotFoundException e) { return Reply.Error(404, e.Message); }
+        catch (AudioException e) { return Reply.Error(422, e.Message); }
         catch (Exception e) when (e is ArgumentException or ConfigException or JsonException) { return Reply.Error(400, e.Message); }
         catch (Exception e) when (e is TextureException or StaticMeshFormatException or SkeletalMeshException or AnimException or InvalidDataException)
         {
@@ -86,6 +88,18 @@ internal sealed class Backend : IDisposable
             case ("GET", "sequence"): return Reply.Bytes(s.Media.Sequence(Need("path")), "application/json; charset=utf-8");
             case ("GET", "videos"): return Reply.Json(s.Videos.List());
             case ("GET", "video"): return Reply.Ranged(s.Videos.Webm(Need("path")), "video/webm", request.Range);
+
+            case ("GET", "audio/status"): return Reply.Json(new { decoder = s.Audio.CanDecode, voices = s.Audio.Voices });
+            case ("GET", "audio/events"): return Reply.Json(s.Audio.Events(q, offset, limit));
+            case ("GET", "audio/voices"): return Reply.Json(s.Audio.VoiceLines(q, offset, limit));
+            case ("GET", "audio/wav"): return Reply.Bytes(s.Audio.Wav(Need("path")), "audio/wav");
+            case ("GET", "audio/cues") when Text("video") is { } video:
+                return Reply.Json(s.Audio.VideoCues(video, Text("voice"), Text("text") ?? s.Settings.Language));
+            case ("GET", "audio/cues"):
+                var sequence = s.Library.Get(Need("path")).Path;
+                var (start, fps, events) = s.Media.SequenceEvents(sequence);
+                return Reply.Json(s.Audio.SequenceCues(sequence, events.Select(e => new SequenceEvent(e.Time, e.Id)).ToArray(), start, fps,
+                    Text("voice"), Text("text") ?? s.Settings.Language));
 
             case ("GET", "settings"): return Reply.Json(s.Settings.View());
             case ("PUT", "settings"): return Reply.Json(s.Settings.Update(new SettingsUpdate(Body<LanguageChange>().Language)));

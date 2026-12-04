@@ -1,5 +1,5 @@
 import { lazy, Suspense, type ComponentType } from 'react'
-import { Box, CircleDot, Clapperboard, Files, Film, GitCompare, Lock, Network, Settings, Table } from 'lucide-react'
+import { AudioLines, Box, CircleDot, Clapperboard, Files, Film, GitCompare, Lock, Network, Settings, Table } from 'lucide-react'
 import { get, type Status } from './lib/api'
 import { go, useLoad, useRoute } from './lib/hooks'
 import { useLang } from './lib/lang'
@@ -24,6 +24,7 @@ const pages: { th: string; en: string; items: Entry[] }[] = [
       { id: 'models', th: 'โมเดล', en: 'Models', icon: Box, page: lazy(() => import('./pages/Models')) },
       { id: 'timeline', th: 'ไทม์ไลน์', en: 'Timeline', icon: Clapperboard, page: lazy(() => import('./pages/Timeline')) },
       { id: 'videos', th: 'วิดีโอ', en: 'Videos', icon: Film, page: lazy(() => import('./pages/Videos')) },
+      { id: 'audio', th: 'เสียง', en: 'Sound', icon: AudioLines, page: lazy(() => import('./pages/Audio')) },
     ],
   },
   { th: 'แอป', en: 'App', items: [{ id: 'settings', th: 'ตั้งค่า', en: 'Settings', icon: Settings, page: lazy(() => import('./pages/Settings')) }] },

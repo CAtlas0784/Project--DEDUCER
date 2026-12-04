@@ -44,6 +44,8 @@ public sealed class DeducerSettings
     public string OutputDir { get; private set; } = "";
     public string CacheDir { get; private set; } = "";
     public string Language { get; private set; } = "th";
+    /// <summary>vgmstream-cli, for game audio. Null when none is set up; only sound stops working then.</summary>
+    public string? AudioDecoder { get; private set; }
     internal ArchiveKey Key { get; private set; } = null!;
 
     private DeducerSettings(string root)
@@ -64,6 +66,7 @@ public sealed class DeducerSettings
                   ?? BorrowedKey(Text(json, "key_from"));
         if (key == null) throw new ConfigException("no AES key: set DEDUCER_AES_KEY, or aes_key / key_from in config/settings.json");
         s.Key = ArchiveKey.Parse(key);
+        s.AudioDecoder = FindDecoder(Text(json, "audio_decoder"), Text(json, "key_from"));
         return s;
     }
 
@@ -107,6 +110,25 @@ public sealed class DeducerSettings
         try { return Text((JsonNode.Parse(File.ReadAllText(source), null, Lenient) as JsonObject)?["aes_keys"] as JsonObject, "SilverPalace"); }
         catch (JsonException) { throw new ConfigException("key_from is not valid JSON"); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { throw new ConfigException("key_from cannot be read"); }
+    }
+
+    /// <summary>
+    /// <c>audio_decoder</c>, or the decoder of the tool <c>key_from</c> belongs to. That tool keeps its path relative
+    /// to its own folder, one level above its <c>config</c> folder.
+    /// </summary>
+    private static string? FindDecoder(string? configured, string? keyFrom)
+    {
+        if (configured != null) return File.Exists(configured) ? Path.GetFullPath(configured) : null;
+        if (keyFrom == null) return null;
+        try
+        {
+            var borrowed = Text(JsonNode.Parse(File.ReadAllText(keyFrom), null, Lenient) as JsonObject, "decoder_path");
+            if (borrowed == null) return null;
+            var toolRoot = Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(keyFrom))) ?? "";
+            var file = Path.GetFullPath(borrowed, toolRoot);
+            return File.Exists(file) ? file : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or ArgumentException) { return null; }
     }
 
     private static string FindGame(string? configured)

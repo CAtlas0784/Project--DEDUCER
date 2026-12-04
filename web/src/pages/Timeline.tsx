@@ -1,14 +1,15 @@
-import { useEffect, useRef, useState, type PointerEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { Eye, EyeOff, Maximize2, Minimize2, Pause, Play, Redo2, SkipBack, Undo2, Video } from 'lucide-react'
+import { Eye, EyeOff, Maximize2, Minimize2, Pause, Play, Redo2, SkipBack, Undo2, Video, Volume2, VolumeX } from 'lucide-react'
 import { Vector3 } from 'three'
 import type { PageProps } from '@/App'
-import { asPage, get, type Page as Paging, type Section, type Sequence } from '@/lib/api'
+import { asPage, get, type CueSheet, type Page as Paging, type Section, type Sequence } from '@/lib/api'
 import { go, useDebounced, usePaged } from '@/lib/hooks'
 import { useLang } from '@/lib/lang'
 import { baseName, clock, cn, errorText, stem } from '@/lib/util'
 import { Badge, Button, Count, ListRow, Note, PagedList, Panel, SearchBox, Select, Spinner } from '@/ui'
 import { CameraBar, spots } from './models/CameraBar'
+import { CuePlayer, voiceKey, type CueKind } from '@/viewer/audio'
 import { cameraKey, typing } from '@/viewer/navigator'
 import { SequencePlayer, type Level } from '@/viewer/sequence'
 import { TextureStore } from '@/viewer/textures'
@@ -16,10 +17,11 @@ import { Viewport } from '@/viewer/viewport'
 
 type Snapshot = { time: number; hidden: string[] }
 type Item = { path: string; name?: string }
-type Bar = { start: number; end: number; label: string; path?: string }
-type Lane = { key: string; label: string; type: string; depth: number; bars: Bar[]; binding?: string }
+type Bar = { start: number; end: number; label: string; path?: string; title?: string; dim?: boolean }
+type Lane = { key: string; label: string; type: string; depth: number; bars: Bar[]; binding?: string; sound?: CueKind }
 
 const colors: Record<string, string> = {
+  voice: 'bg-pink-500/50', sound: 'bg-lime-500/40', music: 'bg-indigo-400/40',
   animation: 'bg-emerald-500/50', transform: 'bg-sky-500/50', cameraCut: 'bg-amber-500/50', shot: 'bg-violet-500/50', visibility: 'bg-rose-500/40', float: 'bg-teal-500/40', attach: 'bg-orange-500/40',
 }
 const played = new Set(Object.keys(colors))
@@ -48,6 +50,21 @@ function makeLanes(level: Level, depth = 0, prefix = '', map = (time: number) =>
   })
 }
 
+/** One lane per kind of sound, above the sequence's own tracks. */
+function soundLanes(sheet: CueSheet | null, t: (th: string, en: string) => string): Lane[] {
+  const names: Record<CueKind, string> = { voice: `${t('เสียงพูด', 'Voice')} · ${sheet?.voice ?? ''}`, sound: t('เสียงประกอบ', 'Sound effects'), music: t('เพลง', 'Music') }
+  return (['voice', 'sound', 'music'] as const).flatMap((kind) => {
+    const cues = sheet?.cues.filter((c) => c.kind === kind) ?? []
+    return cues.length ? [{
+      key: `sound-${kind}`, label: names[kind], type: kind, depth: 0, sound: kind,
+      bars: cues.map((c) => ({
+        start: c.time, end: c.time + Math.max(c.duration, 0.3), label: c.text ?? (kind === 'voice' ? '' : c.label), dim: !c.readable,
+        title: [c.text, c.label, c.readable ? '' : t('ไฟล์อยู่ในแพ็กที่ล็อก', 'The file is in a locked pack'), c.approximate ? t('เกมสุ่มเลือกไฟล์ตอนเล่น นี่คือไฟล์แรก', 'The game picks a file at run time; this is the first') : ''].filter(Boolean).join('\n'),
+      })),
+    }] : []
+  })
+}
+
 export default function Timeline({ params }: PageProps) {
   const { t } = useLang()
   const path = params.get('path') ?? ''
@@ -63,6 +80,35 @@ export default function Timeline({ params }: PageProps) {
   const [wide, setWide] = useState(false)
   const [lock, setLock] = useState('none')
   const history = useRef<{ past: Snapshot[]; future: Snapshot[] }>({ past: [], future: [] })
+  const audio = useRef<CuePlayer>(null)
+  const [sheet, setSheet] = useState<CueSheet | null>(null)
+  const [soundError, setSoundError] = useState('')
+  const [voice, setVoice] = useState(() => localStorage.getItem(voiceKey) ?? 'English')
+
+  useEffect(() => {
+    const player = (audio.current = new CuePlayer())
+    return () => {
+      player.dispose()
+      audio.current = null
+    }
+  }, [])
+
+  // Sound comes from the dialogue graph that plays over this sequence.
+  useEffect(() => {
+    if (!path) return
+    const abort = new AbortController()
+    setSoundError('')
+    get<CueSheet>('audio/cues', { path, voice }, abort.signal).then((s) => {
+      setSheet(s)
+      audio.current?.setCues(s.cues)
+    }).catch((error) => {
+      if (abort.signal.aborted) return
+      setSheet(null)
+      audio.current?.setCues([])
+      setSoundError(errorText(error))
+    })
+    return () => abort.abort()
+  }, [path, voice])
 
   useEffect(() => {
     const v = (viewport.current = new Viewport(host.current!))
@@ -113,11 +159,12 @@ export default function Timeline({ params }: PageProps) {
           }
           // The last section ends at `end`, so stay just inside it.
           p.evaluate(Math.min(c.time, sequence.end - 1e-4))
+          audio.current?.update(c.time, c.playing, c.speed)
           v.activeCamera = c.gameCamera ? p.camera : null
         }
         setState({})
         setPlayer(p)
-        window.deducer = { player: p, viewport: v, clock: c }
+        window.deducer = { player: p, viewport: v, clock: c, audio: audio.current }
       } catch (error) {
         if (!abort.signal.aborted) setState({ error: errorText(error) })
       }
@@ -239,6 +286,7 @@ export default function Timeline({ params }: PageProps) {
   const takeOver = useRef(() => {})
   takeOver.current = () => { if (player && c.gameCamera) { free(); refresh() } }
   const play = () => {
+    audio.current?.resume()
     if (root && !c.playing && c.time >= root.sequence.end) c.time = root.sequence.start
     c.playing = !c.playing
     refresh()
@@ -249,6 +297,7 @@ export default function Timeline({ params }: PageProps) {
       <div className="flex min-w-0 flex-1 flex-col gap-2.5">
         <div className="relative min-h-0 flex-[3] overflow-hidden rounded-xl bg-card">
           <div ref={host} className="absolute inset-0" />
+          {player && <Subtitle audio={audio.current} time={c.time} />}
           {player && viewport.current && <CameraBar nav={viewport.current.nav} lock={lock} options={options} onLock={lockTo} onFocus={focus} first={first} />}
           {!path && <div className="pointer-events-none absolute inset-0"><Note>{t('เลือกไทม์ไลน์ทางซ้าย', 'Pick a timeline on the left')}</Note></div>}
           {state.progress && <div className="absolute inset-0 flex flex-col items-center justify-center bg-card/80"><div className="h-8"><Spinner /></div><span className="pt-8 font-mono text-neutral-500">{state.progress.join(' / ')}</span></div>}
@@ -267,15 +316,25 @@ export default function Timeline({ params }: PageProps) {
               <Button title={t('ทำซ้ำ (Ctrl+Y)', 'Redo (Ctrl+Y)')} icon={<Redo2 />} disabled={!history.current.future.length} onClick={redo} />
               <Button active={c.gameCamera} icon={<Video />} onClick={() => { if (c.gameCamera) free(); else c.gameCamera = true; refresh() }}>{c.gameCamera ? t('กล้องเกม', 'Game camera') : t('กล้องอิสระ', 'Free camera')}</Button>
               <Button active={wide} title={t('ขยายภาพ (X)', 'Large picture (X)')} icon={wide ? <Minimize2 /> : <Maximize2 />} onClick={() => setWide(!wide)}>{wide ? t('ย่อภาพ', 'Smaller') : t('ขยายภาพ', 'Larger')}</Button>
+              {sheet && sheet.cues.length > 0 && (
+                <>
+                  <Select aria-label={t('ภาษาเสียงพูด', 'Voice language')} value={sheet.voice} onChange={(e) => { localStorage.setItem(voiceKey, e.target.value); setVoice(e.target.value) }}>
+                    {sheet.voices.map((v) => <option key={v} value={v}>{v}</option>)}
+                  </Select>
+                  <Button active={!!audio.current && audio.current.volume > 0} title={t('เปิด/ปิดเสียง', 'Sound on/off')} icon={audio.current && audio.current.volume > 0 ? <Volume2 /> : <VolumeX />}
+                    onClick={() => { const a = audio.current; if (a) { a.resume(); a.volume = a.volume > 0 ? 0 : 1 } refresh() }} />
+                </>
+              )}
               {wide && <input type="range" aria-label={t('เวลา', 'Time')} className="min-w-40 flex-1" min={root.sequence.start} max={root.sequence.end} step={0.001} value={c.time} onPointerDown={remember} onChange={(e) => seek(+e.target.value)} />}
               {c.gameCamera && !player.camera && <span className="text-amber-300">{t('ช่วงนี้ไม่มีกล้องเกม', 'No game camera here')}</span>}
             </div>
-            {!wide && <Lanes key={path} player={player} time={c.time} seek={seek} remember={remember} refresh={refresh} />}
+            {!wide && <Lanes key={path} player={player} time={c.time} seek={seek} remember={remember} refresh={refresh} extra={soundLanes(sheet, t)} audio={audio.current} />}
           </>
         )}
       </div>
       {player && !wide && (
         <Panel className="w-60 shrink-0">
+          <SoundSummary sheet={sheet} error={soundError} />
           <span className="font-semibold">{t('ไฟล์ที่ขาด', 'Missing files')} <Count value={player.missing.length} /></span>
           <div className="min-h-0 flex-1 overflow-y-auto">
             {!player.missing.length && <Note>{t('ไม่มีไฟล์ขาด', 'Nothing is missing')}</Note>}
@@ -286,11 +345,34 @@ export default function Timeline({ params }: PageProps) {
               </div>
             ))}
           </div>
-          <p className="text-[11px] text-neutral-500">{t('แทร็กสีเทาแสดงเวลาอย่างเดียว ยังไม่เล่น', 'Grey tracks show their time only; they do not play')}</p>
+          <p className="text-[11px] text-neutral-500">{t('แทร็กสีเทาแสดงเวลาอย่างเดียว ยังไม่เล่น · เส้นประคือเสียงที่อยู่ในแพ็กที่ล็อก', 'Grey tracks show their time only; they do not play · Dashed bars are sounds in locked packs')}</p>
         </Panel>
       )}
     </div>
   )
+}
+
+function SoundSummary({ sheet, error }: { sheet: CueSheet | null; error: string }) {
+  const { t } = useLang()
+  if (error) return <div className="rounded-lg bg-well p-2 text-[11px] text-rose-300">{t('เสียง', 'Sound')}: {error}</div>
+  if (!sheet) return <div className="text-[11px] text-neutral-500">{t('กำลังหาเสียง…', 'Looking for sound…')}</div>
+  const locked = sheet.cues.filter((c) => !c.readable).length
+  return (
+    <div className="flex flex-col gap-1 rounded-lg bg-well p-2 text-[11px] text-neutral-400">
+      <span className="font-semibold text-neutral-200">{t('เสียง', 'Sound')} <Count value={sheet.cues.length} /></span>
+      {sheet.scenario ? <span title={sheet.candidates.join(', ')}>{t('บทพูด', 'Dialogue')} {sheet.scenario}</span>
+        : <span>{t('ไม่พบบทพูดที่ผูกกับไทม์ไลน์นี้', 'No dialogue is tied to this timeline')}</span>}
+      {locked > 0 && <span className="text-amber-300">{locked} {t('ไฟล์อยู่ในแพ็กที่ล็อก', 'files are in locked packs')}</span>}
+      {sheet.cues.length > 0 && !sheet.cues.some((c) => c.text) && <span>{t('คำบรรยายของบทพูดอยู่ในไฟล์ที่ล็อก จึงไม่มีตัวหนังสือ', 'The dialogue subtitles are in locked files, so no text is shown')}</span>}
+    </div>
+  )
+}
+
+/** The line being spoken, when the game's subtitle text can be read. */
+function Subtitle({ audio, time }: { audio: CuePlayer | null; time: number }) {
+  const line = audio?.active(time).find((c) => c.kind === 'voice' && c.text)
+  if (!line) return null
+  return <div className="pointer-events-none absolute inset-x-0 bottom-6 flex justify-center px-8"><span className="rounded-lg bg-black/70 px-3 py-1.5 text-center text-sm text-white">{line.text}</span></div>
 }
 
 function SequenceList({ path }: { path: string }) {
@@ -315,10 +397,14 @@ function SequenceList({ path }: { path: string }) {
 
 const labelWidth = 190, rowHeight = 24
 
-function Lanes({ player, time, seek, remember, refresh }: { player: SequencePlayer; time: number; seek: (time: number) => void; remember: () => void; refresh: () => void }) {
+function Lanes({ player, time, seek, remember, refresh, extra, audio }: {
+  player: SequencePlayer; time: number; seek: (time: number) => void; remember: () => void; refresh: () => void; extra: Lane[]; audio: CuePlayer | null
+}) {
   const { t } = useLang()
   const { start, end } = player.root.sequence, length = Math.max(0.1, end - start)
-  const [lanes] = useState(() => makeLanes(player.root))
+  const [base] = useState(() => makeLanes(player.root))
+  const extraKey = extra.map((l) => `${l.key}:${l.label}:${l.bars.length}`).join('|')
+  const lanes = useMemo(() => [...extra, ...base], [extraKey, base])
   const [zoom, setZoom] = useState(() => Math.max(1, Math.min(200, 800 / length)))
   const scroller = useRef<HTMLDivElement>(null)
   const rows = useVirtualizer({ count: lanes.length, getScrollElement: () => scroller.current, estimateSize: () => rowHeight, overscan: 10 })
@@ -366,16 +452,17 @@ function Lanes({ player, time, seek, remember, refresh }: { player: SequencePlay
           </div>
           <div className="pointer-events-none absolute top-0 bottom-0 z-[15] w-px bg-rose-400" style={{ left: labelWidth + x }} />
           {rows.getVirtualItems().map((row) => {
-            const lane = lanes[row.index], hidden = !!lane.binding && player.hidden.has(lane.binding)
+            const lane = lanes[row.index], hidden = (!!lane.binding && player.hidden.has(lane.binding)) || (!!lane.sound && !!audio?.muted.has(lane.sound))
             return (
               <div key={lane.key} className="absolute left-0 flex w-full border-b border-white/[.03]" style={{ top: row.start + 24, height: rowHeight }}>
                 <div className="sticky left-0 z-10 flex shrink-0 items-center gap-1 bg-chrome pr-1" style={{ width: labelWidth, paddingLeft: 8 + lane.depth * 12 }} title={lane.label}>
                   <span className={cn('min-w-0 flex-1 truncate text-[11px]', played.has(lane.type) ? 'text-neutral-300' : 'text-neutral-600')}>{lane.label}</span>
+                  {lane.sound && <button type="button" aria-label={hidden ? t('เปิดเสียง', 'Unmute') : t('ปิดเสียง', 'Mute')} className="text-neutral-500 hover:text-white" onClick={() => { audio?.resume(); if (audio && !audio.muted.delete(lane.sound!)) audio.muted.add(lane.sound!); refresh() }}>{hidden ? <VolumeX className="size-3.5" /> : <Volume2 className="size-3.5" />}</button>}
                   {lane.binding && <button type="button" aria-label={hidden ? t('แสดง', 'Show') : t('ซ่อน', 'Hide')} className="text-neutral-500 hover:text-white" onClick={() => toggle(lane.binding!)}>{hidden ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}</button>}
                 </div>
                 <div className="relative" style={{ width }}>
                   {lane.bars.map((b, i) => (
-                    <div key={i} title={`${b.label || lane.label} (${b.start.toFixed(2)}–${b.end.toFixed(2)})`} className={cn('absolute top-0.5 bottom-0.5 truncate rounded px-1 text-[10px] leading-5', colors[lane.type] ?? 'bg-neutral-700/60 text-neutral-400', hidden && 'opacity-30')}
+                    <div key={i} title={`${b.title || b.label || lane.label} (${b.start.toFixed(2)}–${b.end.toFixed(2)})`} className={cn('absolute top-0.5 bottom-0.5 truncate rounded px-1 text-[10px] leading-5', colors[lane.type] ?? 'bg-neutral-700/60 text-neutral-400', (hidden || b.dim) && 'opacity-30', b.dim && 'border border-dashed border-white/40')}
                       style={{ left: Math.max(0, b.start - start) * zoom, width: Math.max(2, (Math.min(b.end, end) - Math.max(b.start, start)) * zoom - 1) }}>{b.label}</div>
                   ))}
                 </div>

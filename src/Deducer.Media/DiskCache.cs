@@ -8,7 +8,7 @@ namespace Deducer.Media;
 public sealed class DiskCache
 {
     /// <summary>Raise when any converter output changes.</summary>
-    public const int ConverterVersion = 2;
+    public const int ConverterVersion = 3;
 
     private readonly string _root;
     private readonly string _current;

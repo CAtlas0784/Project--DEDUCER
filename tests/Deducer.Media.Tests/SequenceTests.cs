@@ -44,7 +44,7 @@ public class SequenceTests
         string[] exports =
         [
             """{"Type":"LevelSequence","Name":"S","Properties":{"MovieScene":</G/S.1>,"BindingReferences":{"SortedReferences":[{"ID":"A-1","Locator":{"Fragments":[{"FragmentStruct":{"Path":{"AssetPathName":"/G/L.L","SubPathString":"PersistentLevel.Act_1"}}}]}}, {"ID":"C-1","Locator":{"Fragments":[{"FragmentStruct":{"PathWithinContext":"Comp"}}]}}, {"ID":"D-1","Locator":{"Fragments":[{"FragmentStruct":{"Path":{"AssetPathName":"/G/L.L","SubPathString":"PersistentLevel.Cam_1"}}}]}}]}}}""",
-            """{"Type":"MovieScene","Name":"M","Properties":{"TickResolution":{"Numerator":24000},"DisplayRate":{"Numerator":30},"PlaybackRange":<frames 24000 72000>, "CameraCutTrack":</G/S.2>,"Tracks":[</G/S.4>], "Possessables":[{"Guid":"A-1","Name":"Actor","ParentGuid":"0-0"},{"Guid":"C-1","Name":"Comp","ParentGuid":"A-1"},{"Guid":"D-1","Name":"Camera","ParentGuid":"0-0"},{"Guid":"E-1","Name":"Lens","ParentGuid":"D-1"}], "ObjectBindings":[{"ObjectGuid":"C-1","Tracks":[</G/S.6>,</G/S.8>]},{"ObjectGuid":"A-1","Tracks":[</G/S.10>]},{"ObjectGuid":"E-1","Tracks":[</G/S.12>]}]}}""",
+            """{"Type":"MovieScene","Name":"M","Properties":{"TickResolution":{"Numerator":24000},"DisplayRate":{"Numerator":30},"PlaybackRange":<frames 24000 72000>, "CameraCutTrack":</G/S.2>,"Tracks":[</G/S.4>,</G/S.14>], "Possessables":[{"Guid":"A-1","Name":"Actor","ParentGuid":"0-0"},{"Guid":"C-1","Name":"Comp","ParentGuid":"A-1"},{"Guid":"D-1","Name":"Camera","ParentGuid":"0-0"},{"Guid":"E-1","Name":"Lens","ParentGuid":"D-1"}], "ObjectBindings":[{"ObjectGuid":"C-1","Tracks":[</G/S.6>,</G/S.8>]},{"ObjectGuid":"A-1","Tracks":[</G/S.10>]},{"ObjectGuid":"E-1","Tracks":[</G/S.12>]}]}}""",
             """{"Type":"MovieSceneCameraCutTrack","Name":"cut","Properties":{"Sections":[</G/S.3>]}}""",
             """{"Type":"MovieSceneCameraCutSection","Properties":{"CameraBindingID":{"Guid":"D-1"},"SectionRange":<frames 24000 48000>}}""",
             """{"Type":"MovieSceneCinematicShotTrack","Name":"shots","Properties":{"Sections":[</G/S.5>]}}""",
@@ -57,6 +57,8 @@ public class SequenceTests
             """{"Type":"MovieScene3DTransformSection","Properties":{"Translation":<keys 0 24000:100 48000:300>,"Translation[1]":<keys 1 24000:700>,"Translation[2]":<keys 2 24000:0 48000:200>,"Rotation[2]":<keys 0 24000:0 48000:180>}}""",
             """{"Type":"MovieSceneFloatTrack","Name":"focal","Properties":{"PropertyBinding":{"PropertyPath":"CurrentFocalLength"},"Sections":[</G/S.13>]}}""",
             """{"Type":"MovieSceneFloatSection","Properties":{"FloatCurve":<keys 0 24000:18>}}""",
+            """{"Type":"SPSequenceEventTrack","Name":"events","Properties":{"Sections":[</G/S.15>]}}""",
+            """{"Type":"SPSequenceEventTriggerSection","Properties":{"EventChannel":{"KeyTimes":[{"Value":36000},{"Value":60000}],"KeyValues":[{"EventID":7},{"EventID":3}]}}}""",
         ];
         string[] level =
         [
@@ -95,6 +97,12 @@ public class SequenceTests
         Assert.Equal((2, 3, .5, 2), (shot.Start, shot.End, shot.StartOffset, shot.PlayRate));
         var clip = Track(i, "animation", "C-1").Sections[0];
         Assert.Equal(("/G/HaveAnim", .25, .5), (clip.Anim, clip.StartOffset, clip.PlayRate));
+    }
+
+    [Fact] public void GameEventKeysKeepTheirIds()
+    {
+        var keys = Track(Read(), "event", null).Sections[0].Channels!["event"];
+        Assert.Equal([(1.5, 7.0), (2.5, 3.0)], keys.Select(k => (k.T, k.V)));
     }
 
     [Fact] public void VisibilityIsTheOppositeOfHidden() =>

@@ -1,4 +1,5 @@
 using Deducer.Core.Archives;
+using Deducer.Core.Audio;
 using Deducer.Core.Config;
 using Deducer.Core.Export;
 using Deducer.Core.Patches;
@@ -12,7 +13,7 @@ namespace Deducer;
 
 /// <summary>Everything that reads one opened install. Compiled into both the app and the MCP server.</summary>
 internal sealed record GameServices(DeducerSettings Settings, GameLibrary Library, TableService Tables, PatchService Patches,
-    ProtocolService Protocol, VideoService Videos, Exporter Exporter, PoseStore Poses, MediaService Media)
+    ProtocolService Protocol, VideoService Videos, Exporter Exporter, PoseStore Poses, MediaService Media, AudioService Audio)
 {
     public static GameServices Open(string root)
     {
@@ -21,7 +22,8 @@ internal sealed record GameServices(DeducerSettings Settings, GameLibrary Librar
         var (tables, protocol, videos) = (new TableService(library), new ProtocolService(library), new VideoService(library));
         return new GameServices(settings, library, tables, new PatchService(library), protocol, videos,
             new Exporter(settings, library, tables, videos, protocol), new PoseStore(settings),
-            new MediaService(library.Provider, settings.CacheDir, settings.GameDir));
+            new MediaService(library.Provider, settings.CacheDir, settings.GameDir),
+            new AudioService(library, tables, new WemDecoder(settings.AudioDecoder, settings.CacheDir)));
     }
 
     /// <summary>Nearest folder above the program that holds <paramref name="marker"/>.</summary>

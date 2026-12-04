@@ -55,6 +55,10 @@ Read-only viewer for a local Silver Palace install. .NET 10 backend, React + thr
 | GET `anim?path=` | binary DANM |
 | GET `sequences?q=` / `sequence?path=` | list / JSON (below) |
 | GET `videos`, `video?path=` | list / WebM bytes with Range support, or 422 `{error,encrypted:true}` |
+| GET `audio/status` | `{decoder, voices}` |
+| GET `audio/events?q=`, `audio/voices?q=` | pages of Wwise events with their media / voice lines with a file per language |
+| GET `audio/wav?path=` | WAV of a `.wem`, decoded by vgmstream into `cache/audio`; 422 when no decoder is set |
+| GET `audio/cues?path=&voice=` or `?video=&voice=` | `{scenario, candidates, voice, voices, timing, cues:[{time,duration,kind,label,text?,path,readable,approximate,how}]}` |
 | GET `settings`, PUT `settings` | `{language, outputDir, cacheDir, cacheBytes}` (never the key) |
 | POST `cache/clear` | `{freedBytes}` |
 | GET/PUT/DELETE `poses?model=&name=` | pose JSON stored under `output/poses` |

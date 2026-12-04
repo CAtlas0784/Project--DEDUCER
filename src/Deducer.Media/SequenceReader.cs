@@ -230,6 +230,8 @@ public sealed class SequenceReader(ISequenceSource source)
                 "MovieSceneVisibilityTrack" or "MovieSceneSpawnTrack" => "visibility",
                 "MovieScene3DAttachTrack" => "attach",
                 "MovieSceneFloatTrack" or "MovieSceneDoubleTrack" => "float",
+                // The game's own track: numbered keys that start dialogue nodes, which hold the voices.
+                "SPSequenceEventTrack" => "event",
                 _ => "other",
             };
             var property = track["PropertyBinding"];
@@ -272,6 +274,11 @@ public sealed class SequenceReader(ISequenceSource source)
                 case "attach":
                     result.Binding = Guid(section["ConstraintBindingID"]?["Guid"]);
                     result.Socket = Text(section["AttachSocketName"]) is { } socket && socket != "None" ? socket : null;
+                    break;
+                case "event":
+                    var times = Items(section["EventChannel"]?["KeyTimes"]).Select(k => Number(k["Value"], 0) / _tick);
+                    var ids = Items(section["EventChannel"]?["KeyValues"]).Select(k => Number(k["EventID"], -1));
+                    result.Channels = new() { ["event"] = times.Zip(ids, (t, id) => new SequenceKey(t, id, "constant")).Where(k => k.V >= 0).ToList() };
                     break;
                 case "float":
                     if (_curves.Keys(section["FloatCurve"] ?? section["DoubleCurve"], null) is { Count: > 0 } keys) result.Channels = new() { ["value"] = keys };

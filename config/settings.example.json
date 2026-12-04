@@ -2,5 +2,6 @@
   "game_dir": "",
   "aes_key": "",
   "key_from": "",
+  "audio_decoder": "",
   "output_dir": "output"
 }

@@ -39,6 +39,14 @@ export type Sequence = {
   path: string; name: string; fps: number; start: number; end: number
   bindings: Binding[]; tracks: Track[]; missing: { path: string; reason: string }[]
 }
+export type AudioCue = {
+  time: number; duration: number; kind: 'voice' | 'sound' | 'music'; label: string; text?: string | null
+  path?: string | null; readable: boolean; approximate: boolean; how: string
+}
+export type CueSheet = { scenario?: string | null; candidates: string[]; voice: string; voices: string[]; timing: Record<string, number>; cues: AudioCue[] }
+export type AudioMedia = { path: string; name: string; readable: boolean }
+export type AudioEventItem = { path: string; name: string; group: string; duration: number; media: AudioMedia[] }
+export type VoiceLine = { plotId: number; scenario: string; variant: string; files: Record<string, string | null> }
 export type PoseData = {
   version: 1
   /** s scales the bone with its children, l only its own surface, len its length. */
