@@ -1,65 +1,26 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
-import { Globe, Search, Box, Layers, Eye, EyeOff, PlusCircle, AlertTriangle, Crosshair, ExternalLink } from 'lucide-react'
+import {
+  AlertTriangle, Box, ChevronDown, ChevronRight, Compass, Crosshair, ExternalLink,
+  Eye, EyeOff, Globe, Grid3X3, Layers, Maximize2, Minimize2, Search,
+} from 'lucide-react'
 import type { PageProps } from '@/App'
-import { get, getBinary, type UnsupportedLibraryResponse, type WorldActorSummary, type WorldComponentNode, type WorldMeshRef, type WorldScenePage } from '@/lib/api'
+import { get, type WorldMapListResponse } from '@/lib/api'
 import { go, useDebounced, useLoad } from '@/lib/hooks'
 import { useLang } from '@/lib/lang'
 import { bytes, num } from '@/lib/util'
-import { Container, type ModelJson } from '@/viewer/binary'
-import { buildMaterial } from '@/viewer/material'
+import { Spinner } from '@/ui'
 import { cameraKey, typing } from '@/viewer/navigator'
 import { TextureStore } from '@/viewer/textures'
-import { Viewport, type Lighting } from '@/viewer/viewport'
-import { Spinner } from '@/ui'
-import { CameraBar } from './models/CameraBar'
+import { Viewport } from '@/viewer/viewport'
+import { WorldSceneStreamer, type StreamedNodeRecord, type WorldLayerKey, type WorldStreamStats } from '@/viewer/world'
 
-type ParsedWorldMesh = {
-  geometries: THREE.BufferGeometry[]
-  materials: THREE.Material[]
-  bounds: THREE.Box3
-}
-
-async function loadWorldMesh(
-  meshRef: WorldMeshRef,
-  mapPath: string,
-  textures: TextureStore,
-): Promise<ParsedWorldMesh | null> {
-  if (meshRef.state !== 'readable') return null
-  const buf = meshRef.embeddedExportIndex != null
-    ? await getBinary('world/mesh', { umap: mapPath, exportIndex: meshRef.embeddedExportIndex })
-    : meshRef.filePath
-      ? await getBinary('model', { path: meshRef.filePath })
-      : null
-  if (!buf) return null
-
-  const container = new Container<ModelJson>(buf, 'DMDL')
-  const { json } = container
-  const lod = json.lods[0]
-  if (!lod) return null
-
-  const n = lod.vertexCount
-  const baseGeom = new THREE.BufferGeometry()
-  baseGeom.setAttribute('position', new THREE.BufferAttribute(container.array(lod.position, n * 3), 3))
-  if (lod.normal) baseGeom.setAttribute('normal', new THREE.BufferAttribute(container.array(lod.normal, n * 3), 3))
-  if (lod.uvs?.[0]) baseGeom.setAttribute('uv', new THREE.BufferAttribute(container.array(lod.uvs[0], n * 2), 2))
-  if (lod.color) baseGeom.setAttribute('color', new THREE.BufferAttribute(container.array(lod.color, n * 4), 4))
-  baseGeom.setIndex(new THREE.BufferAttribute(container.array(lod.index), 1))
-  if (!lod.normal) baseGeom.computeVertexNormals()
-
-  for (const s of lod.sections) {
-    baseGeom.addGroup(s.first, s.count, Math.max(0, Math.min(s.material, json.materials.length - 1)))
-  }
-  baseGeom.computeBoundingBox()
-
-  const mats = await Promise.all(
-    json.materials.map((m) => buildMaterial(m, textures)),
-  )
-  return {
-    geometries: [baseGeom],
-    materials: mats.length ? mats : [new THREE.MeshStandardMaterial({ color: 0x9ca3af, roughness: 0.75 })],
-    bounds: baseGeom.boundingBox ?? new THREE.Box3(new THREE.Vector3(-0.5, -0.5, -0.5), new THREE.Vector3(0.5, 0.5, 0.5)),
-  }
+const LAYER_LABELS: Record<WorldLayerKey, [string, string]> = {
+  terrain: ['ภูมิประเทศ / ถนน', 'Terrain & Roads'],
+  buildings: ['อาคาร / โครงสร้าง', 'Buildings & Architecture'],
+  vegetation: ['ต้นไม้ / พืชพรรณ', 'Trees & Vegetation'],
+  props: ['พร็อพสิ่งแวดล้อม', 'Environment Props'],
+  other: ['วัตถุอื่น ๆ', 'Other Actors'],
 }
 
 export default function World({ params }: PageProps) {
@@ -67,8 +28,33 @@ export default function World({ params }: PageProps) {
   const initialPath = params.get('path') || ''
   const [selectedMapPath, setSelectedMapPath] = useState(initialPath)
   const [mapFilter, setMapFilter] = useState('')
-  const debouncedMapFilter = useDebounced(mapFilter, 250)
-  const [hideGenerated, setHideGenerated] = useState(true)
+  const [mapCategory, setMapCategory] = useState('')
+  const [includeGenerated, setIncludeGenerated] = useState(false)
+  const debouncedMapFilter = useDebounced(mapFilter, 220)
+
+  const [explorerTab, setExplorerTab] = useState<'maps' | 'hierarchy'>('maps')
+  const [treeSearch, setTreeSearch] = useState('')
+  const [expandedLayers, setExpandedLayers] = useState<Record<string, boolean>>({
+    buildings: true, terrain: true, props: true, vegetation: false, other: false,
+  })
+  const [layerVis, setLayerVis] = useState<Record<WorldLayerKey, boolean>>({
+    terrain: true, buildings: true, props: true, vegetation: true, other: true,
+  })
+  const [showHlod, setShowHlod] = useState(false)
+  const [showMissingBounds, setShowMissingBounds] = useState(true)
+  const [hiddenNodeKeys, setHiddenNodeKeys] = useState<Set<string>>(new Set())
+
+  const [renderMode, setRenderMode] = useState<'lit' | 'unlit' | 'wireframe'>('lit')
+  const [projMode, setProjMode] = useState<'perspective' | 'ortho'>('perspective')
+  const [gridVisible, setGridVisible] = useState(true)
+  const [axesVisible, setAxesVisible] = useState(true)
+  const [autoStream, setAutoStream] = useState(true)
+  const [fullscreen, setFullscreen] = useState(false)
+
+  const [selectedNodeKey, setSelectedNodeKey] = useState('')
+  const [stats, setStats] = useState<WorldStreamStats | null>(null)
+  const [sceneError, setSceneError] = useState<string | null>(null)
+  const [nodeVersion, setNodeVersion] = useState(0)
 
   useEffect(() => {
     const p = params.get('path') || ''
@@ -76,572 +62,642 @@ export default function World({ params }: PageProps) {
   }, [params])
 
   const mapsQuery = useLoad(
-    (signal) => get<UnsupportedLibraryResponse>('library/unsupported', {
-      format: 'umap',
+    (signal) => get<WorldMapListResponse>('world/maps', {
       q: debouncedMapFilter,
-      limit: 80,
+      category: mapCategory,
+      includeGenerated: includeGenerated ? '1' : '0',
+      limit: 150,
     }, signal),
-    [debouncedMapFilter],
+    [debouncedMapFilter, mapCategory, includeGenerated],
   )
 
-  const filteredMaps = useMemo(() => {
-    const items = mapsQuery.data?.items ?? []
-    if (!hideGenerated) return items
-    const nonGen = items.filter((m) => !m.sourcePath.includes('/_Generated_/'))
-    return nonGen.length ? nonGen : items
-  }, [mapsQuery.data, hideGenerated])
-
   useEffect(() => {
-    if (!selectedMapPath && filteredMaps.length) {
-      setSelectedMapPath(filteredMaps[0].sourcePath)
+    if (!selectedMapPath && mapsQuery.data?.items.length) {
+      const ow = mapsQuery.data.items.find((m) => m.path.endsWith('/SP_OW_Main.umap'))
+      setSelectedMapPath((ow ?? mapsQuery.data.items[0]).path)
     }
-  }, [filteredMaps, selectedMapPath])
+  }, [mapsQuery.data, selectedMapPath])
 
-  // Paged World Scene state
-  const [pages, setPages] = useState<WorldScenePage[]>([])
-  const [sceneLoading, setSceneLoading] = useState(false)
-  const [sceneError, setSceneError] = useState<string | null>(null)
-  const [treeSearch, setTreeSearch] = useState('')
-  const [selectedCompId, setSelectedCompId] = useState<string>('')
-  const [lighting, setLighting] = useState<Lighting>('studio')
-  const [showMissingBounds, setShowMissingBounds] = useState(true)
-  const [gridVisible, setGridVisible] = useState(true)
-  const [loadedMeshCount, setLoadedMeshCount] = useState(0)
-  const [activeVp, setActiveVp] = useState<Viewport | null>(null)
-
-  const latestMeta = pages[pages.length - 1] ?? null
-  const allActors = useMemo(() => {
-    const map = new Map<string, WorldActorSummary>()
-    for (const pg of pages) {
-      for (const a of pg.actors) {
-        if (!map.has(a.id)) map.set(a.id, a)
-      }
-    }
-    return [...map.values()]
-  }, [pages])
-
-  const allRenderables = useMemo(() => pages.flatMap((p) => p.renderables), [pages])
-  const meshCatalogById = useMemo(() => {
-    const map = new Map<string, WorldMeshRef>()
-    for (const pg of pages) for (const m of pg.meshCatalog) map.set(m.meshId, m)
-    return map
-  }, [pages])
-
-  // Load first page whenever map changes
-  useEffect(() => {
-    if (!selectedMapPath) return
-    const ac = new AbortController()
-    setPages([])
-    setSelectedCompId('')
-    setSceneLoading(true)
-    setSceneError(null)
-    get<WorldScenePage>('world/scene', { path: selectedMapPath, offset: 0, limit: 250 }, ac.signal)
-      .then((pg) => {
-        if (!ac.signal.aborted) setPages([pg])
-      })
-      .catch((err) => {
-        if (!ac.signal.aborted) setSceneError(err instanceof Error ? err.message : String(err))
-      })
-      .finally(() => {
-        if (!ac.signal.aborted) setSceneLoading(false)
-      })
-    return () => ac.abort()
-  }, [selectedMapPath])
-
-  const loadMoreRenderables = useCallback(() => {
-    if (!selectedMapPath || !latestMeta?.hasMore || sceneLoading) return
-    const nextOffset = latestMeta.offset + latestMeta.limit
-    setSceneLoading(true)
-    get<WorldScenePage>('world/scene', { path: selectedMapPath, offset: nextOffset, limit: 250 })
-      .then((pg) => setPages((prev) => [...prev, pg]))
-      .catch((err) => setSceneError(err instanceof Error ? err.message : String(err)))
-      .finally(() => setSceneLoading(false))
-  }, [selectedMapPath, latestMeta, sceneLoading])
-
-  // Three.js Viewport lifecycle
   const hostRef = useRef<HTMLDivElement>(null)
   const vpRef = useRef<Viewport | null>(null)
   const texturesRef = useRef<TextureStore | null>(null)
-  const worldRootRef = useRef<THREE.Group | null>(null)
-  const meshCacheRef = useRef<Map<string, Promise<ParsedWorldMesh | null>>>(new Map())
-  const nodeObjectRef = useRef<Map<string, THREE.Object3D>>(new Map())
-  const missingGroupRef = useRef<THREE.Group | null>(null)
+  const streamerRef = useRef<WorldSceneStreamer | null>(null)
+  const axesRef = useRef<THREE.AxesHelper | null>(null)
+  const selHelperRef = useRef<THREE.BoxHelper | null>(null)
+  const orthoCamRef = useRef<THREE.OrthographicCamera | null>(null)
+  const framedOnceRef = useRef(false)
+  const lastStreamTargetRef = useRef(new THREE.Vector3())
 
+  // Initialize Viewport once per mount
   useEffect(() => {
     const host = hostRef.current
     if (!host) return
     const vp = new Viewport(host)
-    vp.setLighting(lighting)
-    vp.setGrid(gridVisible)
-    vp.setRange(0.2, 5000)
+    vp.setLighting('studio')
+    vp.setGrid(true)
+    vp.setRange(0.2, 6000)
 
-    const root = new THREE.Group()
-    const missingGroup = new THREE.Group()
-    missingGroup.visible = showMissingBounds
-    root.add(missingGroup)
-    vp.scene.add(root)
+    const axes = new THREE.AxesHelper(4)
+    axes.position.set(0, 0.02, 0)
+    vp.scene.add(axes)
+    axesRef.current = axes
+
+    const textures = new TextureStore(vp.renderer, 512)
+    const streamer = new WorldSceneStreamer(textures, (nextStats) => {
+      setStats(nextStats)
+      setNodeVersion((v) => v + 1)
+    })
+    vp.scene.add(streamer.root)
+
+    let cullAccum = 0
+    vp.onFrame = (delta) => {
+      cullAccum += delta
+      if (cullAccum >= 0.4) {
+        cullAccum = 0
+        streamer.updateCulling(vp.camera.position, 1600)
+        if (autoStream && vp.orbit.target.distanceToSquared(lastStreamTargetRef.current) > 80 * 80) {
+          lastStreamTargetRef.current.copy(vp.orbit.target)
+          void streamer.streamAround(vp.orbit.target, 10)
+        }
+      }
+      if (selHelperRef.current && selHelperRef.current.visible) {
+        selHelperRef.current.update()
+      }
+    }
 
     vpRef.current = vp
-    setActiveVp(vp)
-    texturesRef.current = new TextureStore(vp.renderer, 512)
-    worldRootRef.current = root
-    missingGroupRef.current = missingGroup
-    meshCacheRef.current = new Map()
-    nodeObjectRef.current = new Map()
+    texturesRef.current = textures
+    streamerRef.current = streamer
 
     return () => {
-      for (const promise of meshCacheRef.current.values()) {
-        promise.then((parsed) => {
-          parsed?.geometries.forEach((g) => g.dispose())
-          parsed?.materials.forEach((m) => m.dispose())
-        })
+      if (selHelperRef.current) {
+        vp.scene.remove(selHelperRef.current)
+        selHelperRef.current.dispose()
+        selHelperRef.current = null
       }
-      meshCacheRef.current.clear()
-      nodeObjectRef.current.clear()
-      texturesRef.current?.dispose()
-      texturesRef.current = null
+      vp.scene.remove(streamer.root)
+      streamer.dispose()
+      textures.dispose()
       vp.dispose()
       vpRef.current = null
-      setActiveVp(null)
-      worldRootRef.current = null
+      texturesRef.current = null
+      streamerRef.current = null
     }
+  }, [])
+
+  // Load selected map into streamer
+  useEffect(() => {
+    const streamer = streamerRef.current
+    if (!streamer || !selectedMapPath) return
+    setSelectedNodeKey('')
+    setHiddenNodeKeys(new Set())
+    setSceneError(null)
+    framedOnceRef.current = false
+    if (selHelperRef.current) selHelperRef.current.visible = false
+
+    streamer.loadMap(selectedMapPath, {
+      maxInitialDetailCells: 20,
+      maxSublevels: 40,
+      includeHlod: showHlod,
+    }).catch((err) => {
+      setSceneError(err instanceof Error ? err.message : String(err))
+    })
   }, [selectedMapPath])
 
-  useEffect(() => { vpRef.current?.setLighting(lighting) }, [lighting])
-  useEffect(() => { vpRef.current?.setGrid(gridVisible) }, [gridVisible])
+  // Frame initial loaded world geometry once ready
   useEffect(() => {
-    if (missingGroupRef.current) missingGroupRef.current.visible = showMissingBounds
-  }, [showMissingBounds])
+    const vp = vpRef.current
+    const streamer = streamerRef.current
+    if (!vp || !streamer || framedOnceRef.current || !stats || stats.renderables === 0) return
+    const box = new THREE.Box3()
+    for (const [, rec] of streamer.nodeRecords) {
+      if (rec.object.visible && (rec.object as THREE.Mesh).isMesh) {
+        box.expandByObject(rec.object)
+      }
+    }
+    if (!box.isEmpty()) {
+      framedOnceRef.current = true
+      vp.frame(box)
+      lastStreamTargetRef.current.copy(vp.orbit.target)
+    }
+  }, [stats?.renderables])
 
-  // Keyboard shortcuts shared across DEDUCER viewports
+  // Sync render modes, projection, and helpers
+  useEffect(() => {
+    const vp = vpRef.current
+    const streamer = streamerRef.current
+    if (!vp || !streamer) return
+    vp.setLighting(renderMode === 'unlit' ? 'flat' : 'studio')
+    streamer.setWireframe(renderMode === 'wireframe')
+  }, [renderMode])
+
+  useEffect(() => { vpRef.current?.setGrid(gridVisible) }, [gridVisible])
+  useEffect(() => { if (axesRef.current) axesRef.current.visible = axesVisible }, [axesVisible])
+  useEffect(() => { streamerRef.current?.setHlodVisible(showHlod) }, [showHlod])
+  useEffect(() => { streamerRef.current?.setMissingVisible(showMissingBounds) }, [showMissingBounds])
+  useEffect(() => {
+    const s = streamerRef.current
+    if (!s) return
+    for (const k of Object.keys(layerVis) as WorldLayerKey[]) s.setLayerVisible(k, layerVis[k])
+  }, [layerVis])
+
+  useEffect(() => {
+    const vp = vpRef.current
+    const host = hostRef.current
+    if (!vp || !host) return
+    if (projMode === 'perspective') {
+      vp.activeCamera = null
+      return
+    }
+    const aspect = (host.clientWidth || 1) / (host.clientHeight || 1)
+    const dist = vp.camera.position.distanceTo(vp.orbit.target)
+    const halfH = Math.max(5, dist * Math.tan(THREE.MathUtils.degToRad(vp.camera.fov * 0.5)))
+    const ortho = orthoCamRef.current ?? new THREE.OrthographicCamera(-halfH * aspect, halfH * aspect, halfH, -halfH, -5000, 10000)
+    ortho.left = -halfH * aspect
+    ortho.right = halfH * aspect
+    ortho.top = halfH
+    ortho.bottom = -halfH
+    ortho.position.copy(vp.camera.position)
+    ortho.quaternion.copy(vp.camera.quaternion)
+    ortho.updateProjectionMatrix()
+    orthoCamRef.current = ortho
+    vp.activeCamera = ortho as unknown as THREE.PerspectiveCamera
+  }, [projMode])
+
+  // Selection highlight
+  useEffect(() => {
+    const vp = vpRef.current
+    const streamer = streamerRef.current
+    if (!vp || !streamer) return
+    const rec = selectedNodeKey ? streamer.nodeRecords.get(selectedNodeKey) : null
+    if (!rec) {
+      if (selHelperRef.current) selHelperRef.current.visible = false
+      return
+    }
+    if (!selHelperRef.current) {
+      selHelperRef.current = new THREE.BoxHelper(rec.object, 0x38bdf8)
+      vp.scene.add(selHelperRef.current)
+    } else {
+      selHelperRef.current.setFromObject(rec.object)
+      selHelperRef.current.visible = true
+    }
+  }, [selectedNodeKey, nodeVersion])
+
+  const frameAll = useCallback(() => {
+    const vp = vpRef.current
+    const streamer = streamerRef.current
+    if (!vp || !streamer) return
+    const box = new THREE.Box3().setFromObject(streamer.root)
+    if (!box.isEmpty()) vp.frame(box)
+  }, [])
+
+  const frameSelected = useCallback((key = selectedNodeKey) => {
+    const vp = vpRef.current
+    const streamer = streamerRef.current
+    if (!vp || !streamer || !key) return
+    const rec = streamer.nodeRecords.get(key)
+    if (!rec) return
+    const box = new THREE.Box3().setFromObject(rec.object)
+    if (!box.isEmpty()) vp.frame(box)
+  }, [selectedNodeKey])
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const vp = vpRef.current
       if (!vp || typing(e)) return
-      cameraKey(
-        e,
-        vp.nav,
-        () => {
-          const obj = selectedCompId ? nodeObjectRef.current.get(selectedCompId) : worldRootRef.current
-          if (obj) vp.frame(new THREE.Box3().setFromObject(obj))
-        },
-        () => {},
-      )
+      cameraKey(e, vp.nav, () => (selectedNodeKey ? frameSelected(selectedNodeKey) : frameAll()), () => {})
     }
     addEventListener('keydown', onKey)
     return () => removeEventListener('keydown', onKey)
-  }, [selectedCompId])
+  }, [selectedNodeKey, frameAll, frameSelected])
 
-  // Lazy-stream meshes and instantiate components as pages arrive
-  useEffect(() => {
-    const vp = vpRef.current
-    const root = worldRootRef.current
-    const missingGroup = missingGroupRef.current
-    const textures = texturesRef.current
-    if (!vp || !root || !missingGroup || !textures || !pages.length) return
-
-    let cancelled = false
-    const ac = new AbortController()
-    const newNodes = allRenderables.filter((n) => !nodeObjectRef.current.has(n.id))
-    if (!newNodes.length) return
-
-    const fallbackBoxGeom = new THREE.BoxGeometry(0.8, 0.8, 0.8)
-    const missingLineMat = new THREE.LineBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.45 })
-
-    async function materialize() {
-      let addedCount = 0
-      const batchSize = 8
-      for (let i = 0; i < newNodes.length; i += batchSize) {
-        if (cancelled || ac.signal.aborted) break
-        const chunk = newNodes.slice(i, i + batchSize)
-        await Promise.all(
-          chunk.map(async (node) => {
-            const mRef = node.meshId ? meshCatalogById.get(node.meshId) : undefined
-            let parsed: ParsedWorldMesh | null = null
-            if (mRef && mRef.state === 'readable') {
-              let p = meshCacheRef.current.get(mRef.meshId)
-              if (!p) {
-                p = loadWorldMesh(mRef, selectedMapPath, textures!).catch(() => null)
-                meshCacheRef.current.set(mRef.meshId, p)
-              }
-              parsed = await p
-            }
-            if (cancelled || ac.signal.aborted) return
-
-            if (parsed && parsed.geometries.length) {
-              const geom = parsed.geometries[0]
-              const mats = parsed.materials
-              if (node.instanceCount > 0 && node.instanceTransforms?.length) {
-                const count = Math.floor(node.instanceTransforms.length / 10)
-                const im = new THREE.InstancedMesh(geom, mats, count)
-                const m = new THREE.Matrix4()
-                const p = new THREE.Vector3()
-                const q = new THREE.Quaternion()
-                const s = new THREE.Vector3()
-                for (let k = 0; k < count; k++) {
-                  const o = k * 10
-                  p.set(node.instanceTransforms[o], node.instanceTransforms[o + 1], node.instanceTransforms[o + 2])
-                  q.set(node.instanceTransforms[o + 3], node.instanceTransforms[o + 4], node.instanceTransforms[o + 5], node.instanceTransforms[o + 6]).normalize()
-                  s.set(node.instanceTransforms[o + 7], node.instanceTransforms[o + 8], node.instanceTransforms[o + 9])
-                  m.compose(p, q, s)
-                  im.setMatrixAt(k, m)
-                }
-                im.instanceMatrix.needsUpdate = true
-                root!.add(im)
-                nodeObjectRef.current.set(node.id, im)
-              } else {
-                const mesh = new THREE.Mesh(geom, mats)
-                mesh.position.set(...node.position)
-                mesh.quaternion.set(...node.rotation)
-                mesh.scale.set(...node.scale)
-                root!.add(mesh)
-                nodeObjectRef.current.set(node.id, mesh)
-              }
-              addedCount++
-            } else {
-              // Unresolved / locked / non-mesh marker only shown when missing markers enabled
-              const marker = new THREE.LineSegments(new THREE.EdgesGeometry(fallbackBoxGeom), missingLineMat)
-              marker.position.set(...node.position)
-              marker.quaternion.set(...node.rotation)
-              marker.scale.set(...node.scale)
-              missingGroup!.add(marker)
-              nodeObjectRef.current.set(node.id, marker)
-            }
-          }),
-        )
-        if (!cancelled) {
-          setLoadedMeshCount(nodeObjectRef.current.size)
-          if (i === 0 && pages.length === 1) {
-            const box = new THREE.Box3().setFromObject(root!)
-            if (!box.isEmpty()) vp!.frame(box)
-          }
-        }
-      }
-      void addedCount
-    }
-
-    materialize()
-    return () => {
-      cancelled = true
-      ac.abort()
-    }
-  }, [allRenderables, meshCatalogById, selectedMapPath, pages.length])
-
-  const filteredRenderables = useMemo(() => {
+  const allNodeEntries = useMemo(() => {
+    const streamer = streamerRef.current
+    if (!streamer) return [] as [string, StreamedNodeRecord][]
     const q = treeSearch.trim().toLowerCase()
-    if (!q) return allRenderables
-    return allRenderables.filter((r) =>
-      r.actorName.toLowerCase().includes(q) ||
-      r.componentName.toLowerCase().includes(q) ||
-      (r.meshId?.toLowerCase().includes(q) ?? false))
-  }, [allRenderables, treeSearch])
-
-  const selectedNode: WorldComponentNode | null = useMemo(
-    () => allRenderables.find((r) => r.id === selectedCompId) ?? null,
-    [allRenderables, selectedCompId],
-  )
-  const selectedMeshRef = selectedNode?.meshId ? meshCatalogById.get(selectedNode.meshId) : undefined
-
-  const focusNode = (node: WorldComponentNode) => {
-    setSelectedCompId(node.id)
-    const obj = nodeObjectRef.current.get(node.id)
-    const vp = vpRef.current
-    if (obj && vp) {
-      const box = new THREE.Box3().setFromObject(obj)
-      if (!box.isEmpty()) vp.frame(box)
+    const out: [string, StreamedNodeRecord][] = []
+    for (const [k, rec] of streamer.nodeRecords) {
+      if (!q || rec.node.componentName.toLowerCase().includes(q) || rec.node.actorName.toLowerCase().includes(q) || (rec.meshRef?.objectPath ?? '').toLowerCase().includes(q)) {
+        out.push([k, rec])
+      }
+      if (out.length >= 600) break
     }
+    return out
+  }, [nodeVersion, treeSearch])
+
+  const groupedByLayer = useMemo(() => {
+    const groups: Record<WorldLayerKey, [string, StreamedNodeRecord][]> = {
+      terrain: [], buildings: [], vegetation: [], props: [], other: [],
+    }
+    for (const entry of allNodeEntries) groups[entry[1].layer].push(entry)
+    return groups
+  }, [allNodeEntries])
+
+  const selectedRecord = selectedNodeKey ? streamerRef.current?.nodeRecords.get(selectedNodeKey) ?? null : null
+
+  const toggleNodeVis = (key: string) => {
+    const rec = streamerRef.current?.nodeRecords.get(key)
+    if (!rec) return
+    const nextHidden = !hiddenNodeKeys.has(key)
+    rec.object.userData.userHidden = nextHidden
+    rec.object.visible = !nextHidden
+    setHiddenNodeKeys((prev) => {
+      const copy = new Set(prev)
+      if (nextHidden) copy.add(key)
+      else copy.delete(key)
+      return copy
+    })
   }
 
   return (
-    <div className="flex h-full overflow-hidden">
-      {/* Left: Map picker & Scene Hierarchy */}
-      <aside className="flex w-80 shrink-0 flex-col border-r border-white/[.06] bg-panel/60">
-        <div className="border-b border-white/[.06] p-3 space-y-2">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-1.5 font-semibold text-white">
-              <Globe className="size-4 text-sky-400" />
-              {t('ตัวสำรวจฉาก 3D (.umap)', 'World Scene Viewer')}
+    <div className="flex h-full min-h-0 flex-col bg-neutral-950 text-xs">
+      {/* Main 3-Pane Workspace */}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        {/* LEFT — Scene Explorer */}
+        {!fullscreen && (
+          <aside className="flex w-76 shrink-0 flex-col border-r border-white/[.08] bg-neutral-900/55">
+            <div className="flex items-center justify-between border-b border-white/[.08] px-3 py-2">
+              <div className="flex items-center gap-1.5 font-semibold text-neutral-100">
+                <Globe className="size-4 text-sky-400" />
+                <span>{t('Scene Explorer', 'Scene Explorer')}</span>
+              </div>
+              <div className="flex rounded bg-neutral-800/80 p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setExplorerTab('maps')}
+                  className={`rounded px-2 py-0.5 ${explorerTab === 'maps' ? 'bg-sky-500/25 text-sky-200' : 'text-neutral-400 hover:text-neutral-200'}`}
+                >
+                  {t('แผนที่', 'Maps')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setExplorerTab('hierarchy')}
+                  className={`rounded px-2 py-0.5 ${explorerTab === 'hierarchy' ? 'bg-sky-500/25 text-sky-200' : 'text-neutral-400 hover:text-neutral-200'}`}
+                >
+                  {t('โครงสร้างฉาก', 'Hierarchy')}
+                </button>
+              </div>
             </div>
-            <label className="flex items-center gap-1 text-[11px] text-neutral-400 cursor-pointer">
-              <input type="checkbox" checked={hideGenerated} onChange={(e) => setHideGenerated(e.target.checked)} />
-              {t('ซ่อน Generated', 'Hide _Generated_')}
-            </label>
-          </div>
-          <div className="relative">
-            <Search className="pointer-events-none absolute left-2 top-2 size-3.5 text-neutral-500" />
-            <input
-              type="text"
-              value={mapFilter}
-              onChange={(e) => setMapFilter(e.target.value)}
-              placeholder={t('ค้นหา .umap ...', 'Search .umap levels...')}
-              className="w-full rounded-lg border border-white/[.08] bg-black/40 pl-7 pr-2 py-1 text-xs text-white outline-none"
-            />
-          </div>
-          <select
-            value={selectedMapPath}
-            onChange={(e) => setSelectedMapPath(e.target.value)}
-            className="w-full rounded-lg border border-white/[.08] bg-black/50 px-2 py-1.5 text-xs text-neutral-200"
-          >
-            {selectedMapPath && !filteredMaps.some((m) => m.sourcePath === selectedMapPath) && (
-              <option value={selectedMapPath}>{selectedMapPath.split('/').pop()}</option>
-            )}
-            {filteredMaps.map((m) => (
-              <option key={m.sourcePath} value={m.sourcePath}>
-                {m.sourcePath.replace('SilverPalace/Content/', '')} ({bytes(m.sizeBytes)})
-              </option>
-            ))}
-          </select>
-        </div>
 
-        {/* Hierarchy Search & List */}
-        <div className="border-b border-white/[.06] p-2.5 space-y-1.5">
-          <div className="flex items-center justify-between text-[11px] text-neutral-400">
-            <span>{t('โครงสร้าง Scene', 'Scene Hierarchy')} ({num(allActors.length)} actors)</span>
-            <span>{num(allRenderables.length)} / {num(latestMeta?.totalRenderables ?? 0)}</span>
-          </div>
-          <div className="relative">
-            <Search className="pointer-events-none absolute left-2 top-1.5 size-3.5 text-neutral-500" />
-            <input
-              type="text"
-              value={treeSearch}
-              onChange={(e) => setTreeSearch(e.target.value)}
-              placeholder={t('กรอง Actor / Component / Mesh...', 'Filter actors or meshes...')}
-              className="w-full rounded border border-white/[.08] bg-black/30 pl-7 pr-2 py-1 text-xs text-white outline-none"
-            />
-          </div>
-        </div>
-
-        <div className="flex-1 overflow-y-auto p-1.5 space-y-0.5 text-xs">
-          {filteredRenderables.map((r) => {
-            const active = r.id === selectedCompId
-            const meshSt = r.meshId ? meshCatalogById.get(r.meshId)?.state : undefined
-            return (
-              <button
-                key={r.id}
-                type="button"
-                onClick={() => focusNode(r)}
-                className={`w-full flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left ${
-                  active ? 'bg-sky-500/20 text-white border border-sky-400/40' : 'text-neutral-300 hover:bg-white/[.05]'
-                }`}
-              >
-                <div className="min-w-0">
-                  <div className="font-medium truncate">{r.actorName}</div>
-                  <div className="truncate text-[10px] text-neutral-500">
-                    {r.componentName} · {r.instanceCount > 0 ? `${r.instanceCount}× ISM` : r.componentClass}
+            {explorerTab === 'maps' ? (
+              <div className="flex min-h-0 flex-1 flex-col">
+                <div className="space-y-1.5 border-b border-white/[.06] p-2">
+                  <div className="flex items-center gap-1.5 rounded border border-white/[.1] bg-black/40 px-2 py-1">
+                    <Search className="size-3.5 text-neutral-400" />
+                    <input
+                      value={mapFilter}
+                      onChange={(e) => setMapFilter(e.target.value)}
+                      placeholder={t('ค้นหาแผนที่ (.umap)...', 'Search maps (.umap)...')}
+                      className="w-full bg-transparent text-xs outline-none placeholder:text-neutral-500"
+                    />
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <select
+                      value={mapCategory}
+                      onChange={(e) => setMapCategory(e.target.value)}
+                      className="min-w-0 flex-1 rounded border border-white/[.1] bg-neutral-900 px-2 py-1 text-[11px] text-neutral-200 outline-none"
+                    >
+                      <option value="">{t('ทุกหมวดหมู่', 'All Categories')} ({num(mapsQuery.data?.totalAllMaps ?? 0)})</option>
+                      {(mapsQuery.data?.categories ?? []).map((c) => (
+                        <option key={c.name} value={c.name}>{c.name} ({num(c.count)})</option>
+                      ))}
+                    </select>
+                    <label className="flex shrink-0 items-center gap-1 text-[10px] text-neutral-400">
+                      <input type="checkbox" checked={includeGenerated} onChange={(e) => setIncludeGenerated(e.target.checked)} />
+                      {t('เซลล์ย่อย', 'Cells')}
+                    </label>
                   </div>
                 </div>
-                <span className={`shrink-0 size-2 rounded-full ${
-                  meshSt === 'readable' ? 'bg-emerald-400' : meshSt === 'locked' ? 'bg-rose-400' : 'bg-amber-400/60'
-                }`} />
-              </button>
-            )
-          })}
-
-          {latestMeta?.hasMore && (
-            <button
-              type="button"
-              onClick={loadMoreRenderables}
-              disabled={sceneLoading}
-              className="w-full mt-2 flex items-center justify-center gap-1.5 rounded-lg border border-sky-400/30 bg-sky-500/10 py-1.5 text-xs text-sky-200 hover:bg-sky-500/20"
-            >
-              <PlusCircle className="size-3.5" />
-              {sceneLoading ? t('กำลังโหลด...', 'Loading...') : t('โหลด Component เพิ่ม (+250)', 'Load Next 250 Components')}
-            </button>
-          )}
-        </div>
-      </aside>
-
-      {/* Center: Fullscreen Three.js World Viewport */}
-      <div className="relative flex-1 min-w-0 flex flex-col bg-neutral-950">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[.08] bg-neutral-900/90 px-3 py-1.5 text-[11px] text-neutral-200">
-          <div className="flex items-center gap-2">
-            {sceneLoading && <Spinner />}
-            {latestMeta && (
-              <>
-                <span>{loadedMeshCount} / {num(latestMeta.totalRenderables)} nodes</span>
-                <span>·</span>
-                <span>{num(latestMeta.totalInstances)} ISM instances</span>
-                {latestMeta.missingMeshRefs > 0 && (
-                  <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-amber-200" title={t('จำนวน Mesh ที่ล็อก/ไม่พบในไฟล์ที่เปิดอยู่', 'Mesh references missing or encrypted')}>
-                    {latestMeta.missingMeshRefs} missing mesh
-                  </span>
-                )}
-              </>
+                <div className="min-h-0 flex-1 overflow-y-auto divide-y divide-white/[.04]">
+                  {mapsQuery.loading ? (
+                    <div className="flex items-center justify-center py-8"><Spinner /></div>
+                  ) : (mapsQuery.data?.items ?? []).map((m) => {
+                    const active = m.path === selectedMapPath
+                    return (
+                      <button
+                        key={m.path}
+                        type="button"
+                        onClick={() => setSelectedMapPath(m.path)}
+                        className={`flex w-full flex-col items-start px-3 py-1.5 text-left hover:bg-white/[.05] ${active ? 'bg-sky-500/15 text-sky-200' : 'text-neutral-300'}`}
+                      >
+                        <div className="flex w-full items-center justify-between gap-1">
+                          <span className="truncate font-medium">{m.name}</span>
+                          <span className="shrink-0 rounded bg-white/[.06] px-1.5 py-0.5 text-[9px] text-neutral-400">{m.category}</span>
+                        </div>
+                        <div className="flex w-full items-center justify-between text-[10px] text-neutral-500">
+                          <span className="truncate">{m.path}</span>
+                          <span className="ml-1 shrink-0 font-mono">
+                            {m.generatedCellCount > 0 ? `${num(m.generatedCellCount)} cells · ` : ''}{bytes(m.sizeBytes)}
+                          </span>
+                        </div>
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            ) : (
+              <div className="flex min-h-0 flex-1 flex-col">
+                <div className="space-y-1.5 border-b border-white/[.06] p-2">
+                  <div className="flex items-center gap-1.5 rounded border border-white/[.1] bg-black/40 px-2 py-1">
+                    <Search className="size-3.5 text-neutral-400" />
+                    <input
+                      value={treeSearch}
+                      onChange={(e) => setTreeSearch(e.target.value)}
+                      placeholder={t('กรอง Actor / Mesh...', 'Filter actors / meshes...')}
+                      className="w-full bg-transparent text-xs outline-none placeholder:text-neutral-500"
+                    />
+                  </div>
+                  <div className="flex flex-wrap gap-2 text-[10px] text-neutral-300">
+                    <label className="flex items-center gap-1">
+                      <input type="checkbox" checked={showHlod} onChange={(e) => setShowHlod(e.target.checked)} />
+                      HLOD
+                    </label>
+                    <label className="flex items-center gap-1">
+                      <input type="checkbox" checked={showMissingBounds} onChange={(e) => setShowMissingBounds(e.target.checked)} />
+                      {t('ขอบเขตที่ขาด', 'Missing Bounds')}
+                    </label>
+                  </div>
+                </div>
+                <div className="min-h-0 flex-1 overflow-y-auto p-1.5 space-y-1">
+                  {(Object.keys(LAYER_LABELS) as WorldLayerKey[]).map((lk) => {
+                    const list = groupedByLayer[lk]
+                    const open = !!expandedLayers[lk]
+                    return (
+                      <div key={lk} className="rounded border border-white/[.05] bg-black/25">
+                        <div className="flex items-center gap-1 px-2 py-1">
+                          <button
+                            type="button"
+                            onClick={() => setExpandedLayers((p) => ({ ...p, [lk]: !p[lk] }))}
+                            className="text-neutral-400 hover:text-white"
+                          >
+                            {open ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
+                          </button>
+                          <span className="flex-1 truncate font-medium text-neutral-200">{t(LAYER_LABELS[lk][0], LAYER_LABELS[lk][1])}</span>
+                          <span className="font-mono text-[10px] text-neutral-500">{num(list.length)}</span>
+                          <button
+                            type="button"
+                            onClick={() => setLayerVis((p) => ({ ...p, [lk]: !p[lk] }))}
+                            className="text-neutral-400 hover:text-white"
+                            title={t('ซ่อน/แสดงเลเยอร์', 'Toggle layer visibility')}
+                          >
+                            {layerVis[lk] ? <Eye className="size-3.5" /> : <EyeOff className="size-3.5 text-neutral-600" />}
+                          </button>
+                        </div>
+                        {open && list.length > 0 && (
+                          <div className="max-h-48 overflow-y-auto border-t border-white/[.04] divide-y divide-white/[.03]">
+                            {list.map(([key, rec]) => {
+                              const selected = key === selectedNodeKey
+                              const hidden = hiddenNodeKeys.has(key)
+                              return (
+                                <div
+                                  key={key}
+                                  className={`flex items-center gap-1 px-2 py-1 ${selected ? 'bg-sky-500/20 text-sky-200' : 'text-neutral-300 hover:bg-white/[.04]'}`}
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => setSelectedNodeKey(key)}
+                                    onDoubleClick={() => { setSelectedNodeKey(key); frameSelected(key) }}
+                                    className="min-w-0 flex-1 truncate text-left"
+                                    title={`${rec.node.actorName} · ${rec.node.componentName}`}
+                                  >
+                                    <div className="truncate text-[11px]">{rec.node.componentName}</div>
+                                    <div className="truncate text-[9px] text-neutral-500">{rec.node.actorName}{rec.node.instanceCount > 0 ? ` · ${rec.node.instanceCount}x` : ''}</div>
+                                  </button>
+                                  <button type="button" onClick={() => toggleNodeVis(key)} className="text-neutral-400 hover:text-white">
+                                    {hidden ? <EyeOff className="size-3 text-neutral-600" /> : <Eye className="size-3" />}
+                                  </button>
+                                </div>
+                              )
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
             )}
-          </div>
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setShowMissingBounds((x) => !x)}
-              className="flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-white/[.1]"
-              title={t('แสดงกรอบของ Node ที่ไม่มี Mesh', 'Toggle wireframe boxes for missing/locked meshes')}
-            >
-              {showMissingBounds ? <Eye className="size-3.5 text-amber-300" /> : <EyeOff className="size-3.5 text-neutral-500" />}
-              {t('กรอบไม่ครบ', 'Bounds')}
-            </button>
-            <button
-              type="button"
-              onClick={() => setGridVisible((x) => !x)}
-              className={`rounded px-1.5 py-0.5 ${gridVisible ? 'text-sky-300' : 'text-neutral-500'}`}
-            >
-              Grid
-            </button>
-            <select
-              value={lighting}
-              onChange={(e) => setLighting(e.target.value as Lighting)}
-              className="rounded bg-neutral-950 border border-white/[.1] px-1.5 py-0.5 text-[11px] text-neutral-200"
-            >
-              <option value="studio">Studio</option>
-              <option value="outdoor">Outdoor</option>
-              <option value="soft">Soft</option>
-              <option value="rim">Rim</option>
-            </select>
-          </div>
-        </div>
+          </aside>
+        )}
 
-        <div className="relative flex-1 min-h-0">
-          {activeVp && (
-            <CameraBar
-              nav={activeVp.nav}
-              lock="none"
-              options={[]}
-              onLock={() => {}}
-              onFocus={() => {
-                const obj = selectedCompId ? nodeObjectRef.current.get(selectedCompId) : worldRootRef.current
-                if (obj && vpRef.current) vpRef.current.frame(new THREE.Box3().setFromObject(obj))
-              }}
-            />
-          )}
+        {/* CENTER — 3D Viewport */}
+        <main className="relative flex min-w-0 flex-1 flex-col bg-black">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[.08] bg-neutral-900/75 px-3 py-1.5">
+            <div className="flex min-w-0 items-center gap-2">
+              <Layers className="size-4 shrink-0 text-sky-400" />
+              <span className="truncate font-semibold text-neutral-100">{stats?.overview?.mapName || selectedMapPath || 'World Scene'}</span>
+              {stats?.overview?.category && <span className="rounded bg-white/[.07] px-1.5 py-0.5 text-[10px] text-neutral-300">{stats.overview.category}</span>}
+              {stats?.overview?.hasWorldPartition && <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] text-sky-300">World Partition</span>}
+              {stats?.overview?.hasFastGeoContainer && <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-300">SPFastGeo</span>}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1">
+              {(['lit', 'unlit', 'wireframe'] as const).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => setRenderMode(m)}
+                  className={`rounded px-2 py-0.5 text-[11px] capitalize ${renderMode === m ? 'bg-white text-neutral-950 font-medium' : 'text-neutral-300 hover:bg-white/[.08]'}`}
+                >
+                  {m}
+                </button>
+              ))}
+              <span className="mx-1 h-4 w-px bg-white/[.1]" />
+              <button
+                type="button"
+                onClick={() => setProjMode((p) => (p === 'perspective' ? 'ortho' : 'perspective'))}
+                className="rounded border border-white/[.1] px-2 py-0.5 text-[11px] text-neutral-200 hover:bg-white/[.08]"
+              >
+                {projMode === 'perspective' ? 'Persp' : 'Ortho'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setGridVisible((g) => !g)}
+                className={`rounded p-1 ${gridVisible ? 'bg-white/[.12] text-white' : 'text-neutral-400 hover:bg-white/[.06]'}`}
+                title="Grid"
+              >
+                <Grid3X3 className="size-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setAxesVisible((a) => !a)}
+                className={`rounded p-1 ${axesVisible ? 'bg-white/[.12] text-white' : 'text-neutral-400 hover:bg-white/[.06]'}`}
+                title="Axes"
+              >
+                <Compass className="size-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={frameAll}
+                className="flex items-center gap-1 rounded border border-white/[.1] px-2 py-0.5 text-[11px] text-neutral-200 hover:bg-white/[.08]"
+              >
+                <Crosshair className="size-3" /> {t('จัดเฟรมทั้งหมด', 'Frame All')}
+              </button>
+              {selectedNodeKey && (
+                <button
+                  type="button"
+                  onClick={() => frameSelected(selectedNodeKey)}
+                  className="rounded border border-sky-400/40 bg-sky-500/15 px-2 py-0.5 text-[11px] text-sky-200 hover:bg-sky-500/25"
+                >
+                  {t('โฟกัสที่เลือก', 'Frame Selected')}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setAutoStream((s) => !s)}
+                className={`rounded border px-2 py-0.5 text-[11px] ${autoStream ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-200' : 'border-white/[.1] text-neutral-400'}`}
+              >
+                {autoStream ? 'Auto-Stream ON' : 'Auto-Stream OFF'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setFullscreen((f) => !f)}
+                className="rounded border border-white/[.1] p-1 text-neutral-200 hover:bg-white/[.08]"
+                title={fullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
+              >
+                {fullscreen ? <Minimize2 className="size-3.5" /> : <Maximize2 className="size-3.5" />}
+              </button>
+            </div>
+          </div>
+
+          <div ref={hostRef} className="relative min-h-0 flex-1" />
 
           {sceneError && (
-            <div className="absolute bottom-3 left-3 right-3 z-20 flex items-center gap-2 rounded-lg border border-rose-500/40 bg-rose-950/85 px-3 py-2 text-xs text-rose-100">
-              <AlertTriangle className="size-4 shrink-0 text-rose-400" />
-              {sceneError}
+            <div className="absolute left-3 top-12 z-20 flex items-center gap-2 rounded border border-rose-500/40 bg-rose-950/90 px-3 py-1.5 text-rose-200">
+              <AlertTriangle className="size-4 shrink-0" />
+              <span>{sceneError}</span>
             </div>
           )}
 
-          {latestMeta?.hasFastGeoContainer && (
-            <div className="absolute bottom-3 left-3 z-10 rounded-lg border border-sky-500/30 bg-black/75 px-2.5 py-1 text-[11px] text-sky-200">
-              SPFastGeoContainer present · rendering mounted StaticMesh &amp; InstancedStaticMesh exports
+          <div className="pointer-events-none absolute bottom-3 left-3 rounded bg-black/65 px-2.5 py-1 text-[10px] text-neutral-300 backdrop-blur-sm">
+            Orbit: LMB · Pan: MMB/RMB · Fly: RMB + WASD/QE (Shift = Fast) · F: Frame
+          </div>
+        </main>
+
+        {/* RIGHT — Details Inspector */}
+        {!fullscreen && (
+          <aside className="flex w-76 shrink-0 flex-col border-l border-white/[.08] bg-neutral-900/55">
+            <div className="flex items-center gap-1.5 border-b border-white/[.08] px-3 py-2 font-semibold text-neutral-100">
+              <Box className="size-4 text-sky-400" />
+              <span>{t('Details Inspector', 'Details Inspector')}</span>
             </div>
-          )}
-
-          <div ref={hostRef} className="w-full h-full" />
-        </div>
-      </div>
-
-      {/* Right: Actor & Component Inspector */}
-      <aside className="w-80 shrink-0 border-l border-white/[.06] bg-panel/60 p-3 overflow-y-auto space-y-3 text-xs">
-        <div className="flex items-center gap-1.5 font-semibold text-white">
-          <Layers className="size-4 text-sky-400" />
-          {t('รายละเอียด Actor', 'Actor Inspector')}
-        </div>
-
-        {selectedNode ? (
-          <div className="space-y-3">
-            <div className="rounded-lg border border-white/[.08] bg-white/[.02] p-2.5 space-y-1">
-              <div className="font-semibold text-white break-words">{selectedNode.actorName}</div>
-              <div className="text-[11px] text-sky-300">{selectedNode.actorClass}</div>
-              <div className="text-[11px] text-neutral-400">{selectedNode.componentName} ({selectedNode.componentClass})</div>
-            </div>
-
-            <div className="space-y-1.5">
-              <div className="font-medium text-neutral-300">{t('World Transform (เมตร)', 'World Transform (m)')}</div>
-              <div className="rounded bg-black/40 p-2 font-mono text-[11px] space-y-1">
-                <div>Pos: {selectedNode.position.map((v) => v.toFixed(3)).join(', ')}</div>
-                <div>Rot(q): {selectedNode.rotation.map((v) => v.toFixed(3)).join(', ')}</div>
-                <div>Scale: {selectedNode.scale.map((v) => v.toFixed(3)).join(', ')}</div>
-              </div>
-              <button
-                type="button"
-                onClick={() => focusNode(selectedNode)}
-                className="w-full flex items-center justify-center gap-1 rounded border border-white/[.1] bg-white/[.04] py-1 hover:bg-white/[.08]"
-              >
-                <Crosshair className="size-3.5" />
-                {t('โฟกัสกล้อง (F)', 'Focus Camera (F)')}
-              </button>
-            </div>
-
-            <div className="space-y-1">
-              <div className="font-medium text-neutral-300">{t('StaticMesh ที่อ้างอิง', 'StaticMesh Reference')}</div>
-              {selectedMeshRef ? (
-                <div className="rounded-lg border border-white/[.08] bg-white/[.02] p-2 space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="flex items-center gap-1 font-medium text-neutral-200 truncate">
-                      <Box className="size-3.5 shrink-0" />
-                      {selectedMeshRef.meshId.split('/').pop()}
-                    </span>
-                    <span className={`rounded px-1.5 py-0.5 text-[10px] ${
-                      selectedMeshRef.state === 'readable'
-                        ? 'bg-emerald-500/20 text-emerald-200'
-                        : 'bg-rose-500/20 text-rose-200'
-                    }`}>
-                      {selectedMeshRef.state}
-                    </span>
-                  </div>
-                  <div className="font-mono text-[10px] text-neutral-400 break-all">{selectedMeshRef.filePath ?? selectedMeshRef.objectPath}</div>
-                  {selectedMeshRef.filePath && (
-                    <button
-                      type="button"
-                      onClick={() => go('library', { inspect: selectedMeshRef.filePath! })}
-                      className="flex items-center gap-1 text-sky-300 hover:underline"
-                    >
-                      <ExternalLink className="size-3" />
-                      {t('เปิด StaticMesh ใน Asset Inspector', 'Inspect StaticMesh')}
-                    </button>
-                  )}
-                </div>
-              ) : (
-                <div className="text-neutral-500">{t('Component นี้ไม่ได้อ้างอิง StaticMesh', 'No StaticMesh bound.')}</div>
-              )}
-            </div>
-
-            {selectedNode.instanceCount > 0 && (
-              <div className="rounded bg-white/[.03] px-2.5 py-2">
-                {t('จำนวน Instanced Instances:', 'Instanced Copies:')} <strong>{num(selectedNode.instanceCount)}</strong>
-                {selectedNode.truncatedInstances > 0 && (
-                  <div className="text-[11px] text-amber-300">
-                    ({t(`แสดงผล ${num(selectedNode.instanceCount - selectedNode.truncatedInstances)} ชิ้นแรกเพื่อความลื่นไหล`, `Capped at first ${num(selectedNode.instanceCount - selectedNode.truncatedInstances)} for WebGL performance`)})
-                  </div>
-                )}
-              </div>
-            )}
-
-            {selectedNode.overrideMaterials?.length ? (
-              <div className="space-y-1">
-                <div className="font-medium text-neutral-300">{t('Override Materials', 'Override Materials')}</div>
-                {selectedNode.overrideMaterials.map((m, idx) => (
-                  <div key={idx} className="flex items-center justify-between gap-2 rounded bg-white/[.03] px-2 py-1 font-mono text-[11px]">
-                    <span className="truncate text-neutral-300">[{idx}] {m ?? 'null'}</span>
-                    {m && (
-                      <button
-                        type="button"
-                        onClick={() => go('library', { inspect: m })}
-                        className="shrink-0 text-sky-300 hover:underline"
-                      >
-                        {t('ดู', 'Inspect')}
-                      </button>
+            <div className="min-h-0 flex-1 overflow-y-auto p-3 space-y-3 text-[11px]">
+              {selectedRecord ? (
+                <>
+                  <div>
+                    <div className="font-semibold text-white">{selectedRecord.node.componentName}</div>
+                    <div className="text-neutral-400">{selectedRecord.node.actorName} ({selectedRecord.node.componentClass})</div>
+                    {selectedRecord.node.sourceTag && (
+                      <span className="mt-1 inline-block rounded bg-white/[.08] px-1.5 py-0.5 text-[10px] text-sky-300">
+                        {selectedRecord.node.sourceTag}
+                      </span>
                     )}
                   </div>
-                ))}
-              </div>
-            ) : null}
-          </div>
-        ) : (
-          <div className="text-neutral-400 space-y-2">
-            <p>{t('เลือก Actor หรือ Component จากรายการทางซ้ายเพื่อดูพิกัด 3D, StaticMesh และ Material overrides', 'Select an Actor/Component from the left hierarchy to inspect transform, mesh & materials.')}</p>
-            {latestMeta && (
-              <div className="rounded-lg border border-white/[.06] bg-white/[.02] p-2.5 space-y-1 font-mono text-[11px] text-neutral-400">
-                <div>Map: {latestMeta.mapName}</div>
-                <div>Size: {bytes(latestMeta.fileBytes)}</div>
-                <div>Exports: {num(latestMeta.totalExports)}</div>
-                <div>Actors: {num(latestMeta.totalActors)}</div>
-                <div>Renderables: {num(latestMeta.totalRenderables)}</div>
-              </div>
-            )}
-          </div>
+
+                  <div className="space-y-1 rounded border border-white/[.06] bg-black/35 p-2">
+                    <div className="font-medium text-neutral-300">Transform (World / Three.js m)</div>
+                    <div className="font-mono text-[10px] text-neutral-400">
+                      Loc: {selectedRecord.node.position.map((v) => v.toFixed(2)).join(', ')}
+                    </div>
+                    <div className="font-mono text-[10px] text-neutral-400">
+                      Rot: {selectedRecord.node.rotation.map((v) => v.toFixed(3)).join(', ')}
+                    </div>
+                    <div className="font-mono text-[10px] text-neutral-400">
+                      Scl: {selectedRecord.node.scale.map((v) => v.toFixed(2)).join(', ')}
+                    </div>
+                  </div>
+
+                  <div className="space-y-1 rounded border border-white/[.06] bg-black/35 p-2">
+                    <div className="font-medium text-neutral-300">Geometry & Provenance</div>
+                    <div className="text-neutral-400">Vertices: {num(selectedRecord.vertexCount)} · Triangles: {num(selectedRecord.triangleCount)}</div>
+                    {selectedRecord.node.instanceCount > 0 && (
+                      <div className="text-emerald-300">Instances: {num(selectedRecord.node.instanceCount)}</div>
+                    )}
+                    <div className="break-all font-mono text-[10px] text-neutral-400">
+                      Source Map: {selectedRecord.sourceMapPath}
+                    </div>
+                    {selectedRecord.meshRef?.containerName && (
+                      <div className="break-all font-mono text-[10px] text-neutral-400">
+                        Container: {selectedRecord.meshRef.containerName}
+                      </div>
+                    )}
+                    {selectedRecord.meshRef?.filePath && (
+                      <button
+                        type="button"
+                        onClick={() => go('files', { path: selectedRecord.meshRef!.filePath! })}
+                        className="mt-1 inline-flex items-center gap-1 text-sky-300 hover:underline"
+                      >
+                        <ExternalLink className="size-3" /> {selectedRecord.meshRef.filePath}
+                      </button>
+                    )}
+                    {selectedRecord.meshRef && selectedRecord.meshRef.state !== 'readable' && (
+                      <div className="mt-1 rounded bg-amber-500/15 px-2 py-1 text-amber-300">
+                        Missing Dependency: {selectedRecord.meshRef.state} ({selectedRecord.meshRef.objectPath})
+                      </div>
+                    )}
+                  </div>
+
+                  {selectedRecord.node.overrideMaterials?.some(Boolean) && (
+                    <div className="space-y-1 rounded border border-white/[.06] bg-black/35 p-2">
+                      <div className="font-medium text-neutral-300">Override Materials</div>
+                      {selectedRecord.node.overrideMaterials.map((om, idx) => om && (
+                        <button
+                          key={idx}
+                          type="button"
+                          onClick={() => go('files', { path: om })}
+                          className="block w-full truncate text-left font-mono text-[10px] text-sky-300 hover:underline"
+                        >
+                          [{idx}] {om}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div className="space-y-2">
+                  <div className="text-neutral-400">{t('เลือก Node จาก Hierarchy เพื่อดูรายละเอียด Transform, Mesh และ Container', 'Select a component from Scene Hierarchy to inspect transform, mesh, and container provenance.')}</div>
+                  {stats?.overview && (
+                    <div className="space-y-1 rounded border border-white/[.06] bg-black/35 p-2 font-mono text-[10px] text-neutral-400">
+                      <div className="font-sans font-medium text-neutral-200">World Overview</div>
+                      <div>Container: {stats.overview.containerName || '—'}</div>
+                      <div>Exports: {num(stats.overview.totalExports)}</div>
+                      <div>WP Cells: {num(stats.overview.cells.length)}</div>
+                      <div>Sublevels: {num(stats.overview.streamingLevels.length)}</div>
+                      <div>Bounds Min: {stats.overview.boundsMin.map((v) => v.toFixed(1)).join(', ')}</div>
+                      <div>Bounds Max: {stats.overview.boundsMax.map((v) => v.toFixed(1)).join(', ')}</div>
+                    </div>
+                  )}
+                  {(stats?.warnings?.length ?? 0) > 0 && (
+                    <div className="space-y-1 rounded border border-amber-500/30 bg-amber-500/10 p-2 text-[10px] text-amber-200">
+                      <div className="font-medium">Warnings</div>
+                      {stats!.warnings.map((w, i) => <div key={i}>{w}</div>)}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </aside>
         )}
-      </aside>
+      </div>
+
+      {/* BOTTOM — Scene Status Bar */}
+      <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-white/[.08] bg-neutral-900/90 px-3 py-1 text-[11px] text-neutral-300">
+        <div className="flex flex-wrap items-center gap-4 font-mono">
+          <span>Actors: <strong className="text-white">{num(stats?.totalActors ?? 0)}</strong></span>
+          <span>Loaded Nodes: <strong className="text-white">{num(stats?.loadedNodes ?? 0)}</strong></span>
+          <span>Renderables: <strong className="text-white">{num(stats?.renderables ?? 0)}</strong></span>
+          <span>Instanced: <strong className="text-emerald-300">{num(stats?.instancedCount ?? 0)}</strong></span>
+          <span>Cells: <strong className="text-sky-300">{num(stats?.streamedCells ?? 0)}/{num(stats?.totalCells ?? 0)}</strong></span>
+          <span>Sublevels: <strong className="text-sky-300">{num(stats?.streamedSublevels ?? 0)}/{num(stats?.totalSublevels ?? 0)}</strong></span>
+          <span>Missing: <strong className={(stats?.missingMeshCount ?? 0) > 0 ? 'text-amber-300' : 'text-neutral-400'}>{num(stats?.missingMeshCount ?? 0)}</strong></span>
+        </div>
+        <div className="flex items-center gap-2">
+          {stats?.loading && <Spinner />}
+          <span className="font-mono text-[10px] text-neutral-400">
+            {stats?.loading ? `Streaming ${Math.round((stats.progress ?? 0) * 100)}%` : 'Ready'}
+          </span>
+        </div>
+      </footer>
     </div>
   )
 }

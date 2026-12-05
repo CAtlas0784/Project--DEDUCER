@@ -67,6 +67,7 @@ public sealed class MediaService
     public void ClearInMemoryCaches()
     {
         _materials.Clear();
+        WorldScene.ClearCache();
         lock (_exportsGate)
         {
             _exportsMap.Clear();
@@ -327,8 +328,35 @@ public sealed class MediaService
 
     public PhysicsPreviewData PreviewPhysics(string path) => PhysicsScene.Read(Canonical(path));
 
+    public object ListWorldMaps(string? q = null, string? category = null, bool includeGenerated = false, int offset = 0, int limit = 120)
+    {
+        var all = CachedIndexJson("world-maps", () => WorldScene.BuildMapCatalog().ToArray());
+        var categories = all
+            .GroupBy(m => m.Category, StringComparer.OrdinalIgnoreCase)
+            .Select(g => new { name = g.Key, count = g.Count() })
+            .OrderByDescending(x => x.count)
+            .ToArray();
+        var filtered = all.Where(m =>
+            (includeGenerated || !m.IsGenerated) &&
+            (string.IsNullOrEmpty(category) || m.Category.Equals(category, StringComparison.OrdinalIgnoreCase)) &&
+            Matches(m.Path, q)).ToArray();
+        return new
+        {
+            total = filtered.Length,
+            totalAllMaps = all.Length,
+            categories,
+            items = filtered.Skip(Math.Max(0, offset)).Take(Math.Clamp(limit, 1, 500)).ToArray(),
+        };
+    }
+
+    public WorldOverview ReadWorldOverview(string path) =>
+        WorldScene.ReadOverview(Canonical(path));
+
     public WorldScenePage ReadWorldScene(string path, int offset = 0, int limit = 250) =>
         WorldScene.ReadPage(Canonical(path), offset, limit);
+
+    public IReadOnlyDictionary<string, MaterialInfo> ResolveWorldMaterials(IEnumerable<string> paths) =>
+        WorldScene.ResolveMaterialsBatch(paths);
 
     public byte[]? ReadEmbeddedWorldMeshDmdl(string umapPath, int exportIndex)
     {

@@ -28,6 +28,7 @@ internal sealed class Backend : IDisposable
         int? MaxConcurrency = null,
         string? AudioDecoder = null);
     private sealed record RevealRequest(string? Path);
+    private sealed record WorldMaterialsRequest(string[]? Paths);
     private sealed record PipelineStartRequest(string? Scope = null, bool Force = false, bool RetryFailedOnly = false);
     private sealed record TsvImportRequest(string Path, string? SourceBuild = null, bool ConfirmReplace = false);
     private sealed record KeyImportRequest(string? Guid = null, string? Key = null, string? FilePath = null);
@@ -660,8 +661,22 @@ internal sealed class Backend : IDisposable
                 return Reply.Bytes(s.Media.SkeletonRigDmdl(Need("path")));
             case ("GET", "physics/preview"):
                 return Reply.Json(s.Media.PreviewPhysics(Need("path")));
+            case ("GET", "world/maps"):
+                return Reply.Json(s.Media.ListWorldMaps(
+                    q,
+                    Text("category"),
+                    Text("includeGenerated") is "1" or "true",
+                    offset,
+                    Number("limit") ?? 150));
+            case ("GET", "world/overview"):
+                return Reply.Json(s.Media.ReadWorldOverview(Need("path")));
             case ("GET", "world/scene"):
                 return Reply.Json(s.Media.ReadWorldScene(Need("path"), offset, Number("limit") ?? 250));
+            case ("POST", "world/materials"):
+            {
+                var req = Body<WorldMaterialsRequest>();
+                return Reply.Json(s.Media.ResolveWorldMaterials(req.Paths ?? []));
+            }
             case ("GET", "world/mesh"):
             {
                 var wmesh = s.Media.ReadEmbeddedWorldMeshDmdl(Need("umap"), Number("exportIndex") ?? -1);

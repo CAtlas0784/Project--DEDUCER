@@ -783,12 +783,75 @@ export type PhysicsPreviewData = {
   bodies: PhysicsBody3D[]
   constraints: { jointName: string; bone1: string; bone2: string }[]
 }
+export type WorldMapItem = {
+  path: string
+  name: string
+  category: string
+  sizeBytes: number
+  isGenerated: boolean
+  parentMapPath?: string | null
+  generatedCellCount: number
+  containerName: string
+}
+export type WorldMapListResponse = {
+  total: number
+  totalAllMaps: number
+  categories: { name: string; count: number }[]
+  items: WorldMapItem[]
+}
+export type WorldSpatialGridInfo = {
+  name: string
+  cellSizeMeters: number
+  loadingRangeMeters: number
+}
+export type WorldStreamingCellInfo = {
+  id: string
+  name: string
+  gridName: string
+  packagePath?: string | null
+  state: 'readable' | 'locked' | 'notFound' | string
+  isHlod: boolean
+  priority: number
+  center: [number, number, number]
+  extent: [number, number, number]
+  boundsMin: [number, number, number]
+  boundsMax: [number, number, number]
+}
+export type WorldSublevelInfo = {
+  name: string
+  packagePath?: string | null
+  state: 'readable' | 'locked' | 'notFound' | string
+  sourceKind: string
+  position: [number, number, number]
+  rotation: [number, number, number, number]
+  scale: [number, number, number]
+}
+export type WorldOverview = {
+  mapPath: string
+  mapName: string
+  category: string
+  fileBytes: number
+  containerName: string
+  hasWorldPartition: boolean
+  hasFastGeoContainer: boolean
+  hasLandscape: boolean
+  totalExports: number
+  persistentActorCount: number
+  persistentRenderableCount: number
+  totalInstances: number
+  boundsMin: [number, number, number]
+  boundsMax: [number, number, number]
+  grids: WorldSpatialGridInfo[]
+  cells: WorldStreamingCellInfo[]
+  streamingLevels: WorldSublevelInfo[]
+}
 export type WorldMeshRef = {
   meshId: string
   objectPath?: string | null
   filePath?: string | null
   embeddedExportIndex?: number | null
   state: 'readable' | 'locked' | 'notFound' | string
+  containerName?: string | null
 }
 export type WorldComponentNode = {
   id: string
@@ -809,6 +872,7 @@ export type WorldComponentNode = {
   instanceCount: number
   truncatedInstances: number
   instanceTransforms?: number[] | null
+  sourceTag?: string | null
 }
 export type WorldActorSummary = {
   id: string
@@ -837,6 +901,8 @@ export type WorldScenePage = {
   actors: WorldActorSummary[]
   renderables: WorldComponentNode[]
   meshCatalog: WorldMeshRef[]
+  containerName?: string | null
+  warnings?: string[] | null
 }
 export type AssetParentPackageRef = {
   path: string
