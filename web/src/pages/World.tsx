@@ -171,7 +171,8 @@ export default function World({ params }: PageProps) {
     if (!vp || !streamer || framedOnceRef.current || !stats || stats.renderables === 0) return
     const box = new THREE.Box3()
     for (const [, rec] of streamer.nodeRecords) {
-      if (rec.object.visible && (rec.object as THREE.Mesh).isMesh) {
+      if (rec.meshRef) {
+        rec.object.visible = true
         box.expandByObject(rec.object)
       }
     }
@@ -179,6 +180,7 @@ export default function World({ params }: PageProps) {
       framedOnceRef.current = true
       vp.frame(box)
       lastStreamTargetRef.current.copy(vp.orbit.target)
+      streamer.updateCulling(vp.camera.position, 2400)
     }
   }, [stats?.renderables])
 

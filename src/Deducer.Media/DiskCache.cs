@@ -28,8 +28,9 @@ public sealed class DiskCache
 
     public byte[] GetOrAdd(string kind, string key, Func<byte[]> make)
     {
+        var safeKind = kind.Replace(':', '-').Replace('/', '-').Replace('\\', '-');
         var name = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key.ToLowerInvariant())))[..32].ToLowerInvariant();
-        var file = Path.Combine(_current, kind, name[..2], name);
+        var file = Path.Combine(_current, safeKind, name[..2], name);
         try { return File.ReadAllBytes(file); }
         catch (IOException) { }
         // One caller makes an entry; others asking for it meanwhile share the result.

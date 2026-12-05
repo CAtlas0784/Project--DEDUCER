@@ -283,7 +283,8 @@ export class Studio {
 
   async loadVfxCatalog(query = '') {
     try {
-      this.vfxCatalog = await get<NiagaraVfxCatalogItem[]>('vfx/catalog', { q: query, limit: 60 })
+      const res = await get<{ total: number; items: NiagaraVfxCatalogItem[] }>('vfx/catalog', { q: query, limit: 60 })
+      this.vfxCatalog = res.items ?? []
       this.changed()
     } catch {
       this.vfxCatalog = []

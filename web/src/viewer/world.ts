@@ -204,17 +204,7 @@ export class WorldSceneStreamer {
       await this.streamAllPages(mapPath, new THREE.Matrix4(), false, ac.signal)
       if (ac.signal.aborted || this.disposed) return
 
-      // 2. Stream StreamingLevels & LevelInstances at their respective transforms
-      const readableSubs = ov.streamingLevels.filter((s) => s.state === 'readable' && s.packagePath).slice(0, opts?.maxSublevels ?? 48)
-      for (const sub of readableSubs) {
-        if (ac.signal.aborted || this.disposed) return
-        const parentMat = makeTransformMatrix(sub.position, sub.rotation, sub.scale)
-        await this.streamAllPages(sub.packagePath!, parentMat, false, ac.signal).catch(() => {})
-        this.streamedSublevels++
-        this.emitStats()
-      }
-
-      // 3. Stream nearby World Partition _Generated_ cells
+      // 2. Stream nearby World Partition _Generated_ cells first so Open World cities appear promptly
       if (ov.cells.length > 0) {
         const focus = opts?.stageCenter
           ? new THREE.Vector3(opts.stageCenter[0], opts.stageCenter[1], opts.stageCenter[2])
@@ -240,6 +230,16 @@ export class WorldSceneStreamer {
             .slice(0, 12)
           await this.streamCellBatch(hlodCells, true, ac.signal)
         }
+      }
+
+      // 3. Stream StreamingLevels & LevelInstances at their respective transforms
+      const readableSubs = ov.streamingLevels.filter((s) => s.state === 'readable' && s.packagePath).slice(0, opts?.maxSublevels ?? 48)
+      for (const sub of readableSubs) {
+        if (ac.signal.aborted || this.disposed) return
+        const parentMat = makeTransformMatrix(sub.position, sub.rotation, sub.scale)
+        await this.streamAllPages(sub.packagePath!, parentMat, false, ac.signal).catch(() => {})
+        this.streamedSublevels++
+        this.emitStats()
       }
     } finally {
       if (!ac.signal.aborted) {
@@ -276,9 +276,13 @@ export class WorldSceneStreamer {
   private pickInitialFocus(ov: WorldOverview): THREE.Vector3 {
     const nonHlod = ov.cells.filter((c) => !c.isHlod && c.state === 'readable')
     if (nonHlod.length > 0) {
-      // Pick the densest/highest-priority cell cluster near origin or first non-HLOD cell
-      const first = nonHlod[0]
-      return new THREE.Vector3(first.center[0], first.center[1], first.center[2])
+      const sorted = [...nonHlod].sort((a, b) => {
+        const da = a.center[0] * a.center[0] + a.center[2] * a.center[2]
+        const db = b.center[0] * b.center[0] + b.center[2] * b.center[2]
+        return da - db
+      })
+      const best = sorted[0]
+      return new THREE.Vector3(best.center[0], best.center[1], best.center[2])
     }
     return new THREE.Vector3(
       (ov.boundsMin[0] + ov.boundsMax[0]) * 0.5,

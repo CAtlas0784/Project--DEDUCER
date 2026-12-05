@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.0 (2026-12-05)
+
+- **Real Game World Reconstruction (`#/world`)**: Added Silver Palace `1.0.63.6` `USPFastGeoContainer` deserializer (`SilverPalaceFastGeoReader`), World Partition spatial grid + cell/sublevel overview & progressive streaming (`WorldSceneReader`, `WorldSceneStreamer`), `OverrideMaterials` batch resolution, and redesigned 3-pane World Editor (`Scene Explorer`, `3D Viewport`, `Details Inspector`, `Bottom Status Bar`). Tested on `SP_OW_Main.umap` (`17,418` WP cells, `33` sublevels), `MindPalace_Int02.umap`, and `_Generated_` FastGeo cells.
+- **Timeline Real Game Environment & Niagara VFX (`#/timeline`)**: Added `SequenceEnvironmentResolver` (`GET sequence/environment`) using `BindingReferences`, `SPPlayerLITransitionAssetUserData`, sibling `ANIMap`s, and 3D stage bounds; added non-interruptive `Game Environment` toggle, layer visibility toggles, searchable Manual Map Override, `Game camera` vs `Free camera` toggle, and synchronized `MovieSceneNiagaraSystemTrack` (`"vfx"`) playback + Timeline VFX controls.
+- **Modular Character Assembly (`#/models`)**: Added `CharacterAssemblyResolver` (`GET model/character/diagnostics`) for complete Hero, Boss, Blueprint, and modular NPC loading across subfolders with helper mesh filtering (`_Physics_Rendering`/`_Skeleton`) and Component Diagnostics UI (`PartsPanel`).
+- **Shaders, Materials & Niagara VFX**: Fixed `BLEND_Modulate` eye/lash shadows (no white opaque overlay), added `MIT_NewHair_FrontHair` Bayer-dithered eyebrow translucency, improved `hair` `alphaToCoverage`, added animated `emissiveFire` / UV pan / SubUV flipbook / Fresnel shaders + `Shader Property Classification` UI in `MaterialPreview3D`, and implemented deterministic `NiagaraVfxReader` + `NiagaraVfxGroup` (`sprite`/`mesh`/`ribbon`/`light`) + `VfxDebugPanel`.
+- **UI, Cache & Diagnostics**: Standardized desktop UI with `lucide-react` icons (zero emojis across `src/` and `web/src/`), hardened `DiskCache` directory naming on Windows, and preserved honest `KEY_MISSING` provenance for the 1 remaining extra-patch AES GUID (`28907E43-4A58B6EC-9317099A-62B673EB`, `414/415` containers unlocked).
+
 ## 0.6.1 (2026-12-05)
 
 - Export video stops with the reason, instead of saving a silent video, when none of the sound can be decoded (usually because no vgmstream is set in `audio_decoder`).

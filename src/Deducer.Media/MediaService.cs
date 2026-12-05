@@ -78,7 +78,7 @@ public sealed class MediaService
     }
 
     public T CachedIndexJson<T>(string key, Func<T> make) =>
-        System.Text.Json.JsonSerializer.Deserialize<T>(_cache.GetOrAdd("index:v2", key,
+        System.Text.Json.JsonSerializer.Deserialize<T>(_cache.GetOrAdd("index-v2", key,
             () => System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(make(), Container.Json)), Container.Json)!;
 
     /// <summary><c>GET models</c>. The first call on a new game version scans all packages.</summary>
@@ -93,7 +93,7 @@ public sealed class MediaService
     }
 
     /// <summary><c>GET model</c>: DMDL.</summary>
-    public byte[] Model(string path) => _cache.GetOrAdd("model:v3", Canonical(path), () => WithGate(_convertGate, () => ReadModel(path).ToDmdl()));
+    public byte[] Model(string path) => _cache.GetOrAdd("model-v3", Canonical(path), () => WithGate(_convertGate, () => ReadModel(path).ToDmdl()));
 
     public MeshData ReadModel(string path) => IsSkeletal(path) ? _skeletal.Convert(path) : _static.Convert(path);
 
@@ -151,11 +151,11 @@ public sealed class MediaService
         MediaPage<SequenceItem>.Of(_index.Sequences.Where(s => Matches(s.Path, q)), offset, limit);
 
     /// <summary><c>GET sequence</c>: JSON bytes.</summary>
-    public byte[] Sequence(string path) => _cache.GetOrAdd("sequence:v3", Canonical(path),
+    public byte[] Sequence(string path) => _cache.GetOrAdd("sequence-v3", Canonical(path),
         () => WithGate(_seqGate, () => System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(ReadSequence(path), Container.Json)));
 
     private SequenceInfo SequenceMetadata(string path) =>
-        System.Text.Json.JsonSerializer.Deserialize<SequenceInfo>(_cache.GetOrAdd("seqmeta:v2", Canonical(path),
+        System.Text.Json.JsonSerializer.Deserialize<SequenceInfo>(_cache.GetOrAdd("seqmeta-v2", Canonical(path),
             () => System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new SequenceReader(new Source(this)).ReadMetadata(Canonical(path)), Container.Json)), Container.Json)!;
 
     /// <summary>
@@ -191,7 +191,7 @@ public sealed class MediaService
     public SceneMap MapScenes(IReadOnlyCollection<string> scenes)
     {
         var key = string.Join("|", scenes.Order(StringComparer.OrdinalIgnoreCase));
-        return System.Text.Json.JsonSerializer.Deserialize<SceneMap>(_cache.GetOrAdd("index:v2", "scenes:" + key,
+        return System.Text.Json.JsonSerializer.Deserialize<SceneMap>(_cache.GetOrAdd("index-v2", "scenes:" + key,
             () => System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(BuildSceneMap(scenes), Container.Json)), Container.Json)!;
     }
 
