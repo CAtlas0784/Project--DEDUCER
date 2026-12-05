@@ -19,6 +19,8 @@ public sealed record MaterialTextureParam(
 
 public sealed record MaterialSwitchParam(string Name, bool Value, string DefinedIn);
 
+public sealed record MaterialPropertyClassification(string Property, string Status, string Note);
+
 public sealed record MaterialPreviewData(
     string Name,
     string ClassName,
@@ -35,7 +37,8 @@ public sealed record MaterialPreviewData(
     IReadOnlyList<MaterialTextureParam> Textures,
     IReadOnlyList<MaterialSwitchParam> StaticSwitches,
     IReadOnlyList<string> MappedChannels,
-    IReadOnlyList<string> UnsupportedProperties);
+    IReadOnlyList<string> UnsupportedProperties,
+    IReadOnlyList<MaterialPropertyClassification>? Classifications = null);
 
 /// <summary>Builds interactive 3D preview data for UMaterial and UMaterialInstanceConstant, honestly listing unsupported shader features.</summary>
 public sealed class MaterialPreviewReader(Packages packages, MaterialReader materialReader)
@@ -117,6 +120,7 @@ public sealed class MaterialPreviewReader(Packages packages, MaterialReader mate
         if (pbr.Blend != "Opaque") mapped.Add($"Blend ({pbr.Blend})");
 
         var unsupported = BuildUnsupportedList(mat, rootMat, shadingModel, blendMode, scalars.Values, vectors.Values, textures.Values, switches.Values, pbr);
+        var classifications = BuildClassifications(shadingModel, blendMode, textures.Values, pbr);
 
         return new MaterialPreviewData(
             mat.Name,
@@ -134,7 +138,34 @@ public sealed class MaterialPreviewReader(Packages packages, MaterialReader mate
             textures.Values.OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase).ToList(),
             switches.Values.OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase).ToList(),
             mapped,
-            unsupported);
+            unsupported,
+            classifications);
+    }
+
+    private static IReadOnlyList<MaterialPropertyClassification> BuildClassifications(
+        string shadingModel,
+        string blendMode,
+        IEnumerable<MaterialTextureParam> textures,
+        MaterialInfo pbr)
+    {
+        var list = new List<MaterialPropertyClassification>
+        {
+            new("BaseColor", pbr.BaseColor != null ? "Supported" : "Approximated", pbr.BaseColor != null ? "Base texture + tint mapped." : "Scalar color tint only."),
+            new("BlendMode", "Supported", $"{NormalizeEnum(blendMode)} -> profile '{pbr.ShaderProfile}'."),
+            new("ShadingModel", NormalizeEnum(shadingModel) is "DefaultLit" or "Unlit" ? "Supported" : "Approximated",
+                NormalizeEnum(shadingModel) is "DefaultLit" or "Unlit" ? "Direct WebGL equivalent." : $"{NormalizeEnum(shadingModel)} approximated in Three.js ({pbr.ShaderProfile})."),
+        };
+        if (pbr.Normal != null) list.Add(new("NormalMap", "Supported", "BC5 normal reconstruction enabled."));
+        if (pbr.Orm != null) list.Add(new("ORM / MRA", "Supported", $"Channel layout '{pbr.OrmLayout ?? "mra"}'."));
+        if (pbr.Opacity != null) list.Add(new("Opacity / Alpha", "Supported", pbr.ShaderProfile == "frontHair" ? $"Front-hair scatter ({pbr.FrontHairOpacity:0.00}) + mask." : "Alpha channel / mask applied."));
+        if (pbr.Emissive != null || pbr.EmissiveMask != null || pbr.EmissiveColor != null)
+            list.Add(new("Emissive / Fire", pbr.ShaderProfile == "emissiveFire" ? "Approximated" : "Supported",
+                pbr.ShaderProfile == "emissiveFire" ? "Linear emissive mask, HDR intensity, and animated UV panner approximated in WebGL." : "Emissive map + HDR color applied."));
+        var missingTex = textures.Where(t => t.FilePath == null && t.ObjectPath != null).ToArray();
+        if (missingTex.Length > 0)
+            list.Add(new("Texture Dependencies", "MissingDependency", $"{missingTex.Length} referenced texture(s) could not be resolved from mounted VFS."));
+        list.Add(new("Cooked UE HLSL Graph", "Unsupported", "Arbitrary custom HLSL / WPO expressions are stripped in cooked assets."));
+        return list;
     }
 
     private static List<UMaterialInterface> CollectChain(UMaterialInterface start)

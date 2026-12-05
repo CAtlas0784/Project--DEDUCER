@@ -1,14 +1,17 @@
-import { get, getBinary, type CharacterDiagnosticsReport, type CharacterInfo, type PartRole, type PoseData } from '@/lib/api'
+import { get, getBinary, type CharacterDiagnosticsReport, type CharacterInfo, type NiagaraVfxCatalogItem, type PartRole, type PoseData } from '@/lib/api'
 import { baseName, errorText } from '@/lib/util'
 import { Character, type Part } from './character'
 import { parseClip, type Clip } from './clip'
+import { tickAnimatedMaterials } from './material'
 import { Player } from './player'
 import { attach, disposeProp, findProps, loadProp, pairedClip, propTime, readClip, sockets, type Prop } from './props'
 import { Vector3 } from 'three'
 import { TextureStore } from './textures'
+import { NiagaraVfxGroup } from './vfx'
 import { Viewport, type GizmoMode, type Lighting } from './viewport'
 
 type PartRef = { path: string; role: PartRole; defaultVisible?: boolean }
+export type StudioVfxEntry = { path: string; name: string; socket: string | null; visible: boolean; vfx: NiagaraVfxGroup }
 
 /** State of the Models page. React re-reads it whenever `version` changes. */
 export class Studio {
@@ -39,6 +42,11 @@ export class Studio {
   /** Items in the set's folder that can be added. */
   propChoices: { path: string; name: string }[] = []
   diagnostics: CharacterDiagnosticsReport | null = null
+  vfxEntries: StudioVfxEntry[] = []
+  vfxVisible = true
+  vfxCatalog: NiagaraVfxCatalogItem[] = []
+  private vfxTime = 0
+  private vfxAbort: AbortController | null = null
   private parts: PartRef[] = []
   private textures: TextureStore | null = null
   private abort: AbortController | null = null
@@ -50,6 +58,14 @@ export class Studio {
     this.viewport.gizmo.setMode(this.mode)
     this.viewport.onFrame = (delta) => {
       const { character } = this
+      this.vfxTime += delta
+      const animTime = this.player.base ? this.player.time : this.vfxTime
+      tickAnimatedMaterials(animTime)
+      for (const entry of this.vfxEntries) {
+        entry.vfx.group.visible = this.vfxVisible && entry.visible
+        if (character && entry.vfx.group.visible) entry.vfx.syncAttachment(character)
+        if (entry.vfx.group.visible) entry.vfx.setTime(animTime, this.viewport.camera)
+      }
       if (!character) return
       const wasPlaying = this.player.playing
       this.player.update(character, delta)
@@ -164,6 +180,7 @@ export class Studio {
       if (this.lock.startsWith('bone:') && character.boneIndex(this.lock.slice(5)) < 0) this.lock = 'body'
       this.viewport.showSkeleton(this.showBones ? character : null)
       void this.loadProps(parts.map((p) => p.path), textures, abort.signal)
+      void this.loadInitialVfx(abort.signal)
     } catch (error) {
       character.dispose()
       textures.dispose()
@@ -209,7 +226,78 @@ export class Studio {
   }
   socketNames() { return this.character ? sockets(this.character) : [] }
 
+  private async loadInitialVfx(signal: AbortSignal) {
+    const autoVfx = this.diagnostics?.attachedVfx?.filter((v) => v.defaultActive) ?? []
+    for (const v of autoVfx) {
+      if (signal.aborted) return
+      await this.addVfx(v.path, v.attachSocket ?? null)
+    }
+  }
+
+  async addVfx(path: string, socket: string | null = null) {
+    if (!this.textures) return
+    if (this.vfxEntries.some((e) => e.path === path)) return
+    this.vfxAbort ??= new AbortController()
+    try {
+      const vfx = await NiagaraVfxGroup.load(path, this.textures, this.vfxAbort.signal, socket)
+      if (!vfx || this.vfxAbort.signal.aborted) { vfx?.dispose(); return }
+      this.viewport.scene.add(vfx.group)
+      if (this.character) vfx.syncAttachment(this.character)
+      vfx.setTime(this.player.base ? this.player.time : this.vfxTime, this.viewport.camera)
+      this.vfxEntries = [...this.vfxEntries, { path, name: vfx.data.name, socket, visible: true, vfx }]
+      this.changed()
+    } catch (error) {
+      this.problems = [...this.problems, { path, error: errorText(error) }]
+      this.changed()
+    }
+  }
+
+  removeVfx(path: string) {
+    const existing = this.vfxEntries.find((e) => e.path === path)
+    if (!existing) return
+    this.viewport.scene.remove(existing.vfx.group)
+    existing.vfx.dispose()
+    this.vfxEntries = this.vfxEntries.filter((e) => e.path !== path)
+    this.changed()
+  }
+
+  setVfxVisible(path: string, visible: boolean) {
+    this.vfxEntries = this.vfxEntries.map((e) => (e.path === path ? { ...e, visible } : e))
+    this.changed()
+  }
+
+  setVfxSocket(path: string, socket: string | null) {
+    this.vfxEntries = this.vfxEntries.map((e) => {
+      if (e.path !== path) return e
+      e.vfx.attachSocket = socket
+      if (this.character) e.vfx.syncAttachment(this.character)
+      return { ...e, socket }
+    })
+    this.changed()
+  }
+
+  setAllVfxVisible(visible: boolean) {
+    this.vfxVisible = visible
+    this.changed()
+  }
+
+  async loadVfxCatalog(query = '') {
+    try {
+      this.vfxCatalog = await get<NiagaraVfxCatalogItem[]>('vfx/catalog', { q: query, limit: 60 })
+      this.changed()
+    } catch {
+      this.vfxCatalog = []
+    }
+  }
+
   private release() {
+    this.vfxAbort?.abort()
+    this.vfxAbort = null
+    for (const e of this.vfxEntries) {
+      this.viewport.scene.remove(e.vfx.group)
+      e.vfx.dispose()
+    }
+    this.vfxEntries = []
     for (const p of this.props) disposeProp(p)
     this.props = []
     this.propChoices = []

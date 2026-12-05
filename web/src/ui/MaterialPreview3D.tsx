@@ -5,7 +5,7 @@ import { get, getBinary, type MaterialPbrJson, type MaterialPreviewData, type Mo
 import { useLoad } from '@/lib/hooks'
 import { useLang } from '@/lib/lang'
 import { Container, type ModelJson } from '@/viewer/binary'
-import { buildMaterial } from '@/viewer/material'
+import { buildMaterial, tickAnimatedMaterials } from '@/viewer/material'
 import { TextureStore } from '@/viewer/textures'
 import { Viewport, type Lighting } from '@/viewer/viewport'
 import { Spinner } from '.'
@@ -71,6 +71,11 @@ export function MaterialPreview3D({ path, onInspectAsset }: { path: string; onIn
 
     const viewport = new Viewport(host)
     viewport.setLighting(lighting)
+    let elapsed = 0
+    viewport.onFrame = (delta) => {
+      elapsed += delta
+      tickAnimatedMaterials(elapsed)
+    }
     const textures = new TextureStore(viewport.renderer, 1024)
     const root = new THREE.Group()
     viewport.scene.add(root)
@@ -269,6 +274,30 @@ export function MaterialPreview3D({ path, onInspectAsset }: { path: string; onIn
           {data.mappedChannels.map((c) => (
             <span key={c} className="rounded-full bg-emerald-500/15 border border-emerald-400/25 px-2 py-0.5 text-emerald-200">{c}</span>
           ))}
+        </div>
+      )}
+
+      {data.classifications && data.classifications.length > 0 && (
+        <div className="rounded-lg border border-white/[.08] bg-black/30 p-2 text-[11px] space-y-1.5">
+          <div className="font-medium text-neutral-300">
+            {t('การจำแนกคุณสมบัติ Material / Shader', 'Shader Property Classification')}
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {data.classifications.map((c, i) => {
+              const cls = c.status === 'Supported'
+                ? 'border-emerald-400/30 bg-emerald-500/15 text-emerald-200'
+                : c.status === 'Approximated'
+                  ? 'border-sky-400/30 bg-sky-500/15 text-sky-200'
+                  : c.status === 'MissingDependency'
+                    ? 'border-amber-400/30 bg-amber-500/15 text-amber-200'
+                    : 'border-red-400/30 bg-red-500/15 text-red-200'
+              return (
+                <span key={`${c.property}-${i}`} title={c.note} className={`rounded border px-2 py-0.5 text-[10px] ${cls}`}>
+                  {c.property}: <strong>{c.status}</strong>
+                </span>
+              )
+            })}
+          </div>
         </div>
       )}
 

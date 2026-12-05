@@ -19,8 +19,9 @@ import { PartsPanel } from './models/Parts'
 import { PosePanel } from './models/Poses'
 import { ShapePanel } from './models/Shape'
 import { ResolvedAnimPanel } from './models/ResolvedAnimPanel'
+import { VfxPanel } from './models/VfxPanel'
 
-type Tab = 'anim' | 'bones' | 'shape' | 'face' | 'poses' | 'parts'
+type Tab = 'anim' | 'bones' | 'shape' | 'face' | 'poses' | 'parts' | 'vfx'
 const hasEdits = (e: PoseEdits) => e.size !== 1 || e.offsets.size > 0 || e.morphs.size > 0
 const none = () => () => {}
 
@@ -123,7 +124,7 @@ export default function Models({ params }: PageProps) {
       {studio && (ready || resolvedAnim.data) && (
         <Panel className="w-84 shrink-0">
           <Tabs value={tab} onChange={setTab} items={[
-            ['anim', t('ท่า', 'Anim')], ['bones', t('กระดูก', 'Bones')], ['shape', t('สัดส่วน', 'Shape')], ['face', t('หน้า', 'Face')], ['poses', t('บันทึก', 'Poses')], ['parts', t('ชิ้น', 'Parts')],
+            ['anim', t('ท่า', 'Anim')], ['bones', t('กระดูก', 'Bones')], ['shape', t('สัดส่วน', 'Shape')], ['face', t('หน้า', 'Face')], ['poses', t('บันทึก', 'Poses')], ['parts', t('ชิ้น', 'Parts')], ['vfx', 'VFX'],
           ]} />
           {tab === 'anim' && (
             <>
@@ -150,6 +151,7 @@ export default function Models({ params }: PageProps) {
           {ready && tab === 'face' && <FacePanel studio={studio} />}
           {ready && tab === 'poses' && <PosePanel studio={studio} />}
           {ready && tab === 'parts' && <PartsPanel studio={studio} />}
+          {ready && tab === 'vfx' && <VfxPanel studio={studio} />}
         </Panel>
       )}
     </div>

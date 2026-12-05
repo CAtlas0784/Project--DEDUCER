@@ -48,7 +48,7 @@ function releaseGeometry(geometry: THREE.BufferGeometry) {
 
 type LoadedPart = Part & {
   json: ModelJson | null; file: Container<ModelJson> | null; bounds: { min: number[]; max: number[] }; skeleton: THREE.Skeleton | null
-  group: THREE.Group; materials: THREE.MeshStandardMaterial[]; morphLower: string[]
+  group: THREE.Group; materials: THREE.Material[]; morphLower: string[]
   /** Only the active LOD lives on the GPU. */
   mesh: THREE.Mesh | THREE.SkinnedMesh | null
 }
@@ -114,8 +114,6 @@ export class Character {
     }
     for (let idx = 0; idx < loaded.length; idx++) {
       const p = loaded[idx], { json } = p.file, materials = allMaterials[idx]
-      // Hair keeps a shading mask in the colour texture's alpha, not opacity: cutting on it clips bangs at the brows.
-      if (p.role === 'hair') materials.forEach((m, i) => { if (json.materials[i].opacity === json.materials[i].baseColor) m.alphaTest = 0 })
       const morphs = (json.morphs ?? []).map(({ name, group }) => ({ name, group }))
       const part: LoadedPart = {
         path: p.path, role: p.role, name: json.name, visible: p.defaultVisible ?? true, lod: -1, json, file: p.file, bounds: json.bounds, mesh: null, group: new THREE.Group(),
@@ -341,6 +339,7 @@ export class Character {
   /** Make one slot glow, to show where it is. */
   highlight(part: Part | null, index = -1) {
     for (const p of this.parts) p.materials.forEach((m, i) => {
+      if (!(m instanceof THREE.MeshStandardMaterial)) return
       const on = p === part && i === index
       if (on === !!m.userData.glow) return
       m.userData.glow ??= on ? { color: m.emissive.getHex(), map: m.emissiveMap, intensity: m.emissiveIntensity } : null
@@ -354,7 +353,13 @@ export class Character {
       m.needsUpdate = true
     })
   }
-  setWireframe(value: boolean) { for (const p of this.parts) for (const m of p.materials) m.wireframe = value }
+  setWireframe(value: boolean) {
+    for (const p of this.parts) {
+      for (const m of p.materials) {
+        if ('wireframe' in m) (m as THREE.MeshStandardMaterial | THREE.MeshBasicMaterial).wireframe = value
+      }
+    }
+  }
   boneIndex(name: string) { return this.byName.get(name.toLowerCase()) ?? -1 }
 
   private clipMap(clip: Clip) {

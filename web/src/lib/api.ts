@@ -689,7 +689,56 @@ export type MaterialPbrJson = {
   blend: string
   alphaCutoff: number
   doubleSided: boolean
+  shadingModel?: string | null
+  shaderProfile?: string | null
+  parentPath?: string | null
+  emissiveMask?: string | null
+  emissiveColor?: number[] | null
+  frontHairOpacity?: number | null
+  uvTransform?: number[] | null
+  flipbook?: number[] | null
+  fresnel?: number[] | null
+  warnings?: string[] | null
 }
+export type MaterialPropertyClassification = {
+  property: string
+  status: 'Supported' | 'Approximated' | 'MissingDependency' | 'Unsupported' | string
+  note: string
+}
+export type NiagaraVfxRendererData = {
+  rendererKind: 'sprite' | 'mesh' | 'ribbon' | 'light' | 'other' | string
+  rawType: string
+  name: string
+  emitterName: string
+  materialObjectPath?: string | null
+  materialFilePath?: string | null
+  material?: MaterialPbrJson | null
+  meshObjectPath?: string | null
+  meshFilePath?: string | null
+  subImageSize: [number, number]
+  alignment: string
+  facingMode: string
+  spawnRate: number
+  burstCount: number
+  lifetimeMin: number
+  lifetimeMax: number
+  initialSize: [number, number, number]
+  velocity: [number, number, number]
+  color: [number, number, number, number]
+  isLooping: boolean
+  simulationStatus: string
+  warnings: string[]
+}
+export type NiagaraVfxSystemData = {
+  assetPath: string
+  name: string
+  kind: string
+  emitters: string[]
+  renderers: NiagaraVfxRendererData[]
+  missingDependencies: string[]
+  warnings: string[]
+}
+export type NiagaraVfxCatalogItem = { path: string; name: string; category: string }
 export type MaterialPreviewData = {
   name: string
   className: string
@@ -707,6 +756,7 @@ export type MaterialPreviewData = {
   staticSwitches: { name: string; value: boolean; definedIn: string }[]
   mappedChannels: string[]
   unsupportedProperties: string[]
+  classifications?: MaterialPropertyClassification[] | null
 }
 export type AnimCompatibleModel = { path: string; name: string; kind: string }
 export type MontageSegmentInfo = {

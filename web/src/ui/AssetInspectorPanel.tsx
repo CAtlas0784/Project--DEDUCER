@@ -3,11 +3,13 @@ import { MaterialPreview3D } from './MaterialPreview3D'
 import { PhysicsPreview3D } from './PhysicsPreview3D'
 import { LuaDisassemblyViewer } from './LuaDisassemblyViewer'
 import { BgidDataViewer, IcuResourceViewer, LocMetaViewer, NiagaraViewer, TextureArrayViewer, WwiseHircSection } from './Round4InspectViewers'
+import { VfxDebugPanel } from './VfxDebugPanel'
 import { Download, ExternalLink, FileCode2, Layers, Link2, Music, SlidersHorizontal } from 'lucide-react'
 import {
   get,
   type AssetInspectResponse,
   type CurveChannelData,
+  type NiagaraVfxSystemData,
   type Patch,
   url,
 } from '@/lib/api'
@@ -36,6 +38,10 @@ export default function AssetInspectorPanel({ path, patches, exporter, onNavigat
   )
 
   const data = inspect.data
+  const vfxDetail = useLoad(
+    (signal) => (data?.previewKind === 'niagara' ? get<NiagaraVfxSystemData>('vfx', { path }, signal) : Promise.resolve(null)),
+    [path, data?.previewKind],
+  )
   const name = baseName(path)
   const prov = data?.provenance
 
@@ -382,7 +388,12 @@ export default function AssetInspectorPanel({ path, patches, exporter, onNavigat
           {/* Honest Raw Hex Inspection (.luac, orphaned .ubulk, raw binaries) */}
           {data.previewKind === 'luaDisassembly' && data.luaBytecode && <LuaDisassemblyViewer lua={data.luaBytecode} />}
           {data.previewKind === 'textureArray' && data.textureArray && <TextureArrayViewer path={path} info={data.textureArray} />}
-          {data.previewKind === 'niagara' && data.niagara && <NiagaraViewer info={data.niagara} onInspectAsset={onNavigateAsset} />}
+          {data.previewKind === 'niagara' && data.niagara && (
+            <div className="space-y-3">
+              {vfxDetail.data && <VfxDebugPanel systems={[{ data: vfxDetail.data }]} />}
+              <NiagaraViewer info={data.niagara} onInspectAsset={onNavigateAsset} />
+            </div>
+          )}
           {data.bankInfo && <WwiseHircSection bank={data.bankInfo} />}
           {data.previewKind === 'icuResource' && data.icuInfo && <IcuResourceViewer info={data.icuInfo} />}
           {data.previewKind === 'locMeta' && data.locMeta && <LocMetaViewer info={data.locMeta} />}

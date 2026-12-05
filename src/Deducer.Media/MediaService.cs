@@ -39,6 +39,7 @@ public sealed class MediaService
     private readonly AnimSequenceConverter _anims;
     private readonly AssetIndex _index;
     private readonly AssetInspector _inspector;
+    private readonly NiagaraVfxReader _vfx;
     private readonly DiskCache _cache;
     private readonly Lazy<Dictionary<string, string>> _modelNames;
     private readonly Func<string, PackageDiagnostic?>? _diagnose;
@@ -59,6 +60,7 @@ public sealed class MediaService
         _cache = new DiskCache(cacheDir, _packages.Stamp(), gameDir);
         _index = new AssetIndex(_packages, _cache);
         _inspector = new AssetInspector(_packages, ReadAnim);
+        _vfx = new NiagaraVfxReader(_packages, _materials);
         _modelNames = new(() => _index.Models.GroupBy(m => m.Name, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() == 1)
             .ToDictionary(g => g.Key, g => g.First().Path, StringComparer.OrdinalIgnoreCase));
         _diagnose = diagnose;
@@ -336,6 +338,21 @@ public sealed class MediaService
     }
 
     public PhysicsPreviewData PreviewPhysics(string path) => PhysicsScene.Read(Canonical(path));
+
+    public NiagaraVfxSystemData? ReadVfx(string path) => _vfx.Read(Canonical(path));
+
+    public object ListVfxCatalog(string? q = null, string? charFilter = null, int offset = 0, int limit = 100)
+    {
+        var all = CachedIndexJson("vfx-catalog", () => _vfx.BuildCatalog().ToArray());
+        var filtered = all.Where(v =>
+            (string.IsNullOrEmpty(charFilter) || v.Path.Contains(charFilter, StringComparison.OrdinalIgnoreCase)) &&
+            Matches(v.Path, q)).ToArray();
+        return new
+        {
+            total = filtered.Length,
+            items = filtered.Skip(Math.Max(0, offset)).Take(Math.Clamp(limit, 1, 500)).ToArray(),
+        };
+    }
 
     public object ListWorldMaps(string? q = null, string? category = null, bool includeGenerated = false, int offset = 0, int limit = 120)
     {

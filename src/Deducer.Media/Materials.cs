@@ -20,6 +20,9 @@ public sealed class MaterialParameters
     public EBlendMode? Blend { get; set; }
     public bool? TwoSided { get; set; }
     public float? Clip { get; set; }
+    public string? ShadingModel { get; set; }
+    public string? ParentPath { get; set; }
+    public List<string> ParentNames { get; } = [];
 }
 
 /// <summary>Name rules that turn a game material into a plain PBR description.</summary>
@@ -28,8 +31,10 @@ public static class MaterialRules
     private static readonly string[] BaseNames = ["basemap", "basecolormap", "basecolortexture", "basecolor", "basetexture", "basetex", "diffusemap", "diffuse", "diffusetexture", "albedomap", "albedo", "colormap", "texture", "tex", "maintex"];
     private static readonly string[] NormalNames = ["normalmap", "normal", "basenormalmap", "normaltexture", "texnormal", "nrm", "nmr", "nr"];
     private static readonly string[] OrmNames = ["mramap", "mra", "mrae", "mraemap", "ormmap", "orm", "armmap"];
-    private static readonly string[] EmissiveNames = ["emissivemap", "emissive", "emissivetexture", "emissivetex"];
+    private static readonly string[] EmissiveNames = ["emissivemap", "emissive", "emissivetexture", "emissivetex", "firetex", "flametex", "glowmap"];
+    private static readonly string[] OpacityNames = ["opacitymap", "opacitymask", "opacitytex", "alphamap", "alpha", "maskmap"];
     private static readonly string[] TintNames = ["basecolortint", "basemapcolor", "basecolor", "basecolorcolor", "tint", "colortint", "diffusecolor", "maincolor"];
+    private static readonly string[] EmissiveTintNames = ["emissivecolor", "emissivetint", "glowcolor", "firecolor", "flamecolor", "color", "poweroutlinecolor"];
     private static readonly string[] BaseSuffix = ["d", "da"], NormalSuffix = ["n", "nrm", "nmr", "nr", "ns"], OrmSuffix = ["mra", "mrae"], EmissiveSuffix = ["e"];
 
     public static string Normalize(string name) => new(name.Where(char.IsLetterOrDigit).Select(char.ToLowerInvariant).ToArray());
@@ -91,6 +96,8 @@ public static class MaterialRules
         var layout = orm == null ? null : Layout(orm) ?? "mra";
         if (orm == null && Layout(normal) is { } packed) (orm, layout) = (normal, packed);
         var emissive = file(Pick(p, EmissiveNames, EmissiveSuffix, path => !linear(path)) ?? "");
+        var emissiveMask = file(Pick(p, EmissiveNames, EmissiveSuffix, path => linear(path)) ?? "");
+        var dedicatedOpacity = file(Pick(p, OpacityNames, []) ?? "");
         var blend = p.Blend switch
         {
             EBlendMode.BLEND_Masked => "masked",
@@ -107,8 +114,105 @@ public static class MaterialRules
             color = [hit.Value.R, hit.Value.G, hit.Value.B, 1];
             break;
         }
-        return new MaterialInfo(p.Name, baseColor, normal, orm, layout, emissive, blend is "masked" or "translucent" ? baseColor : null, color,
-            orm == null ? 0 : 1, orm == null ? 0.8f : 1, blend, p.Clip ?? 0.3333f, p.TwoSided ?? false);
+
+        var shading = (p.ShadingModel ?? "MSM_DefaultLit").Replace("MSM_", "", StringComparison.OrdinalIgnoreCase);
+        var shadingNorm = shading.Length > 0 ? char.ToLowerInvariant(shading[0]) + shading[1..] : "defaultLit";
+
+        // Emissive color + intensity
+        float[]? emissiveColor = null;
+        float emissiveIntensity = 1f;
+        foreach (var sName in (string[])["emissiveintensitylight", "emissiveintensity", "emissiveboost", "emissivestrength", "glowintensity"])
+        {
+            var hit = p.Scalars.FirstOrDefault(s => Normalize(s.Key) == sName);
+            if (hit.Key != null) { emissiveIntensity = Math.Clamp(hit.Value, 0f, 25f); break; }
+        }
+        foreach (var vName in EmissiveTintNames)
+        {
+            var hit = p.Vectors.FirstOrDefault(v => Normalize(v.Key) == vName);
+            if (hit.Key == null) continue;
+            emissiveColor = [hit.Value.R, hit.Value.G, hit.Value.B, emissiveIntensity];
+            break;
+        }
+        if (emissiveColor == null && (emissive != null || emissiveMask != null || emissiveIntensity > 1.2f))
+            emissiveColor = [1f, 0.55f, 0.15f, emissiveIntensity];
+
+        // Front hair / bangs detection (MIT_NewHair_FrontHair / Scatter Opacity / OpacityBrow)
+        float? frontHairOpacity = null;
+        var isFrontHair = (p.ParentPath != null && p.ParentPath.Contains("FrontHair", StringComparison.OrdinalIgnoreCase))
+                          || p.ParentNames.Any(n => n.Contains("FrontHair", StringComparison.OrdinalIgnoreCase));
+        if (p.Scalars.FirstOrDefault(s => Normalize(s.Key) is "scatteropacity" or "opacitybrowshadeopacityintensity") is { Key: not null } fho)
+        {
+            isFrontHair = true;
+            frontHairOpacity = Math.Clamp(fho.Value, 0.30f, 0.90f);
+        }
+        else if (isFrontHair)
+        {
+            frontHairOpacity = 0.62f;
+        }
+
+        var isHair = isFrontHair || (p.ParentPath != null && p.ParentPath.Contains("NewHair", StringComparison.OrdinalIgnoreCase))
+                     || p.ParentNames.Any(n => n.Contains("NewHair", StringComparison.OrdinalIgnoreCase))
+                     || shadingNorm.Contains("hair", StringComparison.OrdinalIgnoreCase);
+
+        var isFire = (p.Name.Contains("Burn", StringComparison.OrdinalIgnoreCase) ||
+                      p.Name.Contains("Fire", StringComparison.OrdinalIgnoreCase) ||
+                      p.Name.Contains("Flame", StringComparison.OrdinalIgnoreCase) ||
+                      p.Name.Contains("Paraffin", StringComparison.OrdinalIgnoreCase) ||
+                      (p.ParentPath?.Contains("Fire", StringComparison.OrdinalIgnoreCase) ?? false))
+                     && (emissive != null || emissiveMask != null || emissiveIntensity > 1.0f || blend is "additive" or "translucent");
+
+        var shaderProfile = blend == "modulate" ? "eyeModulate"
+            : isFire ? "emissiveFire"
+            : isFrontHair ? "frontHair"
+            : isHair ? "hair"
+            : shadingNorm.Equals("unlit", StringComparison.OrdinalIgnoreCase) ? "unlit"
+            : "standard";
+
+        // UV tiling / offset / panner
+        float su = ScalarOf(p, ["tilingu", "scaleu", "uscaling"], 1f);
+        float sv = ScalarOf(p, ["tilingv", "scalev", "vscaling"], 1f);
+        float ou = ScalarOf(p, ["offsetu", "uoffset"], 0f);
+        float ov = ScalarOf(p, ["offsetv", "voffset"], 0f);
+        float panU = ScalarOf(p, ["speedu", "pannerx", "uscrollspeed"], 0f);
+        float panV = ScalarOf(p, ["speedv", "pannery", "vscrollspeed"], 0f);
+        var warnings = new List<string>();
+        if (shaderProfile == "emissiveFire" && panU == 0f && panV == 0f)
+        {
+            panV = 0.22f;
+            warnings.Add("Approximate upward flame UV scroll applied (UE custom graph panner).");
+        }
+        float[]? uvTransform = (su != 1f || sv != 1f || ou != 0f || ov != 0f || panU != 0f || panV != 0f)
+            ? [su, sv, ou, ov, panU, panV]
+            : null;
+
+        // Flipbook
+        float rows = ScalarOf(p, ["subimagesvertical", "rows", "flipbookrows"], 0f);
+        float cols = ScalarOf(p, ["subimageshorizontal", "cols", "columns", "flipbookcols"], 0f);
+        float fps = ScalarOf(p, ["framerate", "flipbookfps", "speed"], 12f);
+        float[]? flipbook = rows > 1 && cols > 1 ? [rows, cols, fps] : null;
+
+        // Fresnel / Rim
+        float fExp = ScalarOf(p, ["powerimlightexponentin", "powerrimlightexponentin", "fresnelexponent"], 0f);
+        float fInt = ScalarOf(p, ["powerrimlightlightintensity", "fresnelintensity", "rimintensity"], 0f);
+        float[]? fresnel = fExp > 0f && fInt > 0f
+            ? [fExp, Math.Clamp(fInt, 0f, 5f), emissiveColor?[0] ?? 1f, emissiveColor?[1] ?? 0.85f, emissiveColor?[2] ?? 0.6f]
+            : null;
+
+        var opacityOut = dedicatedOpacity ?? (blend is "masked" or "translucent" or "modulate" ? baseColor : null);
+        return new MaterialInfo(p.Name, baseColor, normal, orm, layout, emissive, opacityOut, color,
+            orm == null ? 0 : 1, orm == null ? 0.8f : 1, blend, p.Clip ?? 0.3333f, p.TwoSided ?? false,
+            shadingNorm, shaderProfile, p.ParentPath, emissiveMask, emissiveColor, frontHairOpacity,
+            uvTransform, flipbook, fresnel, warnings.Count > 0 ? warnings : null);
+    }
+
+    private static float ScalarOf(MaterialParameters p, string[] names, float fallback)
+    {
+        foreach (var n in names)
+        {
+            var hit = p.Scalars.FirstOrDefault(s => Normalize(s.Key) == n);
+            if (hit.Key != null) return hit.Value;
+        }
+        return fallback;
     }
 }
 
@@ -170,7 +274,17 @@ public sealed class MaterialReader(Packages packages)
                 if (o.bOverride_OpacityMaskClipValue) p.Clip ??= o.OpacityMaskClipValue;
             }
             p.InstanceTextures = p.Textures.Count;
-            current = instance.Parent is { IsNull: false } parent && parent.TryLoad(out var loaded) ? loaded as UMaterialInterface : null;
+            if (instance.Parent is { IsNull: false } parent)
+            {
+                p.ParentPath ??= Packages.ObjectPath(parent);
+                if (parent.TryLoad(out var loaded) && loaded is UMaterialInterface nextMat)
+                {
+                    p.ParentNames.Add(nextMat.Name);
+                    current = nextMat;
+                    continue;
+                }
+            }
+            current = null;
         }
         return p;
     }
@@ -182,6 +296,7 @@ public sealed class MaterialReader(Packages packages)
             p.Blend ??= m.BlendMode;
             p.TwoSided ??= m.TwoSided;
             p.Clip ??= m.OpacityMaskClipValue;
+            p.ShadingModel ??= m.ShadingModel.ToString();
         }
         // RuntimeEntries is a fixed array in parameter type order: scalar, vector, double vector, texture, ...
         if (material.CachedExpressionData is not { } cached) return;

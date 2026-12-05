@@ -662,6 +662,12 @@ internal sealed class Backend : IDisposable
                 return Reply.Bytes(s.Media.SkeletonRigDmdl(Need("path")));
             case ("GET", "physics/preview"):
                 return Reply.Json(s.Media.PreviewPhysics(Need("path")));
+            case ("GET", "vfx"):
+                return s.Media.ReadVfx(Need("path")) is { } vfxData
+                    ? Reply.Json(vfxData)
+                    : Reply.Error(404, "Niagara VFX asset not found or unsupported");
+            case ("GET", "vfx/catalog"):
+                return Reply.Json(s.Media.ListVfxCatalog(q, Text("char"), offset, Number("limit") ?? 100));
             case ("GET", "world/maps"):
                 return Reply.Json(s.Media.ListWorldMaps(
                     q,
