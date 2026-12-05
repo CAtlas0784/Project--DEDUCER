@@ -910,7 +910,7 @@ export type AnimItem = { path: string; name: string; duration: number; frames: n
 export type VideoItem = { path: string; name?: string; size?: number; encrypted?: boolean }
 export type Settings = {
   language: 'th' | 'en'; outputDir: string; cacheDir: string; cacheBytes: number
-  gameDir?: string; autoProcessOnLaunch?: boolean; autoExtractAllOnLaunch?: boolean; maxConcurrency?: number
+  gameDir?: string; autoProcessOnLaunch?: boolean; autoExtractAllOnLaunch?: boolean; maxConcurrency?: number; audioDecoder?: string
 }
 export type Key = { t: number; v: number | boolean; interp?: string }
 export type Section = {

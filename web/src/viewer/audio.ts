@@ -49,6 +49,8 @@ export class CuePlayer {
   setCues(cues: AudioCue[]) {
     this.stopAll()
     this.cues = cues
+    const keep = new Set(cues.map((c) => c.path).filter((p): p is string => !!p))
+    for (const path of [...this.buffers.keys()]) if (!keep.has(path)) this.buffers.delete(path)
     if (this.ctx) for (const cue of cues) this.load(cue)
   }
 
@@ -143,6 +145,9 @@ export class CuePlayer {
   dispose() {
     this.abort.abort()
     this.stopAll()
+    this.buffers.clear()
+    this.loading.clear()
+    this.errors.clear()
     void this.ctx?.close()
     this.ctx = null
   }

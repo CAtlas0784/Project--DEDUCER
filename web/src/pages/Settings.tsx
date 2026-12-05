@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react'
-import { FolderOpen, FolderSearch, RefreshCw, Trash2 } from 'lucide-react'
+import { FolderOpen, FolderSearch, RefreshCw, Trash2, X } from 'lucide-react'
 import { get, send, type Settings as Data, type Status } from '@/lib/api'
 import { useLoad } from '@/lib/hooks'
 import { useLang } from '@/lib/lang'
@@ -10,7 +10,18 @@ export default function Settings() {
   const { t, language, setLanguage } = useLang()
   const settings = useLoad((signal) => get<Data>('settings', {}, signal), [])
   const status = useLoad((signal) => get<Status>('status', {}, signal), [])
+  const memory = useLoad((signal) => get<{ managedBytes: number; workingSetBytes: number }>('system/memory', {}, signal), [])
   const [busy, setBusy] = useState(false)
+
+  const trimMemory = async () => {
+    setBusy(true)
+    try {
+      const res = await send<{ freedWorkingSetBytes: number; afterWorkingSetBytes: number }>('POST', 'system/trim-memory')
+      toast(`${t('คืน RAM', 'Reclaimed RAM')} ${bytes(res.freedWorkingSetBytes)} (${t('เหลือ', 'now')} ${bytes(res.afterWorkingSetBytes)})`)
+      memory.reload()
+    } catch (error) { toast(errorText(error), true) }
+    setBusy(false)
+  }
 
   const clearCache = async () => {
     setBusy(true)
@@ -64,6 +75,32 @@ export default function Settings() {
     setBusy(false)
   }
 
+  const pickDecoder = async () => {
+    setBusy(true)
+    try {
+      const res = await send<{ path: string | null }>('POST', 'system/pick-file', {
+        title: t('เลือก vgmstream-cli.exe', 'Select vgmstream-cli.exe'),
+        filter: 'vgmstream-cli.exe|vgmstream-cli.exe|Executable (*.exe)|*.exe|All files (*.*)|*.*',
+      })
+      if (res.path) {
+        await send('PUT', 'settings', { audioDecoder: res.path })
+        toast(t('อัปเดตตัวถอดเสียงแล้ว', 'Updated sound decoder'))
+        settings.reload()
+      }
+    } catch (error) { toast(errorText(error), true) }
+    setBusy(false)
+  }
+
+  const clearDecoder = async () => {
+    setBusy(true)
+    try {
+      await send('PUT', 'settings', { audioDecoder: '' })
+      toast(t('ล้างตัวถอดเสียงแล้ว', 'Cleared sound decoder'))
+      settings.reload()
+    } catch (error) { toast(errorText(error), true) }
+    setBusy(false)
+  }
+
   const toggle = async (patch: Partial<Data>) => {
     try {
       await send('PUT', 'settings', patch)
@@ -90,6 +127,10 @@ export default function Settings() {
             <Button variant="danger" loading={busy} icon={<Trash2 />} onClick={() => void clearCache()}>{t('ล้างแคช', 'Clear cache')}</Button>
             <Button variant="danger" loading={busy} icon={<Trash2 />} onClick={() => void clearLibrary()}>{t('ล้างไฟล์ที่แตกแล้ว & แคช', 'Clear extracted library')}</Button>
           </Line>
+          <Line label={t('หน่วยความจำ', 'Memory')}>
+            <span className="font-mono">{memory.data ? bytes(memory.data.workingSetBytes) : '—'}</span>
+            <Button loading={busy} icon={<RefreshCw />} onClick={() => void trimMemory()}>{t('คืน RAM', 'Reclaim RAM')}</Button>
+          </Line>
           <Line label={t('โฟลเดอร์แคช', 'Cache folder')}><span className="break-all text-neutral-400">{s.cacheDir}</span></Line>
           <Line label={t('โฟลเดอร์ส่งออก', 'Export folder')}>
             <span className="break-all text-neutral-400">{s.outputDir}</span>
@@ -99,6 +140,11 @@ export default function Settings() {
             <span className="break-all text-neutral-400">{s.gameDir || status.data?.gameDir || t('ยังไม่ได้ตั้งค่า', 'Not configured')}</span>
             <Button icon={<FolderSearch />} loading={busy} onClick={() => void pickGame()}>{t('เลือก…', 'Browse…')}</Button>
             <Button icon={<RefreshCw />} loading={busy} onClick={() => void detectGame()}>{t('ตรวจหาอัตโนมัติ', 'Auto-detect')}</Button>
+          </Line>
+          <Line label={t('ตัวถอดเสียง', 'Sound decoder')}>
+            <span className="break-all text-neutral-400">{s.audioDecoder || t('ยังไม่ได้ตั้งค่า (วิดีโอและเสียงจะเงียบ)', 'Not configured (video & audio will be silent)')}</span>
+            <Button icon={<FolderSearch />} loading={busy} onClick={() => void pickDecoder()}>{t('เลือก…', 'Browse…')}</Button>
+            {s.audioDecoder && <Button icon={<X />} loading={busy} onClick={() => void clearDecoder()}>{t('ล้าง', 'Clear')}</Button>}
           </Line>
         </>}
         {c && <Line label={t('เปิดได้', 'Readable')}><span className="text-neutral-400">{num(c.files)} {t('ไฟล์', 'files')} · {num(c.paks)} pak · {num(c.utocs)} utoc</span></Line>}

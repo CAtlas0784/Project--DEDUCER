@@ -23,13 +23,18 @@ export class Pose {
   }
 }
 
-const a = new Quaternion(), b = new Quaternion()
+const a = new Quaternion(), b = new Quaternion(), qDelta = new Quaternion(), qTmp = new Quaternion(), qInv = new Quaternion()
 const value = [0, 0, 0, 0]
 
 function readKeys(keys: Float32Array, size: number, frame: number) {
   const count = keys.length / size
   const lo = Math.min(Math.floor(frame), count - 1), hi = Math.min(lo + 1, count - 1), f = Math.min(frame - lo, 1)
-  if (size === 4) a.fromArray(keys, lo * 4).slerp(b.fromArray(keys, hi * 4), hi === lo ? 0 : f).normalize().toArray(value)
+  if (lo === hi || f === 0) {
+    const base = lo * size
+    for (let i = 0; i < size; i++) value[i] = keys[base + i]
+    return
+  }
+  if (size === 4) a.fromArray(keys, lo * 4).slerp(b.fromArray(keys, hi * 4), f).normalize().toArray(value)
   else for (let i = 0; i < size; i++) value[i] = keys[lo * size + i] + (keys[hi * size + i] - keys[lo * size + i]) * f
 }
 
@@ -43,13 +48,15 @@ const frameAt = (clip: Clip, time: number) =>
 /** Write the tracked bones of a clip. `map` gives the skeleton index of each clip bone, -1 when absent. */
 export function sampleClip(clip: Clip, map: Int32Array, time: number, out: Pose, keepLengths?: Uint8Array) {
   const frame = frameAt(clip, time)
-  clip.bones.forEach((bone, i) => {
+  const bones = clip.bones
+  for (let i = 0; i < bones.length; i++) {
     const index = map[i]
-    if (index < 0) return
+    if (index < 0) continue
+    const bone = bones[i]
     if (bone.t && !keepLengths?.[index]) { readKeys(bone.t, 3, frame); write(out.t, 3, index) }
     if (bone.r) { readKeys(bone.r, 4, frame); write(out.r, 4, index) }
     if (bone.s) { readKeys(bone.s, 3, frame); write(out.s, 3, index) }
-  })
+  }
 }
 
 export function blendPose(from: Pose, to: Pose, weight: number, out: Pose) {
@@ -66,10 +73,14 @@ const scaleIsRatio = (keys: Float32Array) => Math.abs(keys[0] - 1) < 0.5
 /** Layer an additive clip the way Unreal does: rotation delta before the base rotation, translation added. */
 export function addClip(clip: Clip, map: Int32Array, time: number, weight: number, pose: Pose, parents: Int32Array) {
   const frame = frameAt(clip, time)
-  const deltas = clip.additive === 'mesh' ? new Map<number, Quaternion>() : null
-  clip.bones.forEach((bone, i) => {
+  const meshSpace = clip.additive === 'mesh'
+  const deltas = meshSpace ? new Float32Array(pose.count * 4) : null
+  const hasDelta = meshSpace ? new Uint8Array(pose.count) : null
+  const bones = clip.bones
+  for (let i = 0; i < bones.length; i++) {
     const index = map[i]
-    if (index < 0) return
+    if (index < 0) continue
+    const bone = bones[i]
     if (bone.t) {
       readKeys(bone.t, 3, frame)
       for (let k = 0; k < 3; k++) pose.t[index * 3 + k] += value[k] * weight
@@ -81,21 +92,29 @@ export function addClip(clip: Clip, map: Int32Array, time: number, weight: numbe
     }
     if (bone.r) {
       readKeys(bone.r, 4, frame)
-      const delta = new Quaternion().slerp(new Quaternion().fromArray(value), weight)
-      if (deltas) deltas.set(index, delta)
-      else delta.multiply(a.fromArray(pose.r, index * 4)).normalize().toArray(pose.r, index * 4)
+      qDelta.identity().slerp(qTmp.fromArray(value), weight)
+      if (deltas && hasDelta) {
+        qDelta.toArray(deltas, index * 4)
+        hasDelta[index] = 1
+      } else {
+        qDelta.multiply(a.fromArray(pose.r, index * 4)).normalize().toArray(pose.r, index * 4)
+      }
     }
-  })
-  if (!deltas) return
+  }
+  if (!deltas || !hasDelta) return
   // Mesh-space additive: the deltas apply to component-space rotations.
-  const before: Quaternion[] = [], after: Quaternion[] = []
+  const before = new Float32Array(pose.count * 4), after = new Float32Array(pose.count * 4)
   for (let i = 0; i < pose.count; i++) {
-    const local = new Quaternion().fromArray(pose.r, i * 4), p = parents[i]
-    before[i] = p < 0 ? local : before[p].clone().multiply(local)
-    const delta = deltas.get(i)
-    after[i] = delta ? delta.clone().multiply(before[i]) : before[i]
-    const result = p < 0 ? after[i].clone() : after[p].clone().invert().multiply(after[i])
-    result.normalize().toArray(pose.r, i * 4)
+    const p = parents[i]
+    a.fromArray(pose.r, i * 4)
+    if (p >= 0) a.premultiply(b.fromArray(before, p * 4))
+    a.toArray(before, i * 4)
+    if (hasDelta[i]) qTmp.fromArray(deltas, i * 4).multiply(a)
+    else qTmp.copy(a)
+    qTmp.toArray(after, i * 4)
+    if (p >= 0) qInv.fromArray(after, p * 4).invert().multiply(qTmp)
+    else qInv.copy(qTmp)
+    qInv.normalize().toArray(pose.r, i * 4)
   }
 }
 

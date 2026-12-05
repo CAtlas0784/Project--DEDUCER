@@ -46,6 +46,12 @@ internal sealed record GameServices(
 {
     public TimelineCatalog Timelines { get; } = new(Media, Audio);
 
+    public void ClearInMemoryCaches()
+    {
+        Media.ClearInMemoryCaches();
+        Audio.ClearInMemoryCaches();
+    }
+
     public static GameServices Open(string root)
     {
         var settings = DeducerSettings.Load(root);

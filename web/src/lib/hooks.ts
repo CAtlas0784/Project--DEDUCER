@@ -36,7 +36,7 @@ export type Paged<T> = { total: number; loading: boolean; error: string; row: (i
 export const listPaged = <T,>(list: T[]): Paged<T> => ({ total: list.length, loading: false, error: '', row: (i) => list[i], need: () => {} })
 
 /** Rows fetched page by page as they scroll into view. */
-export function usePaged<T>(load: (offset: number, limit: number, signal: AbortSignal) => Promise<{ total: number; items: T[] }>, deps: unknown[], size = 200): Paged<T> {
+export function usePaged<T>(load: (offset: number, limit: number, signal: AbortSignal) => Promise<{ total: number; items: T[] }>, deps: unknown[], size = 200, keepPrevious = false): Paged<T> {
   const [, render] = useState(0)
   const fresh = () => ({ total: 0, rows: new Map<number, T>(), asked: new Set<number>(), abort: new AbortController(), loading: true, error: '' })
   const state = useRef(fresh())
@@ -47,6 +47,10 @@ export function usePaged<T>(load: (offset: number, limit: number, signal: AbortS
     s.asked.add(page)
     load(page * size, size, s.abort.signal).then(
       ({ total, items }) => {
+        if (page === 0 && keepPrevious && s === state.current) {
+          s.rows = new Map()
+          s.asked = new Set([0])
+        }
         s.total = total
         items.forEach((item, i) => s.rows.set(page * size + i, item))
       },
@@ -57,9 +61,15 @@ export function usePaged<T>(load: (offset: number, limit: number, signal: AbortS
     })
   }
   useEffect(() => {
-    state.current = fresh()
+    const prev = state.current
+    prev.abort.abort()
+    if (keepPrevious && (!prev.loading || prev.rows.size > 0)) {
+      state.current = { total: prev.total, rows: prev.rows, asked: new Set<number>(), abort: new AbortController(), loading: false, error: '' }
+    } else {
+      state.current = fresh()
+      render((n) => n + 1)
+    }
     const { abort } = state.current
-    render((n) => n + 1)
     fetchPage(0)
     return () => abort.abort()
   }, deps)

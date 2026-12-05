@@ -8,34 +8,58 @@ namespace Deducer.Media;
 /// <summary>Turns a level sequence into plain tracks in three.js space.</summary>
 public sealed class SequenceReader(ISequenceSource source)
 {
+    public static ISequenceExports WrapExports(JArray exports) => new JArrayExportList(exports);
+
     public SequenceInfo Read(string path) =>
-        new Pass(source, path, source.Exports(path) ?? throw new FileNotFoundException($"cannot read the sequence: {path}")).Run();
+        new Pass(source, path, source.OpenExports(path) ?? throw new FileNotFoundException($"cannot read the sequence: {path}")).Run(metadataOnly: false);
+
+    /// <summary>Reads only shot, animation, and event tracks without resolving level bindings or baking transform/float curves.</summary>
+    public SequenceInfo ReadMetadata(string path) =>
+        new Pass(source, path, source.OpenExports(path) ?? throw new FileNotFoundException($"cannot read the sequence: {path}")).Run(metadataOnly: true);
 
     /// <summary>One export of one package.</summary>
-    private readonly record struct Node(JArray Exports, int Index)
+    private readonly record struct Node(ISequenceExports Exports, int Index)
     {
-        public JToken Value => Exports[Index];
+        public JToken Value => Exports[Index] ?? new JObject();
         public JToken? this[string property] => Props(Value)[property];
     }
 
-    private sealed class Pass(ISequenceSource source, string path, JArray exports)
+    private sealed class Pass(ISequenceSource source, string path, ISequenceExports exports)
     {
         private readonly List<SequenceMissing> _missing = [];
-        private readonly Dictionary<string, JArray?> _packages = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, ISequenceExports?> _packages = new(StringComparer.OrdinalIgnoreCase);
         /// <summary>The actor or component each binding stands for.</summary>
         private readonly Dictionary<string, Node> _targets = new();
         private readonly Dictionary<string, double> _sensors = new();
         private SequenceCurves _curves = null!;
         private double _tick, _fps, _start, _end;
 
-        public SequenceInfo Run()
+        private bool _metadataOnly;
+
+        public SequenceInfo Run(bool metadataOnly = false)
         {
-            var sequence = exports.FirstOrDefault(e => Type(e) == "LevelSequence") ?? throw new InvalidDataException("no level sequence in the package");
+            _metadataOnly = metadataOnly;
+            var seqIdx = exports.FindType("LevelSequence");
+            if (seqIdx < 0) throw new InvalidDataException("no level sequence in the package");
+            var sequence = exports[seqIdx]!;
             var scene = Follow(Props(sequence)["MovieScene"]) ?? throw new InvalidDataException("the level sequence has no movie scene");
             _tick = Rate(scene["TickResolution"], 60000);
             _fps = Rate(scene["DisplayRate"], 30);
             (_start, _end) = Range(scene["PlaybackRange"], _tick, 0, 0);
             _curves = new SequenceCurves(_tick, _fps, _start);
+
+            if (metadataOnly)
+            {
+                var metaTracks = new List<SequenceTrack>();
+                foreach (var t in Items(scene["Tracks"]))
+                    if (Follow(t) is { } track && TrackType(Type(track.Value)) is "shot" or "event")
+                        metaTracks.Add(Track(track, null));
+                foreach (var b in Items(scene["ObjectBindings"]))
+                    foreach (var t in Items(b["Tracks"]))
+                        if (Follow(t) is { } track && TrackType(Type(track.Value)) is "animation" or "shot" or "event")
+                            metaTracks.Add(Track(track, Text(b["ObjectGuid"])));
+                return new SequenceInfo(path, System.IO.Path.GetFileNameWithoutExtension(path), _fps, _start, _end, [], metaTracks, []);
+            }
 
             var (bindings, fromLevel) = Bindings(sequence, scene);
             var tracks = new List<SequenceTrack>();
@@ -114,7 +138,7 @@ public sealed class SequenceReader(ISequenceSource source)
                 if (Text(location?["AssetPathName"]) is not { } asset || Text(location?["SubPathString"]) is not { Length: > 0 } inside) continue;
                 var level = Load(asset);
                 var name = inside.Split('.')[^1];
-                var index = level == null ? -1 : level.ToList().FindIndex(e => Text(e["Name"]) == name && Type(e) is not ("Level" or "World"));
+                var index = level == null ? -1 : level.FindActor(name);
                 if (index >= 0) _targets[id] = new Node(level!, index);
                 else lost[id] = level == null ? Packages.PackageName(asset) : $"{Packages.PackageName(asset)}:{inside}";
             }
@@ -129,8 +153,8 @@ public sealed class SequenceReader(ISequenceSource source)
         }
 
         /// <summary>Exports owned by an actor. An owner is always in the same package.</summary>
-        private static IEnumerable<Node> Components(Node actor) => Enumerable.Range(0, actor.Exports.Count)
-            .Where(i => i != actor.Index && Reference(actor.Exports[i]["Outer"])?.Index == actor.Index).Select(i => new Node(actor.Exports, i));
+        private static IEnumerable<Node> Components(Node actor) =>
+            actor.Exports.Children(actor.Index).Select(i => new Node(actor.Exports, i));
 
         private (string? Path, string? From) Model(Node target)
         {
@@ -218,22 +242,24 @@ public sealed class SequenceReader(ISequenceSource source)
             }
         }
 
+        private static string TrackType(string raw) => raw switch
+        {
+            "MovieScene3DTransformTrack" => "transform",
+            "MovieSceneSkeletalAnimationTrack" => "animation",
+            "MovieSceneCameraCutTrack" => "cameraCut",
+            "MovieSceneCinematicShotTrack" or "MovieSceneSubTrack" => "shot",
+            "MovieSceneVisibilityTrack" or "MovieSceneSpawnTrack" => "visibility",
+            "MovieScene3DAttachTrack" => "attach",
+            "MovieSceneFloatTrack" or "MovieSceneDoubleTrack" => "float",
+            // The game's own track: numbered keys that start dialogue nodes, which hold the voices.
+            "SPSequenceEventTrack" => "event",
+            _ => "other",
+        };
+
         private SequenceTrack Track(Node track, string? binding)
         {
             var raw = Type(track.Value);
-            var type = raw switch
-            {
-                "MovieScene3DTransformTrack" => "transform",
-                "MovieSceneSkeletalAnimationTrack" => "animation",
-                "MovieSceneCameraCutTrack" => "cameraCut",
-                "MovieSceneCinematicShotTrack" or "MovieSceneSubTrack" => "shot",
-                "MovieSceneVisibilityTrack" or "MovieSceneSpawnTrack" => "visibility",
-                "MovieScene3DAttachTrack" => "attach",
-                "MovieSceneFloatTrack" or "MovieSceneDoubleTrack" => "float",
-                // The game's own track: numbered keys that start dialogue nodes, which hold the voices.
-                "SPSequenceEventTrack" => "event",
-                _ => "other",
-            };
+            var type = TrackType(raw);
             var property = track["PropertyBinding"];
             var name = Text(property?["PropertyPath"]) ?? Text(property?["PropertyName"]) ?? Regex.Replace(raw, "^MovieScene|Track$", "");
             var sections = new[] { "Sections", "AnimationSections", "ConstraintSections" }.SelectMany(list => Items(track[list])).Select(Follow).OfType<Node>()
@@ -287,8 +313,12 @@ public sealed class SequenceReader(ISequenceSource source)
             return result;
         }
 
-        private double InnerTick(string? sequence) =>
-            sequence != null && Load(sequence)?.FirstOrDefault(e => Type(e) == "MovieScene") is { } scene ? Rate(Props(scene)["TickResolution"], 60000) : _tick;
+        private double InnerTick(string? sequence)
+        {
+            if (sequence == null || Load(sequence) is not { } pkg) return _tick;
+            var idx = pkg.FindType("MovieScene");
+            return idx >= 0 && pkg[idx] is { } scene ? Rate(Props(scene)["TickResolution"], 60000) : _tick;
+        }
 
         private string? Asset(JToken? reference)
         {
@@ -300,6 +330,7 @@ public sealed class SequenceReader(ISequenceSource source)
 
         private void Miss(string objectPath)
         {
+            if (_metadataOnly) return;
             var package = Packages.PackageName(objectPath);
             if (_missing.Any(m => m.Path == package)) return;
             var diag = source.Diagnose(package);
@@ -311,13 +342,13 @@ public sealed class SequenceReader(ISequenceSource source)
             _missing.Add(new SequenceMissing(package, source.State(package) == PackageState.Locked ? "locked" : "notFound"));
         }
 
-        private JArray? Load(string objectPath)
+        private ISequenceExports? Load(string objectPath)
         {
             var file = source.FilePath(objectPath);
             if (file != null && file.Equals(source.FilePath(path), StringComparison.OrdinalIgnoreCase)) return exports;
             var key = file ?? Packages.PackageName(objectPath);
             if (_packages.TryGetValue(key, out var known)) return known;
-            var result = file == null ? null : source.Exports(file);
+            var result = file == null ? null : source.OpenExports(file);
             if (result == null) Miss(objectPath);
             return _packages[key] = result;
         }
@@ -326,5 +357,38 @@ public sealed class SequenceReader(ISequenceSource source)
             ? new Node(package, r.Index) : null;
 
         private Node? Follow(JToken? reference) => Locate(reference);
+    }
+
+    private sealed class JArrayExportList : ISequenceExports
+    {
+        private readonly JArray _exports;
+        private readonly Dictionary<string, int> _actors = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, int> _types = new(StringComparer.Ordinal);
+        private readonly Dictionary<int, List<int>> _children = new();
+
+        public JArrayExportList(JArray exports)
+        {
+            _exports = exports;
+            for (var i = 0; i < exports.Count; i++)
+            {
+                var e = exports[i];
+                var type = Type(e);
+                if (type.Length > 0) _types.TryAdd(type, i);
+                if (Text(e["Name"]) is { } name && type is not ("Level" or "World"))
+                    _actors.TryAdd(name, i);
+                if (Reference(e["Outer"])?.Index is { } outer && outer != i)
+                {
+                    if (!_children.TryGetValue(outer, out var list))
+                        _children[outer] = list = [];
+                    list.Add(i);
+                }
+            }
+        }
+
+        public int Count => _exports.Count;
+        public JToken? this[int index] => index >= 0 && index < _exports.Count ? _exports[index] : null;
+        public int FindActor(string name) => _actors.GetValueOrDefault(name, -1);
+        public int FindType(string type) => _types.GetValueOrDefault(type, -1);
+        public IReadOnlyList<int> Children(int outerIndex) => _children.TryGetValue(outerIndex, out var list) ? list : Array.Empty<int>();
     }
 }

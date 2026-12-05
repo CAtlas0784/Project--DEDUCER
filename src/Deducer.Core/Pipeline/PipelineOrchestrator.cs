@@ -333,6 +333,8 @@ public sealed class PipelineOrchestrator : IDisposable
     {
         var previousGameDir = _settings.GameDir;
         var view = _settings.Update(update);
+        if (update.AudioDecoder != null)
+            Audio?.SetDecoder(_settings.AudioDecoder);
         if (update.GameDir != null && !string.Equals(previousGameDir, _settings.GameDir, StringComparison.OrdinalIgnoreCase))
         {
             Log($"Game directory updated to: {_settings.GameDir}");

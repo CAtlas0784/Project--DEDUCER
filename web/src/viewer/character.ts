@@ -23,17 +23,17 @@ export const loadModel = async (path: string, signal: AbortSignal): Promise<Mode
   )
 
 // Copies of one model, such as a prop used in many shots, share their buffers.
-const geometries = new WeakMap<ModelFile, Map<number, THREE.BufferGeometry>>()
+const geometries = new Map<string, Map<number, THREE.BufferGeometry>>()
 const users = new WeakMap<THREE.BufferGeometry, { count: number; forget: () => void }>()
 
-function acquireGeometry(file: ModelFile, lod: number, make: () => THREE.BufferGeometry) {
-  let lods = geometries.get(file)
-  if (!lods) geometries.set(file, (lods = new Map()))
+function acquireGeometry(path: string, lod: number, make: () => THREE.BufferGeometry) {
+  let lods = geometries.get(path)
+  if (!lods) geometries.set(path, (lods = new Map()))
   let geometry = lods.get(lod)
   if (!geometry) {
     geometry = make()
     lods.set(lod, geometry)
-    users.set(geometry, { count: 0, forget: () => lods.delete(lod) })
+    users.set(geometry, { count: 0, forget: () => { lods.delete(lod); if (!lods.size) geometries.delete(path) } })
   }
   users.get(geometry)!.count++
   return geometry
@@ -47,8 +47,8 @@ function releaseGeometry(geometry: THREE.BufferGeometry) {
 }
 
 type LoadedPart = Part & {
-  json: ModelJson; file: Container<ModelJson>; skeleton: THREE.Skeleton | null
-  group: THREE.Group; materials: THREE.MeshStandardMaterial[]
+  json: ModelJson | null; file: Container<ModelJson> | null; bounds: { min: number[]; max: number[] }; skeleton: THREE.Skeleton | null
+  group: THREE.Group; materials: THREE.MeshStandardMaterial[]; morphLower: string[]
   /** Only the active LOD lives on the GPU. */
   mesh: THREE.Mesh | THREE.SkinnedMesh | null
 }
@@ -87,11 +87,13 @@ export class Character {
   private clipMaps = new WeakMap<Clip, Int32Array>()
   private morphValues = new Map<string, number>()
   private skinned: Set<number> | null = null
+  private morphsDirty = true
+  private hadBoneEdits = true
 
   constructor(textures: TextureStore) { this.textures = textures }
 
   /** Parts that fail to load are returned; it throws only when none loads. */
-  async load(parts: { path: string; role: PartRole }[], signal: AbortSignal, read = loadModel) {
+  async load(parts: { path: string; role: PartRole }[], signal: AbortSignal, read = loadModel, retainFile = true) {
     const errors: { path: string; error: unknown }[] = []
     const files = await Promise.all(parts.map(async (p) => {
       try { return { ...p, file: await read(p.path, signal) } }
@@ -104,23 +106,34 @@ export class Character {
     loaded.sort((x, y) => +(y.role === 'body') - +(x.role === 'body'))
     for (const p of loaded) this.addBones(p.file.json)
     this.finishSkeleton()
-    for (const p of loaded) {
-      const { json } = p.file
-      const materials = await Promise.all(json.materials.map((m) => buildMaterial(m, this.textures)))
+    const allMaterials = await Promise.all(loaded.map((p) => Promise.all(p.file.json.materials.map((m) => buildMaterial(m, this.textures)))))
+    if (signal.aborted) {
+      for (const mats of allMaterials) for (const m of mats) m.dispose()
+      this.dispose()
+      signal.throwIfAborted()
+    }
+    for (let idx = 0; idx < loaded.length; idx++) {
+      const p = loaded[idx], { json } = p.file, materials = allMaterials[idx]
       // Hair keeps a shading mask in the colour texture's alpha, not opacity: cutting on it clips bangs at the brows.
       if (p.role === 'hair') materials.forEach((m, i) => { if (json.materials[i].opacity === json.materials[i].baseColor) m.alphaTest = 0 })
+      const morphs = (json.morphs ?? []).map(({ name, group }) => ({ name, group }))
       const part: LoadedPart = {
-        path: p.path, role: p.role, name: json.name, visible: true, lod: -1, json, file: p.file, mesh: null, group: new THREE.Group(),
+        path: p.path, role: p.role, name: json.name, visible: true, lod: -1, json, file: p.file, bounds: json.bounds, mesh: null, group: new THREE.Group(),
         materials: materials.length ? materials : [new THREE.MeshStandardMaterial()],
         lods: json.lods.map((l) => ({ vertices: l.vertexCount, triangles: l.index.count / 3 })),
         slots: json.materials.flatMap((m, index) => (json.lods.some((l) => l.sections.some((s) => s.material === index && s.count)) ? [{ index, name: m.name, visible: true }] : [])),
-          morphs: (json.morphs ?? []).map(({ name, group }) => ({ name, group })),
+        morphs,
+        morphLower: morphs.map((m) => m.name.toLowerCase()),
         skeleton: json.bones?.length ? this.partSkeleton(json) : null,
       }
       this.group.add(part.group)
       this.parts.push(part)
       if (signal.aborted) { this.dispose(); signal.throwIfAborted() }
-      try { this.setLod(part, 0) } catch (error) { errors.push({ path: p.path, error }) }
+      try { this.setLod(part, 0, !retainFile) } catch (error) { errors.push({ path: p.path, error }) }
+      if (!retainFile) {
+        part.file = null
+        part.json = null
+      }
     }
     return errors
   }
@@ -196,11 +209,11 @@ export class Character {
     return new THREE.Skeleton(json.bones!.map((b) => this.bones[this.boneIndex(b.name)].skin), inverses)
   }
 
-  setLod(part: Part, lod: number) {
+  setLod(part: Part, lod: number, detachBuffer = false) {
     const p = part as LoadedPart
-    lod = Math.max(0, Math.min(lod, p.json.lods.length - 1))
+    lod = Math.max(0, Math.min(lod, p.lods.length - 1))
     if (lod === p.lod) return
-    const geometry = acquireGeometry(p.file, lod, () => this.geometry(p, lod))
+    const geometry = acquireGeometry(p.path, lod, () => this.geometry(p, lod, detachBuffer))
     this.freeMesh(p)
     const skinned = p.skeleton && geometry.hasAttribute('skinIndex')
     const mesh = skinned ? new THREE.SkinnedMesh(geometry, p.materials) : new THREE.Mesh(geometry, p.materials)
@@ -210,27 +223,32 @@ export class Character {
     p.mesh = mesh
     p.lod = lod
     this.skinned = null
+    this.morphsDirty = true
     this.applyMorphs()
   }
 
-  private geometry(p: LoadedPart, index: number) {
-    const lod = p.json.lods[index], n = lod.vertexCount
+  private geometry(p: LoadedPart, index: number, detachBuffer: boolean) {
+    const json = p.json!, file = p.file!
+    const lod = json.lods[index], n = lod.vertexCount
     const geometry = new THREE.BufferGeometry()
     const set = (name: string, ref: ArrayRef | null | undefined, size: number) => {
-      if (ref) geometry.setAttribute(name, new THREE.BufferAttribute(p.file.array(ref, n * size), size))
+      if (!ref) return
+      const arr = file.array(ref, n * size)
+      geometry.setAttribute(name, new THREE.BufferAttribute(detachBuffer ? arr.slice() : arr, size))
     }
     set('position', lod.position, 3)
     set('normal', lod.normal, 3)
     lod.uvs?.slice(0, 4).forEach((ref, i) => set(i ? `uv${i}` : 'uv', ref, 2))
     set('skinIndex', lod.skinIndex, 4)
     set('skinWeight', lod.skinWeight, 4)
-    geometry.setIndex(new THREE.BufferAttribute(p.file.array(lod.index), 1))
+    const indices = file.array(lod.index)
+    geometry.setIndex(new THREE.BufferAttribute(detachBuffer ? indices.slice() : indices, 1))
     for (const s of lod.sections) geometry.addGroup(s.first, s.count, Math.max(0, Math.min(s.material, p.materials.length - 1)))
     if (!lod.normal) geometry.computeVertexNormals()
-    if (index === 0 && p.json.morphs?.length) {
+    if (index === 0 && json.morphs?.length) {
       geometry.morphTargetsRelative = true
-      geometry.morphAttributes.position = p.json.morphs.map((m) => {
-        const dense = new Float32Array(n * 3), ids = p.file.array(m.index), deltas = p.file.array(m.delta, m.index.count * 3)
+      geometry.morphAttributes.position = json.morphs.map((m) => {
+        const dense = new Float32Array(n * 3), ids = file.array(m.index), deltas = file.array(m.delta, m.index.count * 3)
         for (let i = 0; i < ids.length; i++) for (let k = 0; k < 3; k++) dense[ids[i] * 3 + k] = deltas[i * 3 + k]
         const attribute = new THREE.BufferAttribute(dense, 3)
         attribute.name = m.name
@@ -253,7 +271,8 @@ export class Character {
     const at = (name: string) => { const i = this.boneIndex(name); return i < 0 ? null : this.restWorld[i].position }
     const left = at('thigh_l'), right = at('thigh_r'), pelvis = at('pelvis'), spine = at('spine_01'), foot = at('foot_l'), toe = at('ball_l')
     const index = geometry.getAttribute('skinIndex'), weight = geometry.getAttribute('skinWeight'), place = geometry.getAttribute('position')
-    if (!left || !right || !pelvis || !spine || !foot || !toe || !index || !weight || !p.json.bones) return null
+    const bones = p.json?.bones
+    if (!left || !right || !pelvis || !spine || !foot || !toe || !index || !weight || !bones) return null
     const width = left.distanceTo(right)
     const up = spine.clone().sub(pelvis).normalize()
     const front = toe.clone().sub(foot)
@@ -261,8 +280,8 @@ export class Character {
     const middle = left.clone().add(right).multiplyScalar(0.5)
     const centre = middle.clone().addScaledVector(front, CROTCH_AT.front * width).addScaledVector(up, -CROTCH_AT.down * width)
     const radius = CROTCH_AT.radius * width
-    const hips = new Set(p.json.bones.flatMap((b, i) => (/^(pelvis|thigh_[lr]|thigh_twist_01_[lr])$/i.test(b.name) ? [i] : [])))
-    const delta = new Float32Array(place.count * 3), v = new THREE.Vector3(), d = new THREE.Vector3()
+    const hips = new Set(bones.flatMap((b, i) => (/^(pelvis|thigh_[lr]|thigh_twist_01_[lr])$/i.test(b.name) ? [i] : [])))
+    const delta = new Float32Array(place.count * 3), v = new THREE.Vector3(), d = new THREE.Vector3(), tmp = new THREE.Vector3()
     let any = false
     for (let i = 0; i < place.count; i++) {
       v.fromBufferAttribute(place, i)
@@ -271,7 +290,7 @@ export class Character {
       let mask = 0
       for (let k = 0; k < 4; k++) if (hips.has(index.getComponent(i, k))) mask += weight.getComponent(i, k)
       // Front half only, so the buttocks between the legs do not move.
-      const side = THREE.MathUtils.clamp((v.clone().sub(middle).dot(front) / width + 0.05) / 0.25, 0, 1)
+      const side = THREE.MathUtils.clamp((tmp.copy(v).sub(middle).dot(front) / width + 0.05) / 0.25, 0, 1)
       const f = (1 - t * t) ** 2 * mask * side
       if (f <= 0) continue
       d.copy(v).sub(centre).addScaledVector(front, radius * 0.5).multiplyScalar(f).toArray(delta, i * 3)
@@ -291,10 +310,10 @@ export class Character {
     if (this.skinned) return this.skinned
     const out = new Set<number>()
     for (const p of this.parts) {
-      const g = p.mesh?.geometry, index = g?.getAttribute('skinIndex'), weight = g?.getAttribute('skinWeight')
-      if (!index || !weight || !p.json.bones) continue
+      const g = p.mesh?.geometry, index = g?.getAttribute('skinIndex'), weight = g?.getAttribute('skinWeight'), bones = p.json?.bones
+      if (!index || !weight || !bones) continue
       for (let v = 0; v < index.count; v++) for (let k = 0; k < 4; k++)
-        if (weight.getComponent(v, k) > 0.01) out.add(this.boneIndex(p.json.bones[index.getComponent(v, k)].name))
+        if (weight.getComponent(v, k) > 0.01) out.add(this.boneIndex(bones[index.getComponent(v, k)].name))
     }
     return (this.skinned = out)
   }
@@ -371,13 +390,23 @@ export class Character {
   /** Bones are always rebuilt from the animated pose, so offsets never accumulate. */
   private writeBones() {
     const { r, s } = this.animated
+    const offsets = this.edits.offsets
+    if (offsets.size === 0 && !this.hadBoneEdits) {
+      for (let i = 0; i < this.bones.length; i++) {
+        const { node } = this.bones[i]
+        node.position.fromArray(this.animated.t, i * 3)
+        node.quaternion.fromArray(r, i * 4)
+        node.scale.fromArray(s, i * 3)
+      }
+      return
+    }
     for (let i = 0; i < this.bones.length; i++) {
       const { node, name, skin, axis } = this.bones[i]
       this.basePosition(i, node.position)
       skin.scale.set(1, 1, 1)
       node.quaternion.fromArray(r, i * 4)
       node.scale.fromArray(s, i * 3)
-      const o = this.edits.offsets.get(name)
+      const o = offsets.get(name)
       if (o) {
         node.position.add(o.t)
         node.quaternion.multiply(o.r)
@@ -386,6 +415,7 @@ export class Character {
         skin.scale.setComponent(axis, o.l.getComponent(axis) * o.len)
       }
     }
+    this.hadBoneEdits = offsets.size > 0
   }
 
   /** Animated position, moved along by the length edit of the parent. */
@@ -398,14 +428,24 @@ export class Character {
   }
 
   private applyMorphs() {
+    if (!this.morphsDirty && this.morphValues.size === 0 && this.edits.morphs.size === 0) return
+    let any = false
     for (const p of this.parts) {
       const influences = p.mesh?.morphTargetInfluences
       if (!influences || p.lod !== 0) continue
-      p.morphs.forEach((m, i) => {
-        influences[i] = (this.morphValues.get(m.name.toLowerCase()) ?? 0) + (this.edits.morphs.get(m.name) ?? 0)
-      })
-      if (influences.length > p.morphs.length) influences[p.morphs.length] = this.edits.morphs.get(CROTCH) ?? 0
+      const morphs = p.morphs, lower = p.morphLower
+      for (let i = 0; i < morphs.length; i++) {
+        const v = (this.morphValues.get(lower[i]) ?? 0) + (this.edits.morphs.get(morphs[i].name) ?? 0)
+        influences[i] = v
+        if (v !== 0) any = true
+      }
+      if (influences.length > morphs.length) {
+        const c = this.edits.morphs.get(CROTCH) ?? 0
+        influences[morphs.length] = c
+        if (c !== 0) any = true
+      }
     }
+    this.morphsDirty = any
   }
 
   /** Turn a dragged local transform into an offset from the animated pose. */
@@ -519,7 +559,7 @@ export class Character {
   bounds() {
     const box = new THREE.Box3()
     for (const p of this.parts) {
-      const { min, max } = p.json.bounds
+      const { min, max } = p.bounds
       box.union(new THREE.Box3(new THREE.Vector3().fromArray(min), new THREE.Vector3().fromArray(max)))
     }
     return box

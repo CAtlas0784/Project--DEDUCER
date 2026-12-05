@@ -1,3 +1,6 @@
+using System.Diagnostics;
+using System.Runtime;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using Deducer.Core.Archives;
@@ -22,7 +25,8 @@ internal sealed class Backend : IDisposable
         string? GameDir = null,
         bool? AutoProcessOnLaunch = null,
         bool? AutoExtractAllOnLaunch = null,
-        int? MaxConcurrency = null);
+        int? MaxConcurrency = null,
+        string? AudioDecoder = null);
     private sealed record RevealRequest(string? Path);
     private sealed record PipelineStartRequest(string? Scope = null, bool Force = false, bool RetryFailedOnly = false);
     private sealed record TsvImportRequest(string Path, string? SourceBuild = null, bool ConfirmReplace = false);
@@ -55,6 +59,13 @@ internal sealed class Backend : IDisposable
     private UnsupportedFacetCache? _unsupFacetCache;
     private Func<string?, string?>? _pickFolder;
     private Func<string?, string?, string?>? _pickFile;
+    private readonly System.Threading.Timer _memoryTimer;
+    private long _lastActivityTicks = Environment.TickCount64;
+    private long _lastAutoTrimTicks;
+    private int _trimming;
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetProcessWorkingSetSize(IntPtr proc, IntPtr min, IntPtr max);
 
     public Backend(string root)
     {
@@ -62,6 +73,7 @@ internal sealed class Backend : IDisposable
         _orchestrator = new PipelineOrchestrator(root, adapters: new HostAdapters(this));
         _inspector = new AssetInspectService(_orchestrator);
         _orchestrator.StartOnLaunchIfEnabled();
+        _memoryTimer = new System.Threading.Timer(_ => CheckMemoryPressure(), null, TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(10));
     }
 
     public void SetPickers(Func<string?, string?> pickFolder, Func<string?, string?, string?> pickFile)
@@ -72,6 +84,8 @@ internal sealed class Backend : IDisposable
 
     public async Task<Reply> Handle(Request request, string route)
     {
+        if (route is not ("status" or "pipeline/status" or "system/memory"))
+            Interlocked.Exchange(ref _lastActivityTicks, Environment.TickCount64);
         try
         {
             if (route == "setup") return Setup(request);
@@ -203,6 +217,23 @@ internal sealed class Backend : IDisposable
                 reply = Reply.Json(new { freedBytes = freedLib });
                 return true;
 
+            case ("GET", "system/memory"):
+                using (var proc = Process.GetCurrentProcess())
+                {
+                    reply = Reply.Json(new
+                    {
+                        managedBytes = GC.GetTotalMemory(false),
+                        workingSetBytes = proc.WorkingSet64,
+                        privateBytes = proc.PrivateMemorySize64,
+                        gcCounts = new[] { GC.CollectionCount(0), GC.CollectionCount(1), GC.CollectionCount(2) },
+                    });
+                }
+                return true;
+
+            case ("POST", "system/trim-memory"):
+                reply = Reply.Json(TrimMemory());
+                return true;
+
             case ("POST", "reveal"):
                 Reveal(_orchestrator.Settings.OutputDir, Body<RevealRequest>().Path);
                 reply = Reply.Json(new { shown = true });
@@ -215,7 +246,7 @@ internal sealed class Backend : IDisposable
             case ("PUT", "settings"):
                 var sc = Body<SettingsChange>();
                 var updated = _orchestrator.UpdateSettings(new SettingsUpdate(
-                    sc.Language, sc.OutputDir, sc.CacheDir, sc.GameDir, sc.AutoProcessOnLaunch, sc.AutoExtractAllOnLaunch, sc.MaxConcurrency));
+                    sc.Language, sc.OutputDir, sc.CacheDir, sc.GameDir, sc.AutoProcessOnLaunch, sc.AutoExtractAllOnLaunch, sc.MaxConcurrency, sc.AudioDecoder));
                 reply = Reply.Json(updated);
                 return true;
 
@@ -698,7 +729,8 @@ internal sealed class Backend : IDisposable
 
             // A recorded timeline, sent in pieces because it can be hundreds of megabytes.
             case ("POST", "video"):
-                return Reply.Json(new { path = s.Exporter.Append($"videos/{Need("name")}.mp4", request.Body, (Number("part") ?? 0) == 0) });
+                long? videoOffset = long.TryParse(Text("offset"), out var parsedOffset) ? parsedOffset : null;
+                return Reply.Json(new { path = s.Exporter.Append($"videos/{Need("name")}.mp4", request.Body, (Number("part") ?? 0) == 0, videoOffset) });
             case ("POST", "cache/clear"): return Reply.Json(new { freedBytes = s.Media.ClearCache() + s.Audio.ClearCache() });
 
             case ("GET", "poses") when Text("name") is { } name:
@@ -735,7 +767,74 @@ internal sealed class Backend : IDisposable
         return new { name = lang, schema = "", columns = new[] { Column("table", "string"), Column("id", "uint64"), Column("text", "string") }, total = page.Total, rows = page.Items };
     }
 
-    public void Dispose() => _orchestrator.Dispose();
+    private void CheckMemoryPressure()
+    {
+        try
+        {
+            var now = Environment.TickCount64;
+            var elapsed = now - Interlocked.Read(ref _lastAutoTrimTicks);
+            if (elapsed < 15_000) return;
+            using var proc = Process.GetCurrentProcess();
+            var ws = proc.WorkingSet64;
+            var managed = GC.GetTotalMemory(false);
+            var idle = now - Interlocked.Read(ref _lastActivityTicks) >= 60_000;
+            var overIdleLimit = idle && elapsed >= 60_000 && (ws > 1_400L * 1024 * 1024 || managed > 950L * 1024 * 1024);
+            var overHardLimit = ws > 2_200L * 1024 * 1024 || managed > 1_800L * 1024 * 1024;
+            if (!overIdleLimit && !overHardLimit) return;
+            Interlocked.Exchange(ref _lastAutoTrimTicks, now);
+            TrimMemory();
+        }
+        catch { /* periodic best-effort trim */ }
+    }
+
+    private object TrimMemory()
+    {
+        if (Interlocked.CompareExchange(ref _trimming, 1, 0) != 0)
+        {
+            using var busyProc = Process.GetCurrentProcess();
+            var m = GC.GetTotalMemory(false);
+            return new { beforeWorkingSetBytes = busyProc.WorkingSet64, afterWorkingSetBytes = busyProc.WorkingSet64, beforeManagedBytes = m, afterManagedBytes = m, freedWorkingSetBytes = 0L };
+        }
+        try
+        {
+            using var proc = Process.GetCurrentProcess();
+            var beforeWs = proc.WorkingSet64;
+            var beforeManaged = GC.GetTotalMemory(false);
+
+            CurrentServices()?.ClearInMemoryCaches();
+            _extFacetCache = null;
+            _unsupFacetCache = null;
+
+            GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+            GC.WaitForPendingFinalizers();
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+            if (OperatingSystem.IsWindows())
+                SetProcessWorkingSetSize(proc.Handle, -1, -1);
+
+            proc.Refresh();
+            var afterWs = proc.WorkingSet64;
+            var afterManaged = GC.GetTotalMemory(false);
+            return new
+            {
+                beforeWorkingSetBytes = beforeWs,
+                afterWorkingSetBytes = afterWs,
+                beforeManagedBytes = beforeManaged,
+                afterManagedBytes = afterManaged,
+                freedWorkingSetBytes = Math.Max(0L, beforeWs - afterWs),
+            };
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _trimming, 0);
+        }
+    }
+
+    public void Dispose()
+    {
+        _memoryTimer.Dispose();
+        _orchestrator.Dispose();
+    }
 
     private sealed class HostAdapters(Backend owner) : IPipelineHostAdapters
     {

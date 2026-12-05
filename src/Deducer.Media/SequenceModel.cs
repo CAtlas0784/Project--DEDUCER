@@ -35,11 +35,21 @@ public sealed record SequenceTrack(string Id, string? Binding, string Type, stri
 public sealed record SequenceInfo(string Path, string Name, double Fps, double Start, double End, List<SequenceBinding> Bindings,
     List<SequenceTrack> Tracks, List<SequenceMissing> Missing);
 
+public interface ISequenceExports
+{
+    int Count { get; }
+    JToken? this[int index] { get; }
+    int FindActor(string name);
+    int FindType(string type);
+    IReadOnlyList<int> Children(int outerIndex);
+}
+
 /// <summary>What the reader needs from the game files. Packages are given as the JSON CUE4Parse writes for their exports.</summary>
 public interface ISequenceSource
 {
     /// <summary>Exports of a package, or null when it cannot be read.</summary>
     JArray? Exports(string packagePath);
+    ISequenceExports? OpenExports(string packagePath) => Exports(packagePath) is { } a ? SequenceReader.WrapExports(a) : null;
     PackageState State(string objectPath);
     /// <summary>File path as the rest of the API uses it, or null when the file cannot be opened.</summary>
     string? FilePath(string objectPath);

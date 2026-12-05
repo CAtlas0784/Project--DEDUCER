@@ -55,13 +55,15 @@ public sealed class Exporter(DeducerSettings settings, GameLibrary library, Tabl
         return file;
     }
 
-    /// <summary>Writes a large file in pieces: the first piece starts it again, the rest add to the end.</summary>
-    public string Append(string relative, byte[] content, bool first)
+    /// <summary>Writes a large file in pieces: the first piece starts it again, the rest add to the end or at a byte offset.</summary>
+    public string Append(string relative, byte[] content, bool first, long? offset = null)
     {
         PathGuard.RequireOutside(settings.OutputDir, settings.GameDir, "output_dir");
         var file = PathGuard.Resolve(settings.OutputDir, relative);
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-        using var stream = new FileStream(file, first ? FileMode.Create : FileMode.Append, FileAccess.Write);
+        using var stream = new FileStream(file, first ? FileMode.Create : FileMode.OpenOrCreate, FileAccess.Write);
+        if (offset.HasValue) stream.Seek(offset.Value, SeekOrigin.Begin);
+        else if (!first) stream.Seek(0, SeekOrigin.End);
         stream.Write(content);
         return file;
     }

@@ -114,14 +114,18 @@ public static class MaterialRules
 
 public sealed class MaterialReader(Packages packages)
 {
+    private const int MaxCacheEntries = 4096;
     private readonly ConcurrentDictionary<string, MaterialInfo> _cache = new(StringComparer.OrdinalIgnoreCase);
 
     public static MaterialInfo Default(string name) => new(name, null, null, null, null, null, null, [0.6f, 0.6f, 0.6f, 1], 0, 0.8f, "opaque", 0.3333f, false);
+
+    public void Clear() => _cache.Clear();
 
     public MaterialInfo Read(FPackageIndex? index, string fallbackName = "material")
     {
         var path = Packages.ObjectPath(index);
         if (path == null) return Default(fallbackName);
+        if (_cache.Count > MaxCacheEntries && !_cache.ContainsKey(path)) _cache.Clear();
         return _cache.GetOrAdd(path, _ =>
         {
             try { return index!.TryLoad(out var o) && o is UMaterialInterface m ? Read(m) : Default(path[(path.LastIndexOf('.') + 1)..]); }

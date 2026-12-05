@@ -125,7 +125,11 @@ internal sealed class SequenceCurves(double tick, double fps, double start)
             if (q[0] * previous[0] + q[1] * previous[1] + q[2] * previous[2] + q[3] * previous[3] < 0)
                 for (var i = 0; i < 4; i++) q[i] = -q[i];
             previous = q;
-            var held = angles.All(a => a is not { Count: > 0 } || a[Math.Max(0, a.FindLastIndex(k => k.T <= time))].Interp == "constant");
+            var held = angles.All(a => {
+                if (a is not { Count: > 0 }) return true;
+                var idx = UpperBound(a, time);
+                return a[Math.Max(0, idx)].Interp == "constant";
+            });
             for (var i = 0; i < 4; i++) channels[names[i]].Add(new SequenceKey(time, q[i], held ? "constant" : "linear"));
         }
     }
@@ -144,9 +148,21 @@ internal sealed class SequenceCurves(double tick, double fps, double start)
     public static double Sample(List<SequenceKey>? keys, double time)
     {
         if (keys is not { Count: > 0 }) return 0;
-        var i = keys.FindLastIndex(k => k.T <= time);
+        var i = UpperBound(keys, time);
         if (i < 0) return keys[0].V;
         if (i == keys.Count - 1 || keys[i].Interp == "constant") return keys[i].V;
         return keys[i].V + (keys[i + 1].V - keys[i].V) * (time - keys[i].T) / (keys[i + 1].T - keys[i].T);
+    }
+
+    private static int UpperBound(List<SequenceKey> keys, double time)
+    {
+        int lo = 0, hi = keys.Count - 1, ans = -1;
+        while (lo <= hi)
+        {
+            var mid = lo + ((hi - lo) >> 1);
+            if (keys[mid].T <= time) { ans = mid; lo = mid + 1; }
+            else hi = mid - 1;
+        }
+        return ans;
     }
 }

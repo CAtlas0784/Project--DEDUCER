@@ -5,7 +5,7 @@ import { useLang } from '@/lib/lang'
 import { errorText, stem } from '@/lib/util'
 import { Button, Check, Select, toast } from '@/ui'
 import type { CuePlayer } from '@/viewer/audio'
-import { record, saveVideo } from '@/viewer/record'
+import { record } from '@/viewer/record'
 import type { SequencePlayer } from '@/viewer/sequence'
 import type { Viewport } from '@/viewer/viewport'
 
@@ -24,7 +24,7 @@ export function ExportVideo({ path, viewport, player, clock, audio, busy }: {
   const { t } = useLang()
   const [open, setOpen] = useState(false)
   const [options, setOptions] = useState<{ height: number; fps: number; sound: boolean }>(() => ({
-    height: 1080, fps: 30, sound: true, ...JSON.parse(localStorage.getItem(optionsKey) ?? '{}'),
+    height: 1080, fps: 0, sound: true, ...JSON.parse(localStorage.getItem(optionsKey) ?? '{}'),
   }))
   const [progress, setProgress] = useState<{ stage: Stage; done: number } | null>(null)
   const abort = useRef<AbortController>(null)
@@ -35,7 +35,8 @@ export function ExportVideo({ path, viewport, player, clock, audio, busy }: {
   }
 
   const run = async () => {
-    const { start, end } = player.root!.sequence
+    const { start, end, fps: seqFps } = player.root!.sequence
+    const fps = options.fps || Math.max(1, Math.round(seqFps || 30))
     const height = options.height, width = Math.round((height * 16) / 9 / 2) * 2
     const job = (abort.current = new AbortController())
     clock.playing = false
@@ -47,19 +48,18 @@ export function ExportVideo({ path, viewport, player, clock, audio, busy }: {
       job.signal.throwIfAborted()
       viewport.hold(width, height)
       const draw = (time: number) => {
-        player.evaluate(Math.min(time, end - 1e-4))
+        player.evaluate(Math.min(end - 1e-4, time + 1e-6))
         viewport.activeCamera = clock.gameCamera ? player.camera : null
         viewport.draw()
       }
       // One frame first, so a game camera takes the new picture shape before its field of view is worked out.
       draw(start)
       setProgress({ stage: 'picture', done: 0 })
-      const data = await record({
-        canvas: viewport.renderer.domElement, from: start, to: end, fps: options.fps, draw, sound, signal: job.signal,
+      const file = await record({
+        name: `${stem(path)}_${height}p${fps}`,
+        canvas: viewport.renderer.domElement, from: start, to: end, fps, draw, sound, signal: job.signal,
         onProgress: (done) => setProgress({ stage: 'picture', done }),
       })
-      setProgress({ stage: 'save', done: 1 })
-      const file = await saveVideo(`${stem(path)}_${height}p${options.fps}`, data, job.signal)
       toast(t('บันทึกวิดีโอแล้ว', 'Video saved'), false, { label: t('เปิดที่เก็บ', 'Show in folder'), run: () => { void send('POST', 'reveal', { path: file }) } })
       setOpen(false)
     } catch (error) {
@@ -85,6 +85,7 @@ export function ExportVideo({ path, viewport, player, clock, audio, busy }: {
               {heights.map((h) => <option key={h} value={h}>{h === 2160 ? '4K' : `${h}p`}</option>)}
             </Select>
             <Select aria-label={t('เฟรมต่อวินาที', 'Frames per second')} value={options.fps} disabled={!!progress} onChange={(e) => change({ fps: +e.target.value })}>
+              <option value={0}>{t(`ตามฉาก (${Math.max(1, Math.round(player.root?.sequence.fps || 30))} fps)`, `Scene (${Math.max(1, Math.round(player.root?.sequence.fps || 30))} fps)`)}</option>
               {[24, 30, 60].map((f) => <option key={f} value={f}>{f} fps</option>)}
             </Select>
           </div>

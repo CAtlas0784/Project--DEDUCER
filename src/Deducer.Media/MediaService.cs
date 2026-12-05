@@ -1,5 +1,7 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using CUE4Parse.FileProvider;
+using CUE4Parse.UE4.Assets;
 using CUE4Parse.UE4.Assets.Exports.SkeletalMesh;
 using CUE4Parse.UE4.Assets.Exports.Texture;
 using Newtonsoft.Json;
@@ -40,6 +42,12 @@ public sealed class MediaService
     private readonly DiskCache _cache;
     private readonly Lazy<Dictionary<string, string>> _modelNames;
     private readonly Func<string, PackageDiagnostic?>? _diagnose;
+    private readonly object _exportsGate = new();
+    private readonly Dictionary<string, LinkedListNode<(string Key, Lazy<ISequenceExports?> Value)>> _exportsMap = new(StringComparer.OrdinalIgnoreCase);
+    private readonly LinkedList<(string Key, Lazy<ISequenceExports?> Value)> _exportsLru = new();
+    private const int MaxPackageExportsCache = 2;
+    private readonly SemaphoreSlim _convertGate = new(Math.Clamp(Environment.ProcessorCount / 2, 2, 4), Math.Clamp(Environment.ProcessorCount / 2, 2, 4));
+    private readonly SemaphoreSlim _seqGate = new(2, 2);
 
     public MediaService(DefaultFileProvider provider, string cacheDir, string gameDir, Func<string, PackageDiagnostic?>? diagnose = null)
     {
@@ -56,12 +64,33 @@ public sealed class MediaService
         _diagnose = diagnose;
     }
 
+    public void ClearInMemoryCaches()
+    {
+        _materials.Clear();
+        lock (_exportsGate)
+        {
+            _exportsMap.Clear();
+            _exportsLru.Clear();
+        }
+    }
+
+    public T CachedIndexJson<T>(string key, Func<T> make) =>
+        System.Text.Json.JsonSerializer.Deserialize<T>(_cache.GetOrAdd("index", key,
+            () => System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(make(), Container.Json)), Container.Json)!;
+
     /// <summary><c>GET models</c>. The first call on a new game version scans all packages.</summary>
     public MediaPage<ModelItem> Models(string? q = null, string? kind = null, int offset = 0, int limit = 100) => MediaPage<ModelItem>.Of(
         _index.Models.Where(m => (string.IsNullOrEmpty(kind) || m.Kind == kind) && Matches(m.Path, q)), offset, limit);
 
+    private T WithGate<T>(SemaphoreSlim gate, Func<T> work)
+    {
+        gate.Wait();
+        try { return work(); }
+        finally { gate.Release(); }
+    }
+
     /// <summary><c>GET model</c>: DMDL.</summary>
-    public byte[] Model(string path) => _cache.GetOrAdd("model", Canonical(path), () => ReadModel(path).ToDmdl());
+    public byte[] Model(string path) => _cache.GetOrAdd("model", Canonical(path), () => WithGate(_convertGate, () => ReadModel(path).ToDmdl()));
 
     public MeshData ReadModel(string path) => IsSkeletal(path) ? _skeletal.Convert(path) : _static.Convert(path);
 
@@ -71,17 +100,17 @@ public sealed class MediaService
         var file = Canonical(path);
         return IsSkeletal(file)
             ? new CharacterInfo(CharacterRules.Assemble(file, _index.Models.Where(m => m.Kind == "skeletal").Select(m => m.Path)),
-                Packages.ObjectPath(_packages.First<USkeletalMesh>(file)?.Skeleton))
+                WithGate(_convertGate, () => Packages.ObjectPath(_packages.First<USkeletalMesh>(file)?.Skeleton)))
             : new CharacterInfo([new CharacterPart(file, "other")], null);
     }
 
     /// <summary><c>GET texture</c>: DTEX. Throws <see cref="TextureException"/> when the GPU cannot read the format; use <see cref="TexturePng"/> then.</summary>
     public byte[] Texture(string path, int maxSize = 0) =>
-        _cache.GetOrAdd("texture", $"{Canonical(path)}|{maxSize}", () => TextureConverter.ToDtex(ReadTexture(path), maxSize));
+        _cache.GetOrAdd("texture", $"{Canonical(path)}|{maxSize}", () => WithGate(_convertGate, () => TextureConverter.ToDtex(ReadTexture(path), maxSize)));
 
     /// <summary><c>GET texture.png</c>.</summary>
     public byte[] TexturePng(string path, int maxSize = 0) =>
-        _cache.GetOrAdd("png", $"{Canonical(path)}|{maxSize}", () => TextureConverter.ToPng(ReadTexture(path), maxSize));
+        _cache.GetOrAdd("png", $"{Canonical(path)}|{maxSize}", () => WithGate(_convertGate, () => TextureConverter.ToPng(ReadTexture(path), maxSize)));
 
     /// <summary>Decodes a texture directly to PNG without writing a duplicate copy into the UI media cache.</summary>
     public byte[] TexturePngUncached(string path, int maxSize = 0) =>
@@ -97,11 +126,11 @@ public sealed class MediaService
     }
 
     /// <summary><c>GET anim</c>: DANM.</summary>
-    public byte[] Anim(string path) => _cache.GetOrAdd("anim", Canonical(path), () =>
+    public byte[] Anim(string path) => _cache.GetOrAdd("anim", Canonical(path), () => WithGate(_convertGate, () =>
     {
         var data = _anims.Convert(path);
         return data.IsFinite() ? data.ToDanm() : throw new AnimException("the clip holds values that are not numbers");
-    });
+    }));
 
     public AnimData ReadAnim(string path) => _anims.Convert(path);
 
@@ -110,7 +139,12 @@ public sealed class MediaService
         MediaPage<SequenceItem>.Of(_index.Sequences.Where(s => Matches(s.Path, q)), offset, limit);
 
     /// <summary><c>GET sequence</c>: JSON bytes.</summary>
-    public byte[] Sequence(string path) => _cache.GetOrAdd("sequence", Canonical(path), () => System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(ReadSequence(path), Container.Json));
+    public byte[] Sequence(string path) => _cache.GetOrAdd("sequence", Canonical(path),
+        () => WithGate(_seqGate, () => System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(ReadSequence(path), Container.Json)));
+
+    private SequenceInfo SequenceMetadata(string path) =>
+        System.Text.Json.JsonSerializer.Deserialize<SequenceInfo>(_cache.GetOrAdd("seqmeta", Canonical(path),
+            () => System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new SequenceReader(new Source(this)).ReadMetadata(Canonical(path)), Container.Json)), Container.Json)!;
 
     /// <summary>
     /// Keys of the game's event tracks in the sequence's own time, also those inside its shots. Keys of the sequence
@@ -118,8 +152,7 @@ public sealed class MediaService
     /// </summary>
     public (double Start, double Fps, List<(double Time, long Id)> Events) SequenceEvents(string path, int depth = 0)
     {
-        var info = System.Text.Json.JsonSerializer.Deserialize<SequenceInfo>(Sequence(path), Container.Json)
-                   ?? throw new InvalidDataException("the sequence could not be read");
+        var info = SequenceMetadata(path);
         var events = info.Tracks.Where(t => t.Type == "event").SelectMany(t => t.Sections)
             .SelectMany(s => s.Channels?.GetValueOrDefault("event") ?? []).Select(k => (k.T, (long)k.V)).ToList();
         if (depth >= 2) return (info.Start, info.Fps, events);
@@ -157,7 +190,7 @@ public sealed class MediaService
         void Walk(string path, string scene, Func<double, double> toScene, int depth)
         {
             SequenceInfo info;
-            try { info = System.Text.Json.JsonSerializer.Deserialize<SequenceInfo>(Sequence(path), Container.Json)!; }
+            try { info = SequenceMetadata(path); }
             // One unreadable sequence must not hide the rest of the scene.
             catch (Exception e) when (e is not OutOfMemoryException) { return; }
             foreach (var section in info.Tracks.SelectMany(t => t.Sections))
@@ -168,7 +201,7 @@ public sealed class MediaService
                 var rate = section.PlayRate is > 0 ? section.PlayRate.Value : 1;
                 var (start, offset) = (section.Start, section.StartOffset ?? 0);
                 double innerStart;
-                try { innerStart = System.Text.Json.JsonSerializer.Deserialize<SequenceInfo>(Sequence(inner), Container.Json)!.Start; }
+                try { innerStart = SequenceMetadata(inner).Start; }
                 catch (Exception e) when (e is not OutOfMemoryException) { continue; }
                 Walk(inner, scene, t => toScene(start + (t - innerStart - offset) / rate), depth + 1);
             }
@@ -344,6 +377,125 @@ public sealed class MediaService
     private bool IsSkeletal(string path) => _packages.ClassNames(_packages.File(path)).Contains("SkeletalMesh");
     private static bool Matches(string path, string? q) => string.IsNullOrEmpty(q) || path.Contains(q, StringComparison.OrdinalIgnoreCase);
 
+    private ISequenceExports? LoadExports(string key)
+    {
+        try
+        {
+            var file = _packages.File(key);
+            if (file.Size > MaxLevelBytes) return null;
+            var pkg = _packages.Load(key);
+            return pkg is IoPackage or Package
+                ? new LazyPackageExports(pkg)
+                : SequenceReader.WrapExports(JArray.FromObject(pkg.GetExports()));
+        }
+        catch (Exception) { return null; }
+    }
+
+    private ISequenceExports? GetPackageExports(string packagePath)
+    {
+        var key = Canonical(packagePath);
+        // Only world levels repeat across shots; keeping .uasset sequences in the LRU would evict them and pin memory.
+        if (!key.EndsWith(".umap", StringComparison.OrdinalIgnoreCase))
+            return LoadExports(key);
+        Lazy<ISequenceExports?> loader;
+        lock (_exportsGate)
+        {
+            if (_exportsMap.TryGetValue(key, out var node))
+            {
+                _exportsLru.Remove(node);
+                _exportsLru.AddFirst(node);
+                loader = node.Value.Value;
+            }
+            else
+            {
+                loader = new Lazy<ISequenceExports?>(() => LoadExports(key));
+                var created = new LinkedListNode<(string, Lazy<ISequenceExports?>)>((key, loader));
+                _exportsLru.AddFirst(created);
+                _exportsMap[key] = created;
+                while (_exportsMap.Count > MaxPackageExportsCache && _exportsLru.Last is { } last)
+                {
+                    _exportsMap.Remove(last.Value.Key);
+                    _exportsLru.RemoveLast();
+                }
+            }
+        }
+        return loader.Value;
+    }
+
+    private sealed class LazyPackageExports : ISequenceExports
+    {
+        private readonly IPackage _pkg;
+        private readonly int _count;
+        private readonly Dictionary<string, int> _actors = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, int> _types = new(StringComparer.Ordinal);
+        private readonly Dictionary<int, List<int>> _children = new();
+        private readonly ConcurrentDictionary<int, JToken?> _json = new();
+        private readonly object _loadGate = new();
+
+        public LazyPackageExports(IPackage pkg)
+        {
+            _pkg = pkg;
+            if (pkg is IoPackage io)
+            {
+                _count = io.ExportMap.Length;
+                for (var i = 0; i < _count; i++)
+                {
+                    var e = io.ExportMap[i];
+                    var name = io.CreateFNameFromMappedName(e.ObjectName).Text;
+                    var type = io.ResolveObjectIndex(e.ClassIndex)?.Name.Text ?? "";
+                    var outer = e.OuterIndex.IsExport ? (int)e.OuterIndex.AsExport : -1;
+                    IndexEntry(i, name, type, outer);
+                }
+            }
+            else if (pkg is Package p)
+            {
+                _count = p.ExportMap.Length;
+                for (var i = 0; i < _count; i++)
+                {
+                    var e = p.ExportMap[i];
+                    var name = e.ObjectName.Text;
+                    var type = e.ClassName ?? "";
+                    var outer = e.OuterIndex is { IsExport: true } o ? o.Index - 1 : -1;
+                    IndexEntry(i, name, type, outer);
+                }
+            }
+        }
+
+        private void IndexEntry(int i, string name, string type, int outer)
+        {
+            if (type.Length > 0) _types.TryAdd(type, i);
+            if (name.Length > 0 && type is not ("Level" or "World"))
+                _actors.TryAdd(name, i);
+            if (outer >= 0 && outer < _count && outer != i)
+            {
+                if (!_children.TryGetValue(outer, out var list))
+                    _children[outer] = list = [];
+                list.Add(i);
+            }
+        }
+
+        public int Count => _count;
+        public int FindActor(string name) => _actors.GetValueOrDefault(name, -1);
+        public int FindType(string type) => _types.GetValueOrDefault(type, -1);
+        public IReadOnlyList<int> Children(int outerIndex) => _children.TryGetValue(outerIndex, out var list) ? list : Array.Empty<int>();
+
+        public JToken? this[int index]
+        {
+            get
+            {
+                if (index < 0 || index >= _count) return null;
+                return _json.GetOrAdd(index, i =>
+                {
+                    lock (_loadGate)
+                    {
+                        var uobj = _pkg.ExportsLazy[i].Value;
+                        return uobj == null ? null : JToken.FromObject(uobj);
+                    }
+                });
+            }
+        }
+    }
+
     private sealed class Source(MediaService media) : ISequenceSource
     {
         public JArray? Exports(string packagePath)
@@ -351,8 +503,14 @@ public sealed class MediaService
             try
             {
                 var file = media._packages.File(packagePath);
-                return file.Size > MaxLevelBytes ? null : JArray.Parse(JsonConvert.SerializeObject(media._packages.Load(packagePath).GetExports()));
+                return file.Size > MaxLevelBytes ? null : JArray.FromObject(media._packages.Load(packagePath).GetExports());
             }
+            catch (Exception) { return null; }
+        }
+
+        public ISequenceExports? OpenExports(string packagePath)
+        {
+            try { return media.GetPackageExports(packagePath); }
             catch (Exception) { return null; }
         }
 

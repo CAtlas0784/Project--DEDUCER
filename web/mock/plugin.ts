@@ -51,7 +51,7 @@ const commands = Array.from({ length: 400 }, (_, i) => ({ id: 1000 + i, name: i 
 const poses = new Map<string, { model: string; name: string; saved: string; pose: unknown }>()
 let settings = {
   language: 'th', outputDir: 'D:/out', cacheDir: 'D:/cache', cacheBytes: 123456789,
-  gameDir: 'D:/Mock', autoProcessOnLaunch: true, autoExtractAllOnLaunch: false, maxConcurrency: 4,
+  gameDir: 'D:/Mock', autoProcessOnLaunch: true, autoExtractAllOnLaunch: false, maxConcurrency: 4, audioDecoder: 'C:/Tools/vgmstream-cli.exe',
 }
 let pipelineState: string = 'PARTIAL_COMPLETED'
 const mockKnown = [
@@ -208,6 +208,8 @@ const routes: Record<string, Handler> = {
     settings.cacheBytes = 0
     return { freedBytes }
   },
+  'system/memory': () => ({ managedBytes: 256 * 1024 * 1024, workingSetBytes: 512 * 1024 * 1024, privateBytes: 600 * 1024 * 1024, gcCounts: [10, 3, 1] }),
+  'system/trim-memory': () => ({ beforeWorkingSetBytes: 512 * 1024 * 1024, afterWorkingSetBytes: 256 * 1024 * 1024, beforeManagedBytes: 256 * 1024 * 1024, afterManagedBytes: 180 * 1024 * 1024, freedWorkingSetBytes: 256 * 1024 * 1024 }),
   poses: (q, body, method) => {
     const model = q.get('model') ?? '', n = q.get('name'), key = `${model}|${n}`
     if (method === 'PUT') {

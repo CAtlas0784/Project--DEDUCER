@@ -112,7 +112,8 @@ internal sealed class MainForm : Form
         try
         {
             var isFast = !request.Path.StartsWith("api/") ||
-                request.Path is "api/pipeline/status" or "api/status" or "api/pipeline/logs" or "api/pipeline/pause" or "api/pipeline/resume" or "api/pipeline/cancel";
+                request.Path is "api/pipeline/status" or "api/status" or "api/timelines" or "api/system/memory"
+                    or "api/pipeline/logs" or "api/pipeline/pause" or "api/pipeline/resume" or "api/pipeline/cancel";
             reply = isFast
                 ? await Task.Factory.StartNew(() => Answer(request), CancellationToken.None, TaskCreationOptions.DenyChildAttach, _fastHttp).Unwrap()
                 : await Task.Run(() => Answer(request));

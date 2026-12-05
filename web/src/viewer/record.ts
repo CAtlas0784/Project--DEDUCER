@@ -1,8 +1,9 @@
-import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output, QUALITY_HIGH, QUALITY_VERY_HIGH } from 'mediabunny'
+import { AudioBufferSource, CanvasSource, Mp4OutputFormat, Output, QUALITY_HIGH, QUALITY_VERY_HIGH, StreamTarget, type StreamTargetChunk } from 'mediabunny'
 import { url } from '@/lib/api'
 
 export type RecordOptions = {
   canvas: HTMLCanvasElement
+  name: string
   /** Clock times, in seconds. */
   from: number
   to: number
@@ -16,12 +17,26 @@ export type RecordOptions = {
 }
 
 /**
- * Draws a timeline frame by frame and encodes it as H.264 and AAC in MP4, inside the browser. Frames are stepped, not
- * captured as they play, so a heavy scene takes longer but loses no frames.
+ * Draws a timeline frame by frame and encodes it as H.264 and AAC in MP4, streaming chunks straight to disk so
+ * long 4K exports do not accumulate gigabytes in RAM. Returns the saved file path.
  */
-export async function record(o: RecordOptions): Promise<ArrayBuffer> {
-  const target = new BufferTarget()
-  const output = new Output({ format: new Mp4OutputFormat({ fastStart: 'in-memory' }), target })
+export async function record(o: RecordOptions): Promise<string> {
+  let part = 0
+  let savedPath = ''
+  const writable = new WritableStream<StreamTargetChunk>({
+    async write(chunk) {
+      const response = await fetch(url('video', { name: o.name, part: part++, offset: chunk.position }), {
+        method: 'POST',
+        body: chunk.data,
+        signal: o.signal,
+      })
+      const reply = await response.json().catch(() => ({}))
+      if (!response.ok) throw new Error(reply.error ?? `HTTP ${response.status}`)
+      savedPath = reply.path
+    },
+  })
+  const target = new StreamTarget(writable, { chunked: true, chunkSize: 8 << 20 })
+  const output = new Output({ format: new Mp4OutputFormat({ fastStart: false }), target })
   const video = new CanvasSource(o.canvas, { codec: 'avc', bitrate: QUALITY_VERY_HIGH, keyFrameInterval: 2 })
   output.addVideoTrack(video, { frameRate: o.fps })
   const audio = o.sound && new AudioBufferSource({ codec: 'aac', bitrate: QUALITY_HIGH })
@@ -30,12 +45,15 @@ export async function record(o: RecordOptions): Promise<ArrayBuffer> {
   try {
     if (audio) await audio.add(o.sound!)
     const frames = Math.max(1, Math.round((o.to - o.from) * o.fps))
+    let lastYield = performance.now()
     for (let i = 0; i < frames; i++) {
       o.signal.throwIfAborted()
       o.draw(o.from + i / o.fps)
       await video.add(i / o.fps, 1 / o.fps)
-      // Let the page show progress and take a click on Cancel.
-      if (i % 8 === 0) {
+      // Let the page show progress and take a click on Cancel without stalling on timers every few frames.
+      const now = performance.now()
+      if (now - lastYield >= 50) {
+        lastYield = now
         o.onProgress(i / frames)
         await new Promise((resolve) => setTimeout(resolve))
       }
@@ -45,18 +63,5 @@ export async function record(o: RecordOptions): Promise<ArrayBuffer> {
     await output.cancel()
     throw error
   }
-  return target.buffer!
-}
-
-/** Saves the file under output/videos in pieces, since one request that big is slow to pass; returns its full path. */
-export async function saveVideo(name: string, data: ArrayBuffer, signal: AbortSignal) {
-  const piece = 8 << 20
-  let path = ''
-  for (let part = 0, at = 0; part === 0 || at < data.byteLength; part++, at += piece) {
-    const response = await fetch(url('video', { name, part }), { method: 'POST', body: data.slice(at, at + piece), signal })
-    const reply = await response.json().catch(() => ({}))
-    if (!response.ok) throw new Error(reply.error ?? `HTTP ${response.status}`)
-    path = reply.path
-  }
-  return path
+  return savedPath
 }

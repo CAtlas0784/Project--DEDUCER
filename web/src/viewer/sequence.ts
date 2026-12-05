@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import { get, getBinary, type Binding, type CharacterInfo, type Key, type Section, type Sequence, type Track } from '@/lib/api'
+import { get, getBinary, type Binding, type CharacterInfo, type Key, type Section, type Sequence } from '@/lib/api'
 import { Character, loadModel, type ModelFile } from './character'
 import { parseClip, type Clip } from './clip'
 import type { TextureStore } from './textures'
@@ -15,8 +15,13 @@ export function sampleKeys(keys: Key[], time: number) {
   if (last < 0) return undefined
   if (time <= keys[0].t) return asNumber(keys[0].v)
   if (time >= keys[last].t) return asNumber(keys[last].v)
-  let i = 0
-  while (keys[i + 1].t <= time) i++
+  let lo = 0, hi = last - 1
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1
+    if (keys[mid].t <= time) lo = mid
+    else hi = mid - 1
+  }
+  const i = lo
   const k = keys[i], n = keys[i + 1], h = n.t - k.t, f = (time - k.t) / h, mode = (k.interp ?? 'cubic').toLowerCase()
   const a = asNumber(k.v), b = asNumber(n.v)
   if (mode.startsWith('const')) return a
@@ -74,14 +79,61 @@ function applyTransform(channels: Map<string, Sampler>, time: number, object: TH
 // An Unreal camera looks along +X; a three.js camera looks along -Z.
 const cameraTurn = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -Math.PI / 2)
 
+type FloatSampler = { kind: 'fov' | 'focal' | 'other'; sections: Section[] }
 type Actor = {
-  binding: Binding; object: THREE.Group; character: Character | null; camera: THREE.PerspectiveCamera | null
-  transform: Section[]; animation: Section[]; visibility: Section[]; attach: Section[]; floats: Track[]
+  binding: Binding; object: THREE.Group; character: Character | null; charKey: string | null; camera: THREE.PerspectiveCamera | null
+  transform: Section[]; animation: Section[]; visibility: Section[]; attach: Section[]; floats: FloatSampler[]
 }
+type ActorSpec = { actor: Actor; key: string; modelPath: string; assemble: boolean; interval: [number, number] }
+type PoolEntry = { all: Character[]; free: Character[] }
 export type Level = { sequence: Sequence; actors: Map<string, Actor>; cuts: Section[]; shots: { section: Section; level: Level | null }[]; group: THREE.Group }
 export type Missing = { path: string; reason: string; status?: string | null; container?: string | null; detail?: string | null }
 
-const at = (sections: Section[], time: number) => sections.findLast((s) => time >= s.start && time < s.end)
+function createLimiter(limit: number, signal?: AbortSignal) {
+  let active = 0
+  const queue: (() => void)[] = []
+  return async <T>(fn: () => Promise<T>): Promise<T> => {
+    signal?.throwIfAborted()
+    if (active >= limit) await new Promise<void>((r) => queue.push(r))
+    active++
+    try {
+      signal?.throwIfAborted()
+      return await fn()
+    } finally {
+      active--
+      queue.shift()?.()
+    }
+  }
+}
+
+function maxOverlap(intervals: [number, number][]) {
+  const events: { t: number; d: number }[] = []
+  for (const [s, e] of intervals) {
+    if (!(e > s)) continue
+    events.push({ t: s, d: 1 }, { t: e, d: -1 })
+  }
+  if (!events.length) return 1
+  // Process endings before starts at identical boundary timestamps so back-to-back shots share cleanly.
+  events.sort((x, y) => (x.t < y.t ? -1 : x.t > y.t ? 1 : x.d - y.d))
+  let current = 0, peak = 1
+  for (const ev of events) {
+    current += ev.d
+    if (current > peak) peak = current
+  }
+  return peak
+}
+
+function at(sections: Section[], time: number) {
+  for (let i = sections.length - 1; i >= 0; i--) {
+    const s = sections[i]
+    if (time >= s.start && time < s.end) return s
+  }
+  return undefined
+}
+function lastEnded(sections: Section[], time: number) {
+  for (let i = sections.length - 1; i >= 0; i--) if (time >= sections[i].end) return sections[i]
+  return undefined
+}
 const innerTime = (s: Section, time: number) => (time - s.start) * (s.playRate || 1) + (s.startOffset ?? 0)
 
 /** Loads a sequence with its shots, models and clips, and poses everything for a given time. */
@@ -93,10 +145,15 @@ export class SequencePlayer {
   camera: THREE.PerspectiveCamera | null = null
   hidden = new Set<string>()
   private channels = new WeakMap<Section, Map<string, Sampler>>()
+  private firstChannel = new WeakMap<Section, { key: string; sample: Sampler } | null>()
   private clips = new Map<string, Promise<Clip | null>>()
   private ready = new Map<string, Clip>()
-  /** Props repeat in every shot, so each model file is read once. */
+  /** Props repeat in every shot, so each model file is read once while loading. */
   private files = new Map<string, Promise<ModelFile>>()
+  private characterInfos = new Map<string, Promise<CharacterInfo>>()
+  private charPool = new Map<string, PoolEntry>()
+  private attachedLevels = new WeakSet<Level>()
+  private showingPreviewPool = false
   private textures: TextureStore
   private signal: AbortSignal
 
@@ -106,53 +163,119 @@ export class SequencePlayer {
   }
 
   async load(sequence: Sequence, progress: (done: number, total: number) => void) {
+    let done = 0, total = 0
+    const tick = () => progress(++done, Math.max(total, 1))
+    const seqRun = createLimiter(6, this.signal)
+    const assetRun = createLimiter(6, this.signal)
+    const specs: ActorSpec[] = []
+    const clipPaths = new Set<string>()
+    const shotJobs: Promise<void>[] = []
+
+    const walk = (seq: Sequence, parent: THREE.Group, open: Set<string>, range: [number, number], scaleA: number, offsetB: number): Level => {
+      for (const m of seq.missing ?? []) this.miss(m.path, m.reason, m.status, m.container, m.detail)
+      const level: Level = { sequence: seq, actors: new Map(), cuts: [], shots: [], group: new THREE.Group() }
+      parent.add(level.group)
+      for (const binding of seq.bindings) {
+        const actor: Actor = { binding, object: new THREE.Group(), character: null, charKey: null, camera: null, transform: [], animation: [], visibility: [], attach: [], floats: [] }
+        level.actors.set(binding.id, actor)
+        level.group.add(actor.object)
+        if (binding.kind === 'camera') {
+          actor.camera = new THREE.PerspectiveCamera(40, 16 / 9, 0.02, 5000)
+          actor.camera.quaternion.copy(cameraTurn)
+          actor.object.add(actor.camera)
+        } else if (binding.model && !binding.model.toLowerCase().endsWith('.umap')) {
+          const assemble = binding.assemble !== false
+          specs.push({ actor, key: `${assemble ? 'a' : 'r'}:${binding.model}`, modelPath: binding.model, assemble, interval: range })
+        } else if (binding.missing) {
+          this.miss(typeof binding.missing === 'string' ? binding.missing : binding.name, 'notFound')
+        }
+      }
+      for (const t of seq.tracks) {
+        const actor = t.binding ? level.actors.get(t.binding) : undefined
+        if (t.type === 'cameraCut') level.cuts.push(...t.sections)
+        else if (t.type === 'shot') {
+          for (const section of t.sections) {
+            const shot: Level['shots'][number] = { section, level: null }
+            level.shots.push(shot)
+            if (section.sequence && !open.has(section.sequence)) {
+              const cs = Math.max(range[0], scaleA * section.start + offsetB)
+              const ce = Math.min(range[1], scaleA * section.end + offsetB)
+              const rate = section.playRate || 1
+              total++
+              shotJobs.push(seqRun(async () => {
+                try {
+                  const childSeq = await get<Sequence>('sequence', { path: section.sequence }, this.signal)
+                  const childA = scaleA / rate
+                  const childB = scaleA * (section.start - (childSeq.start + (section.startOffset ?? 0)) / rate) + offsetB
+                  shot.level = walk(childSeq, level.group, new Set([...open, section.sequence!]), [cs, ce], childA, childB)
+                } catch (error) {
+                  if (!this.signal.aborted) this.miss(section.sequence!, error instanceof Error ? error.message : 'notFound')
+                }
+              }).finally(tick))
+            }
+          }
+        } else if (actor && (t.type === 'transform' || t.type === 'animation' || t.type === 'visibility' || t.type === 'attach')) actor[t.type].push(...t.sections)
+        else if (actor && t.type === 'float') {
+          const name = t.name.toLowerCase().replace(/[^a-z]/g, '')
+          const kind = name.includes('fieldofview') || name === 'fov' ? 'fov' : name.includes('focallength') ? 'focal' : 'other'
+          if (kind !== 'other') actor.floats.push({ kind, sections: t.sections })
+        }
+        if (t.type === 'animation') for (const s of t.sections) if (s.anim) clipPaths.add(s.anim)
+      }
+      return level
+    }
+
+    this.root = walk(sequence, this.group, new Set([sequence.path]), [-Infinity, Infinity], 1, 0)
+    for (let i = 0; i < shotJobs.length; i++) await shotJobs[i]
+    this.signal.throwIfAborted()
+
+    const byKey = new Map<string, ActorSpec[]>()
+    for (const s of specs) {
+      let list = byKey.get(s.key)
+      if (!list) byKey.set(s.key, (list = []))
+      list.push(s)
+    }
+    total += byKey.size + clipPaths.size
+    progress(done, Math.max(total, 1))
+
     const jobs: Promise<unknown>[] = []
-    let done = 0
-    const track = (job: Promise<unknown>) => { jobs.push(job.finally(() => progress(++done, jobs.length))) }
-    this.root = await this.level(sequence, this.group, track, new Set([sequence.path]))
-    // Shots add jobs while they load, so the list can grow here.
-    for (let i = 0; i < jobs.length; i++) await jobs[i]
+    for (const path of clipPaths) jobs.push(assetRun(() => this.loadClip(path)).finally(tick))
+    for (const [key, group] of byKey) {
+      const { modelPath, assemble } = group[0]
+      const needed = maxOverlap(group.map((g) => g.interval))
+      jobs.push(assetRun(async () => {
+        const parts = assemble ? (await this.readCharacterInfo(modelPath)).parts : []
+        const loadParts = parts.length ? parts : [{ path: modelPath, role: 'body' as const }]
+        const pool: Character[] = []
+        let fatal: unknown = null
+        for (let k = 0; k < needed; k++) {
+          this.signal.throwIfAborted()
+          try {
+            const character = new Character(this.textures)
+            const errors = await character.load(loadParts, this.signal, this.readModel, false)
+            if (k === 0) for (const e of errors) this.miss(e.path, e.error instanceof Error ? e.error.message : 'notFound')
+            pool.push(character)
+          } catch (error) {
+            fatal = error
+            break
+          }
+        }
+        if (!pool.length) {
+          if (fatal && !this.signal.aborted) this.miss(modelPath, fatal instanceof Error ? fatal.message : 'notFound')
+          return
+        }
+        this.charPool.set(key, { all: pool, free: [...pool] })
+        for (const s of group) s.actor.charKey = key
+      }).finally(tick))
+    }
+    await Promise.all(jobs)
+    this.files.clear()
+    this.characterInfos.clear()
     this.signal.throwIfAborted()
   }
 
   private miss(path: string, reason: string, status?: string | null, container?: string | null, detail?: string | null) {
     if (!this.missing.some((m) => m.path === path)) this.missing.push({ path, reason, status, container, detail })
-  }
-
-  private async level(sequence: Sequence, parent: THREE.Group, track: (job: Promise<unknown>) => void, open: Set<string>): Promise<Level> {
-    for (const m of sequence.missing ?? []) this.miss(m.path, m.reason, m.status, m.container, m.detail)
-    const level: Level = { sequence, actors: new Map(), cuts: [], shots: [], group: new THREE.Group() }
-    parent.add(level.group)
-    for (const binding of sequence.bindings) {
-      const actor: Actor = { binding, object: new THREE.Group(), character: null, camera: null, transform: [], animation: [], visibility: [], attach: [], floats: [] }
-      level.actors.set(binding.id, actor)
-      level.group.add(actor.object)
-      if (binding.kind === 'camera') {
-        actor.camera = new THREE.PerspectiveCamera(40, 16 / 9, 0.02, 5000)
-        actor.camera.quaternion.copy(cameraTurn)
-        actor.object.add(actor.camera)
-      } else if (binding.model) track(this.loadActor(actor, binding.model, binding.assemble !== false))
-      else if (binding.missing) this.miss(typeof binding.missing === 'string' ? binding.missing : binding.name, 'notFound')
-    }
-    for (const t of sequence.tracks) {
-      const actor = t.binding ? level.actors.get(t.binding) : undefined
-      if (t.type === 'cameraCut') level.cuts.push(...t.sections)
-      else if (t.type === 'shot') {
-        for (const section of t.sections) {
-          const shot: Level['shots'][number] = { section, level: null }
-          level.shots.push(shot)
-          if (section.sequence && !open.has(section.sequence)) track(this.loadShot(shot, section.sequence, level.group, track, new Set([...open, section.sequence])))
-        }
-      } else if (actor && (t.type === 'transform' || t.type === 'animation' || t.type === 'visibility' || t.type === 'attach')) actor[t.type].push(...t.sections)
-      else if (actor && t.type === 'float') actor.floats.push(t)
-      if (t.type === 'animation') for (const s of t.sections) if (s.anim) track(this.loadClip(s.anim))
-    }
-    return level
-  }
-
-  private async loadShot(shot: Level['shots'][number], path: string, parent: THREE.Group, track: (job: Promise<unknown>) => void, open: Set<string>) {
-    try { shot.level = await this.level(await get<Sequence>('sequence', { path }, this.signal), parent, track, open) }
-    catch (error) { this.miss(path, error instanceof Error ? error.message : 'notFound') }
   }
 
   private readModel = (path: string) => {
@@ -161,17 +284,13 @@ export class SequencePlayer {
     return file
   }
 
-  private async loadActor(actor: Actor, path: string, assemble: boolean) {
-    const parts = assemble ? await get<CharacterInfo>('model/character', { path }, this.signal).then((c) => c.parts, () => []) : []
-    try {
-      const character = new Character(this.textures)
-      const errors = await character.load(parts.length ? parts : [{ path, role: 'body' }], this.signal, this.readModel)
-      for (const e of errors) this.miss(e.path, e.error instanceof Error ? e.error.message : 'notFound')
-      actor.character = character
-      actor.object.add(character.group)
-    } catch (error) {
-      if (!this.signal.aborted) this.miss(path, error instanceof Error ? error.message : 'notFound')
+  private readCharacterInfo(path: string) {
+    let info = this.characterInfos.get(path)
+    if (!info) {
+      info = get<CharacterInfo>('model/character', { path }, this.signal).catch(() => ({ parts: [], skeleton: '' }))
+      this.characterInfos.set(path, info)
     }
+    return info
   }
 
   private loadClip(path: string) {
@@ -185,62 +304,160 @@ export class SequencePlayer {
 
   private read(section: Section) {
     let c = this.channels.get(section)
-    if (!c) this.channels.set(section, (c = samplers(section)))
+    if (!c) {
+      c = samplers(section)
+      this.channels.set(section, c)
+      const first = c.entries().next()
+      this.firstChannel.set(section, first.done ? null : { key: first.value[0], sample: first.value[1] })
+    }
     return c
   }
 
+  private firstSampler(section: Section) {
+    this.read(section)
+    return this.firstChannel.get(section) ?? null
+  }
+
+  /** Makes one instance of every pooled character temporarily visible so `compileAsync` compiles all shaders up front. */
+  revealAll() {
+    this.releaseAll()
+    for (const pool of this.charPool.values()) {
+      const ch = pool.all[0]
+      if (!ch) continue
+      ch.group.visible = true
+      this.group.add(ch.group)
+    }
+    this.showingPreviewPool = true
+  }
+
+  private releaseAll() {
+    const clearLevel = (level: Level) => {
+      for (const a of level.actors.values()) a.character = null
+      for (const s of level.shots) if (s.level) clearLevel(s.level)
+      this.attachedLevels.delete(level)
+    }
+    if (this.root) clearLevel(this.root)
+    for (const pool of this.charPool.values()) {
+      pool.free = [...pool.all]
+      for (const ch of pool.all) ch.group.removeFromParent()
+    }
+  }
+
   evaluate(time: number) {
+    if (this.showingPreviewPool) {
+      this.showingPreviewPool = false
+      for (const pool of this.charPool.values()) pool.all[0]?.group.removeFromParent()
+    }
     this.camera = null
+    this.releaseInactive(this.root, time, true)
     this.evaluateLevel(this.root, time)
   }
 
+  private isActorVisible(actor: Actor, time: number) {
+    const visible = at(actor.visibility, time)
+    const channel = visible ? this.firstSampler(visible) : null
+    const value = channel ? channel.sample(time) ?? 1 : 1
+    // A channel named "hidden" is inverted.
+    return !this.hidden.has(actor.binding.id) && (channel?.key.includes('hidden') ? value < 0.5 : value >= 0.5)
+  }
+
+  private releaseCharacter(actor: Actor) {
+    const ch = actor.character
+    if (!ch) return
+    ch.group.removeFromParent()
+    actor.character = null
+    if (actor.charKey) this.charPool.get(actor.charKey)?.free.push(ch)
+  }
+
+  private releaseInactive(level: Level, time: number, parentActive: boolean) {
+    if (!parentActive) {
+      if (!this.attachedLevels.has(level)) return
+      this.attachedLevels.delete(level)
+      level.group.removeFromParent()
+      level.group.visible = false
+      for (const a of level.actors.values()) {
+        if (a.character) this.releaseCharacter(a)
+        if (a.object.parent) a.object.removeFromParent()
+      }
+      for (const s of level.shots) if (s.level) this.releaseInactive(s.level, 0, false)
+      return
+    }
+    for (const a of level.actors.values()) if (a.character && !this.isActorVisible(a, time)) this.releaseCharacter(a)
+    for (const { section, level: child } of level.shots) {
+      if (!child) continue
+      const active = time >= section.start && time < section.end
+      if (!active) this.releaseInactive(child, 0, false)
+      else this.releaseInactive(child, child.sequence.start + innerTime(section, time), true)
+    }
+  }
+
   private evaluateLevel(level: Level, time: number) {
+    this.attachedLevels.add(level)
+    level.group.visible = true
     for (const actor of level.actors.values()) this.evaluateActor(actor, level, time)
     const cut = at(level.cuts, time)
     if (cut?.binding) this.camera = level.actors.get(cut.binding)?.camera ?? this.camera
     for (const { section, level: child } of level.shots) {
       if (!child) continue
-      const active = time >= section.start && time < section.end
-      child.group.visible = active
-      // startOffset counts from the child's own start.
-      if (active) this.evaluateLevel(child, child.sequence.start + innerTime(section, time))
+      if (time >= section.start && time < section.end) {
+        if (child.group.parent !== level.group) level.group.add(child.group)
+        // startOffset counts from the child's own start.
+        this.evaluateLevel(child, child.sequence.start + innerTime(section, time))
+      }
     }
   }
 
   private evaluateActor(actor: Actor, level: Level, time: number) {
-    const { object, character, camera } = actor
+    const { object, camera } = actor
+    const isVisible = this.isActorVisible(actor, time)
+    object.visible = isVisible
+    if (!isVisible && !camera) {
+      if (object.parent) object.removeFromParent()
+      return
+    }
     const attach = at(actor.attach, time)
     const parent = (attach?.binding && level.actors.get(attach.binding)?.object) || level.group
     if (object.parent !== parent && parent !== object) parent.add(object)
     // Sections keep their last value after they end, like Unreal's "keep state".
-    const transform = at(actor.transform, time) ?? actor.transform.findLast((s) => time >= s.end) ?? actor.transform[0]
+    const transform = at(actor.transform, time) ?? lastEnded(actor.transform, time) ?? actor.transform[0]
     if (transform) applyTransform(this.read(transform), time, object)
-    const visible = at(actor.visibility, time)
-    const channel = visible && [...this.read(visible).entries()][0]
-    const value = channel ? channel[1](time) ?? 1 : 1
-    // A channel named "hidden" is inverted.
-    object.visible = !this.hidden.has(actor.binding.id) && (channel?.[0].includes('hidden') ? value < 0.5 : value >= 0.5)
-    if (character) {
-      const section = at(actor.animation, time) ?? actor.animation.findLast((s) => time >= s.end)
-      const clip = section?.anim ? this.ready.get(section.anim) : undefined
-      if (section && clip && clip.duration > 0) {
-        const t = innerTime(section, Math.min(time, section.end))
-        const layer = { clip, weight: 1, time: t === clip.duration ? t : ((t % clip.duration) + clip.duration) % clip.duration }
-        if (clip.additive === 'none') character.evaluate(layer)
-        else character.evaluate(null, null, [layer])
-      } else character.evaluate(null)
+    if (actor.charKey && isVisible) {
+      if (!actor.character) {
+        const ch = this.charPool.get(actor.charKey)?.free.pop()
+        if (ch) {
+          ch.group.visible = true
+          actor.character = ch
+          object.add(ch.group)
+        }
+      }
+      if (actor.character) {
+        const section = at(actor.animation, time) ?? lastEnded(actor.animation, time)
+        const clip = section?.anim ? this.ready.get(section.anim) : undefined
+        if (section && clip && clip.duration > 0) {
+          const t = innerTime(section, Math.min(time, section.end))
+          const layer = { clip, weight: 1, time: t === clip.duration ? t : ((t % clip.duration) + clip.duration) % clip.duration }
+          if (clip.additive === 'none') actor.character.evaluate(layer)
+          else actor.character.evaluate(null, null, [layer])
+        } else actor.character.evaluate(null)
+      }
     }
     if (camera) {
+      let fovChanged = false
       for (const track of actor.floats) {
         const section = at(track.sections, time) ?? track.sections[0]
-        const v = section && [...this.read(section).values()][0]?.(time)
+        const v = section && this.firstSampler(section)?.sample(time)
         if (v === undefined) continue
-        const name = track.name.toLowerCase().replace(/[^a-z]/g, '')
         // Unreal's field of view is horizontal; focal lengths assume its default 24.89 mm wide sensor.
-        const horizontal = name.includes('fieldofview') || name === 'fov' ? v : name.includes('focallength') ? (2 * Math.atan(24.89 / (2 * v))) / degrees : 0
-        if (horizontal) camera.fov = (2 * Math.atan(Math.tan((horizontal * degrees) / 2) / camera.aspect)) / degrees
+        const horizontal = track.kind === 'fov' ? v : (2 * Math.atan(24.89 / (2 * v))) / degrees
+        if (horizontal) {
+          const nextFov = (2 * Math.atan(Math.tan((horizontal * degrees) / 2) / camera.aspect)) / degrees
+          if (Math.abs(nextFov - camera.fov) > 1e-4) {
+            camera.fov = nextFov
+            fovChanged = true
+          }
+        }
       }
-      camera.updateProjectionMatrix()
+      if (fovChanged) camera.updateProjectionMatrix()
     }
   }
 
@@ -287,11 +504,11 @@ export class SequencePlayer {
   bounds() { return new THREE.Box3().setFromObject(this.group) }
 
   dispose() {
-    const walk = (level: Level) => {
-      for (const a of level.actors.values()) a.character?.dispose()
-      for (const s of level.shots) if (s.level) walk(s.level)
-    }
-    if (this.root) walk(this.root)
+    this.releaseAll()
+    for (const pool of this.charPool.values()) for (const ch of pool.all) ch.dispose()
+    this.charPool.clear()
+    this.files.clear()
+    this.characterInfos.clear()
     this.group.removeFromParent()
   }
 }

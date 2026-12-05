@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { AudioLines, Eye, EyeOff, Loader2, Mic, Music, Maximize2, Minimize2, Pause, Play, Redo2, SkipBack, Undo2, Video, Volume2, VolumeX } from 'lucide-react'
 import { Vector3 } from 'three'
@@ -80,6 +80,10 @@ export default function Timeline({ params }: PageProps) {
   const [state, setState] = useState<{ error?: string; progress?: [number, number] }>({})
   const [, render] = useState(0)
   const refresh = () => render((n) => n + 1)
+  const clockListeners = useRef(new Set<() => void>())
+  const clockTextRef = useRef<HTMLSpanElement>(null)
+  const wideRangeRef = useRef<HTMLInputElement>(null)
+  const evalDirty = useRef(true)
   /** `name` or `name|bone`; kept as a name because every shot has its own copy of an actor. */
   /** Only the picture and the transport. */
   const [wide, setWide] = useState(false)
@@ -137,11 +141,21 @@ export default function Timeline({ params }: PageProps) {
     void (async () => {
       try {
         const sequence = await get<Sequence>('sequence', { path }, abort.signal)
-        await p.load(sequence, (done, total) => { if (!abort.signal.aborted) setState({ progress: [done, total] }) })
+        let lastProgress = 0
+        await p.load(sequence, (done, total) => {
+          if (abort.signal.aborted) return
+          const now = performance.now()
+          if (done === total || now - lastProgress >= 80) {
+            lastProgress = now
+            setState({ progress: [done, total] })
+          }
+        })
         const at = Number(params.get('at'))
         c.time = Number.isFinite(at) && at > sequence.start ? Math.min(at, sequence.end) : sequence.start
-        p.evaluate(c.time)
+        // Pre-compile shaders for every shot and actor up front so camera cuts do not hitch during playback.
+        p.revealAll()
         await v.show(p.group)
+        p.evaluate(Math.min(c.time, sequence.end - 1e-4))
         abort.signal.throwIfAborted()
         // The whole set can be 100 m wide with parked props, so start at the game camera or at one character.
         v.setRange(0.03, 3000)
@@ -155,19 +169,35 @@ export default function Timeline({ params }: PageProps) {
           if (at) v.nav.lookAt(at.middle, at.size * 1.5)
         }
         v.nav.setHome()
+        let lastTime = c.time
+        let lastCam = Boolean(p.camera)
+        evalDirty.current = false
         v.onFrame = (delta) => {
+          let stopped = false
           if (c.playing) {
             c.time += delta * c.speed
             if (c.time >= sequence.end) {
               c.time = sequence.end
               c.playing = false
+              stopped = true
             }
-            refresh()
           }
-          // The last section ends at `end`, so stay just inside it.
-          p.evaluate(Math.min(c.time, sequence.end - 1e-4))
+          if (c.playing || stopped || evalDirty.current || c.time !== lastTime) {
+            // The last section ends at `end`, so stay just inside it.
+            p.evaluate(Math.min(c.time, sequence.end - 1e-4))
+            lastTime = c.time
+            evalDirty.current = false
+            if (clockTextRef.current) clockTextRef.current.textContent = `${clock(c.time)} / ${clock(sequence.end)} · ${Math.round(c.time * sequence.fps)}`
+            if (wideRangeRef.current) wideRangeRef.current.value = String(c.time)
+            for (const fn of clockListeners.current) fn()
+          }
           audio.current?.update(c.time, c.playing, c.speed)
           v.activeCamera = c.gameCamera ? p.camera : null
+          const hasCam = Boolean(p.camera)
+          if (stopped || (c.gameCamera && hasCam !== lastCam)) {
+            lastCam = hasCam
+            refresh()
+          }
         }
         setState({})
         setPlayer(p)
@@ -186,9 +216,11 @@ export default function Timeline({ params }: PageProps) {
   }, [path])
 
   const c = clockRef.current, root = player?.root
+  const extraLanes = useMemo(() => (root ? soundLanes(sheet, root.sequence.end, t) : []), [sheet, root, t])
   const seek = (time: number) => {
     if (!root) return
     c.time = Math.max(root.sequence.start, Math.min(root.sequence.end, time))
+    evalDirty.current = true
     refresh()
   }
   const snapshot = (): Snapshot => ({ time: c.time, hidden: [...player!.hidden] })
@@ -205,6 +237,7 @@ export default function Timeline({ params }: PageProps) {
     c.time = s.time
     player.hidden.clear()
     for (const id of s.hidden) player.hidden.add(id)
+    evalDirty.current = true
     refresh()
   }
   const undo = () => step('past', 'future'), redo = () => step('future', 'past')
@@ -304,7 +337,7 @@ export default function Timeline({ params }: PageProps) {
       <div className="flex min-w-0 flex-1 flex-col gap-2.5">
         <div className="relative min-h-0 flex-[3] overflow-hidden rounded-xl bg-card">
           <div ref={host} className="absolute inset-0" />
-          {player && <Subtitle audio={audio.current} time={c.time} />}
+          {player && <Subtitle audio={audio.current} clock={c} listeners={clockListeners.current} />}
           {player && viewport.current && <CameraBar nav={viewport.current.nav} lock={lock} options={options} onLock={lockTo} onFocus={focus} first={first} />}
           {!path && <div className="pointer-events-none absolute inset-0"><Note>{t('เลือกไทม์ไลน์ทางซ้าย', 'Pick a timeline on the left')}</Note></div>}
           {state.progress && <div className="absolute inset-0 flex flex-col items-center justify-center bg-card/80"><div className="h-8"><Spinner /></div><span className="pt-8 font-mono text-neutral-500">{state.progress.join(' / ')}</span></div>}
@@ -315,7 +348,7 @@ export default function Timeline({ params }: PageProps) {
             <div className="flex flex-wrap items-center gap-1.5">
               <Button title={t('กลับต้น', 'To start')} icon={<SkipBack />} onClick={() => { remember(); seek(root.sequence.start) }} />
               <Button variant="primary" title={c.playing ? t('หยุด', 'Pause') : t('เล่น', 'Play')} icon={c.playing ? <Pause /> : <Play />} disabled={recording} onClick={play} />
-              <span className="font-mono text-neutral-300">{clock(c.time)} / {clock(root.sequence.end)} · {Math.round(c.time * root.sequence.fps)}</span>
+              <span ref={clockTextRef} className="font-mono text-neutral-300">{clock(c.time)} / {clock(root.sequence.end)} · {Math.round(c.time * root.sequence.fps)}</span>
               <Select aria-label={t('ความเร็ว', 'Speed')} value={c.speed} onChange={(e) => { c.speed = +e.target.value; refresh() }}>
                 {[0.25, 0.5, 1, 2].map((s) => <option key={s} value={s}>{s}×</option>)}
               </Select>
@@ -334,10 +367,10 @@ export default function Timeline({ params }: PageProps) {
                 </>
               )}
               {viewport.current && <ExportVideo path={path} viewport={viewport.current} player={player} clock={c} audio={audio.current} busy={setRecording} />}
-              {wide && <input type="range" aria-label={t('เวลา', 'Time')} className="min-w-40 flex-1" min={root.sequence.start} max={root.sequence.end} step={0.001} value={c.time} onPointerDown={remember} onChange={(e) => seek(+e.target.value)} />}
+              {wide && <input ref={wideRangeRef} type="range" aria-label={t('เวลา', 'Time')} className="min-w-40 flex-1" min={root.sequence.start} max={root.sequence.end} step={0.001} defaultValue={c.time} onPointerDown={remember} onChange={(e) => seek(+e.target.value)} />}
               {c.gameCamera && !player.camera && <span className="text-amber-300">{t('ช่วงนี้ไม่มีกล้องเกม', 'No game camera here')}</span>}
             </div>
-            {!wide && <Lanes key={path} player={player} time={c.time} seek={seek} remember={remember} refresh={refresh} extra={soundLanes(sheet, root.sequence.end, t)} audio={audio.current} />}
+            {!wide && <Lanes key={path} player={player} clock={c} listeners={clockListeners.current} onDirty={() => { evalDirty.current = true }} seek={seek} remember={remember} refresh={refresh} extra={extraLanes} audio={audio.current} />}
           </>
         )}
       </div>
@@ -390,13 +423,22 @@ function SoundSummary({ sheet, error }: { sheet: CueSheet | null; error: string 
 }
 
 /** The line being spoken, when the game's subtitle text can be read. */
-function Subtitle({ audio, time }: { audio: CuePlayer | null; time: number }) {
-  const line = audio?.active(time).find((c) => c.kind === 'voice' && c.text)
-  if (!line) return null
-  return <div className="pointer-events-none absolute inset-x-0 bottom-6 flex justify-center px-8"><span className="rounded-lg bg-black/70 px-3 py-1.5 text-center text-sm text-white">{line.text}</span></div>
+function Subtitle({ audio, clock, listeners }: { audio: CuePlayer | null; clock: { time: number }; listeners: Set<() => void> }) {
+  const [text, setText] = useState('')
+  useEffect(() => {
+    const sync = () => {
+      const next = audio?.active(clock.time).find((c) => c.kind === 'voice' && c.text)?.text ?? ''
+      setText((prev) => (prev === next ? prev : next))
+    }
+    sync()
+    listeners.add(sync)
+    return () => { listeners.delete(sync) }
+  }, [audio, clock, listeners])
+  if (!text) return null
+  return <div className="pointer-events-none absolute inset-x-0 bottom-6 flex justify-center px-8"><span className="rounded-lg bg-black/70 px-3 py-1.5 text-center text-sm text-white">{text}</span></div>
 }
 
-function SequenceList({ path }: { path: string }) {
+const SequenceList = memo(function SequenceList({ path }: { path: string }) {
   const { t } = useLang()
   const [text, setText] = useState('')
   const [group, setGroup] = useState(() => localStorage.getItem('deducer.timelineGroup') ?? '')
@@ -410,7 +452,7 @@ function SequenceList({ path }: { path: string }) {
     const page = await get<TimelinePage>('timelines', { q, group, role, sound, offset, limit }, signal)
     if (offset === 0) setInfo(page)
     return page
-  }, [q, group, role, sound, ready])
+  }, [q, group, role, sound, ready], 200, true)
   // Parts and sound are worked out in the background. Ask with a one-row page, so the list stays put (and does not
   // flash) while waiting.
   useEffect(() => {
@@ -419,7 +461,7 @@ function SequenceList({ path }: { path: string }) {
       get<TimelinePage>('timelines', { limit: 1 }).then((p) => { if (p.ready) setReady(true) }).catch(() => {})
     }, 3000)
     return () => clearInterval(timer)
-  }, [info])
+  }, [info?.ready])
   const keep = (key: string, set: (v: string) => void) => (v: string) => { localStorage.setItem(key, v); set(v) }
   const groups = info?.groups ?? []
   return (
@@ -458,7 +500,7 @@ function SequenceList({ path }: { path: string }) {
       </span>
     </Panel>
   )
-}
+})
 
 /** The chapter is in the group and the hero mark is a badge, so story scenes read as `A001 S001 · Cut004`. */
 const shortName = (name: string) => name.replace(/^Chapter[^_]+_/i, '').replace(/(_H)?_MAINSEQ$/i, '').replace(/^Act(\d+)_Sec(\d+)_/i, 'A$1 S$2 · ')
@@ -492,8 +534,9 @@ function groupName(name: string, t: (th: string, en: string) => string) {
 
 const labelWidth = 190, rowHeight = 24
 
-function Lanes({ player, time, seek, remember, refresh, extra, audio }: {
-  player: SequencePlayer; time: number; seek: (time: number) => void; remember: () => void; refresh: () => void; extra: Lane[]; audio: CuePlayer | null
+function Lanes({ player, clock, listeners, onDirty, seek, remember, refresh, extra, audio }: {
+  player: SequencePlayer; clock: { time: number }; listeners: Set<() => void>; onDirty: () => void
+  seek: (time: number) => void; remember: () => void; refresh: () => void; extra: Lane[]; audio: CuePlayer | null
 }) {
   const { t } = useLang()
   const { start, end } = player.root.sequence, length = Math.max(0.1, end - start)
@@ -502,6 +545,8 @@ function Lanes({ player, time, seek, remember, refresh, extra, audio }: {
   const lanes = useMemo(() => [...extra, ...base], [extraKey, base])
   const [zoom, setZoom] = useState(() => Math.max(1, Math.min(200, 800 / length)))
   const scroller = useRef<HTMLDivElement>(null)
+  const playheadRef = useRef<HTMLDivElement>(null)
+  const sliderRef = useRef<HTMLDivElement>(null)
   const rows = useVirtualizer({ count: lanes.length, getScrollElement: () => scroller.current, estimateSize: () => rowHeight, overscan: 10 })
   const zoomBy = (factor: number, anchor: number) => setZoom((z) => {
     const next = Math.max(0.5, Math.min(1000, z * factor)), el = scroller.current
@@ -525,10 +570,20 @@ function Lanes({ player, time, seek, remember, refresh, extra, audio }: {
   }
   const width = length * zoom
   const step = [0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60, 300].find((s) => s * zoom >= 60) ?? 600
-  const x = (time - start) * zoom
+  useEffect(() => {
+    const sync = () => {
+      const x = (clock.time - start) * zoom
+      if (playheadRef.current) playheadRef.current.style.left = `${labelWidth + x}px`
+      if (sliderRef.current) sliderRef.current.setAttribute('aria-valuenow', String(clock.time))
+    }
+    sync()
+    listeners.add(sync)
+    return () => { listeners.delete(sync) }
+  }, [clock, listeners, start, zoom])
   const toggle = (id: string) => {
     remember()
     if (!player.hidden.delete(id)) player.hidden.add(id)
+    onDirty()
     refresh()
   }
   return (
@@ -538,14 +593,14 @@ function Lanes({ player, time, seek, remember, refresh, extra, audio }: {
         <div className="relative" style={{ width: labelWidth + width + 40, height: rows.getTotalSize() + 24 }}>
           <div className="sticky top-0 z-20 flex h-6 bg-[#1f1f23]">
             <div className="sticky left-0 z-10 shrink-0 bg-[#1f1f23]" style={{ width: labelWidth }} />
-            <div role="slider" aria-label={t('เวลา', 'Time')} aria-valuenow={time} aria-valuemin={start} aria-valuemax={end} tabIndex={0} className="relative cursor-ew-resize touch-none" style={{ width }} onPointerDown={(e) => { remember(); scrub(e) }} onPointerMove={scrub}
-              onKeyDown={(e) => { const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (d) { e.preventDefault(); seek(time + d / (player.root.sequence.fps || 30)) } }}>
+            <div ref={sliderRef} role="slider" aria-label={t('เวลา', 'Time')} aria-valuenow={clock.time} aria-valuemin={start} aria-valuemax={end} tabIndex={0} className="relative cursor-ew-resize touch-none" style={{ width }} onPointerDown={(e) => { remember(); scrub(e) }} onPointerMove={scrub}
+              onKeyDown={(e) => { const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (d) { e.preventDefault(); seek(clock.time + d / (player.root.sequence.fps || 30)) } }}>
               {Array.from({ length: Math.min(2000, Math.floor(length / step) + 1) }, (_, i) => (
                 <span key={i} className="absolute top-0 h-full border-l border-white/10 pl-1 font-mono text-[10px] leading-6 text-neutral-500" style={{ left: i * step * zoom }}>{+(start + i * step).toFixed(2)}</span>
               ))}
             </div>
           </div>
-          <div className="pointer-events-none absolute top-0 bottom-0 z-[15] w-px bg-rose-400" style={{ left: labelWidth + x }} />
+          <div ref={playheadRef} className="pointer-events-none absolute top-0 bottom-0 z-[15] w-px bg-rose-400" style={{ left: labelWidth + (clock.time - start) * zoom }} />
           {rows.getVirtualItems().map((row) => {
             const lane = lanes[row.index], hidden = (!!lane.binding && player.hidden.has(lane.binding)) || (!!lane.sound && !!audio?.muted.has(lane.sound))
             return (

@@ -30,13 +30,16 @@ internal sealed class TimelineCatalog(MediaService media, AudioService audio)
     private volatile SceneMap? _map;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, TimelineSound?> _sound = new(StringComparer.OrdinalIgnoreCase);
     private volatile bool _ready;
+    private volatile List<TimelineEntry>? _cachedEntries;
+    private SceneMap? _cachedForMap;
+    private bool _cachedForReady;
 
     /// <param name="role"><c>scene</c>, <c>part</c>, <c>other</c>, or empty for all.</param>
     /// <param name="sound"><c>voice</c>, <c>sound</c>, <c>music</c> or <c>none</c>: scenes with that kind (or with none).</param>
     public TimelinePage Page(string? q, string? group, string? role, string? sound, int offset, int limit)
     {
         Start();
-        var all = Entries();
+        var (all, ready) = EntriesSnapshot();
         var groups = all.GroupBy(e => e.Group, StringComparer.OrdinalIgnoreCase)
             .Select(g => new TimelineGroup(g.Key, g.Count(e => e.Role == "scene"), g.Count())).OrderBy(g => g.Name, StringComparer.OrdinalIgnoreCase).ToArray();
         var items = all.Where(e => (string.IsNullOrEmpty(q) || e.Path.Contains(q, StringComparison.OrdinalIgnoreCase))
@@ -44,7 +47,7 @@ internal sealed class TimelineCatalog(MediaService media, AudioService audio)
                                    && (string.IsNullOrEmpty(role) || e.Role == role)
                                    && HasSound(e, sound)).ToArray();
         var listed = new HashSet<string>(all.Select(e => e.Path), StringComparer.OrdinalIgnoreCase);
-        return new TimelinePage(_ready, audio.Scenes.Count(x => !listed.Contains(x)), items.Length, groups, items.Skip(offset).Take(limit).ToArray());
+        return new TimelinePage(ready, audio.Scenes.Count(x => !listed.Contains(x)), items.Length, groups, items.Skip(offset).Take(limit).ToArray());
     }
 
     /// <summary>The scene and time where a clip plays, once the scenes have been walked.</summary>
@@ -64,10 +67,14 @@ internal sealed class TimelineCatalog(MediaService media, AudioService audio)
         _ => true,
     };
 
-    private List<TimelineEntry> Entries()
+    private (List<TimelineEntry> Entries, bool Ready) EntriesSnapshot()
     {
-        var scenes = new HashSet<string>(audio.Scenes, StringComparer.OrdinalIgnoreCase);
+        var ready = _ready;
         var map = _map;
+        if (_cachedEntries is { } cached && ReferenceEquals(_cachedForMap, map) && _cachedForReady == ready)
+            return (cached, ready);
+
+        var scenes = new HashSet<string>(audio.Scenes, StringComparer.OrdinalIgnoreCase);
         var list = new List<TimelineEntry>();
         foreach (var s in media.Sequences(null, 0, int.MaxValue).Items)
         {
@@ -79,7 +86,11 @@ internal sealed class TimelineCatalog(MediaService media, AudioService audio)
                 role == "scene" ? _sound.GetValueOrDefault(s.Path) : null));
         }
         // Scenes first, then parts next to each other, then the rest; each by path.
-        return list.OrderBy(e => e.Role switch { "scene" => 0, "part" => 1, _ => 2 }).ThenBy(e => e.Path, StringComparer.OrdinalIgnoreCase).ToList();
+        var sorted = list.OrderBy(e => e.Role switch { "scene" => 0, "part" => 1, _ => 2 }).ThenBy(e => e.Path, StringComparer.OrdinalIgnoreCase).ToList();
+        _cachedForMap = map;
+        _cachedForReady = ready;
+        _cachedEntries = sorted;
+        return (sorted, ready);
     }
 
     private void Start()
@@ -92,18 +103,30 @@ internal sealed class TimelineCatalog(MediaService media, AudioService audio)
         var scenes = audio.Scenes.ToArray();
         try { _map = media.MapScenes(scenes); }
         catch (Exception e) when (e is not OutOfMemoryException) { _map = new SceneMap([], []); }
+        var key = "timeline-sound-v2:" + string.Join("|", scenes.Order(StringComparer.OrdinalIgnoreCase));
+        Dictionary<string, TimelineSound?> sounds;
+        try { sounds = media.CachedIndexJson(key, () => ComputeSounds(scenes)); }
+        catch (Exception e) when (e is not OutOfMemoryException) { sounds = ComputeSounds(scenes); }
+        foreach (var (scene, s) in sounds) _sound[scene] = s;
+        media.ClearInMemoryCaches();
+        _ready = true;
+    }
+
+    private Dictionary<string, TimelineSound?> ComputeSounds(string[] scenes)
+    {
         var readable = new HashSet<string>(media.Sequences(null, 0, int.MaxValue).Items.Select(s => s.Path), StringComparer.OrdinalIgnoreCase);
+        var result = new Dictionary<string, TimelineSound?>(StringComparer.OrdinalIgnoreCase);
         foreach (var scene in scenes.Where(readable.Contains))
         {
             try
             {
                 var (start, fps, events) = media.SequenceEvents(scene);
-                var cues = audio.SequenceCues(scene, events.Select(e => new SequenceEvent(e.Time, e.Id)).ToArray(), start, fps, null, null).Cues;
-                _sound[scene] = new TimelineSound(cues.Count(c => c.Kind == "voice"), cues.Count(c => c.Kind == "sound"), cues.Count(c => c.Kind == "music"),
+                var cues = audio.SequenceCues(scene, events.Select(e => new SequenceEvent(e.Time, e.Id)).ToArray(), start, fps, null, null, resolveTextAndDiagnostics: false).Cues;
+                result[scene] = new TimelineSound(cues.Count(c => c.Kind == "voice"), cues.Count(c => c.Kind == "sound"), cues.Count(c => c.Kind == "music"),
                     cues.Count(c => !c.Readable));
             }
-            catch (Exception e) when (e is not OutOfMemoryException) { _sound[scene] = null; }
+            catch (Exception e) when (e is not OutOfMemoryException) { result[scene] = null; }
         }
-        _ready = true;
+        return result;
     }
 }

@@ -45,7 +45,8 @@ public sealed record SettingsView(
     string GameDir = "",
     bool AutoProcessOnLaunch = true,
     bool AutoExtractAllOnLaunch = false,
-    int MaxConcurrency = 0);
+    int MaxConcurrency = 0,
+    string AudioDecoder = "");
 
 public sealed record SettingsUpdate(
     string? Language = null,
@@ -54,7 +55,8 @@ public sealed record SettingsUpdate(
     string? GameDir = null,
     bool? AutoProcessOnLaunch = null,
     bool? AutoExtractAllOnLaunch = null,
-    int? MaxConcurrency = null);
+    int? MaxConcurrency = null,
+    string? AudioDecoder = null);
 
 /// <summary>What the first-run screen shows. The key itself is never sent back, only whether one is set.</summary>
 public sealed record SetupView(string GameDir, bool GameFound, bool KeySet, string KeyFrom, string AudioDecoder, bool DecoderFound);
@@ -180,7 +182,7 @@ public sealed class DeducerSettings
         File.WriteAllText(settings._file, json.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
     }
 
-    public SettingsView View() => new(Language, OutputDir, CacheDir, FolderSize(CacheDir), GameDir, AutoProcessOnLaunch, AutoExtractAllOnLaunch, MaxConcurrency);
+    public SettingsView View() => new(Language, OutputDir, CacheDir, FolderSize(CacheDir), GameDir, AutoProcessOnLaunch, AutoExtractAllOnLaunch, MaxConcurrency, AudioDecoder ?? "");
 
     /// <summary>Changes the user-facing settings and keeps every other value in the file as it is.</summary>
     public SettingsView Update(SettingsUpdate change)
@@ -214,6 +216,15 @@ public sealed class DeducerSettings
             nextGameDir);
         GameDir = nextGameDir;
         GameDirSource = nextSource;
+
+        if (change.AudioDecoder != null)
+        {
+            var decoder = change.AudioDecoder.Trim().Trim('"');
+            if (decoder != "" && !File.Exists(decoder))
+                throw new ConfigException("vgmstream-cli.exe was not found at that path");
+            AudioDecoder = FindDecoder(NonEmpty(decoder), Text(json, "key_from"));
+            json["audio_decoder"] = decoder;
+        }
 
         if (change.Language != null) json["language"] = Language;
         if (change.OutputDir != null) json["output_dir"] = change.OutputDir;

@@ -15,7 +15,7 @@ public sealed class WemDecoder
     private static readonly TimeSpan Limit = TimeSpan.FromSeconds(30);
     // A timeline asks for every line at once; a few decoders at a time keep the machine responsive.
     private readonly SemaphoreSlim _slots = new(Math.Clamp(Environment.ProcessorCount, 3, 6));
-    private readonly string? _exe;
+    private volatile string? _exe;
     private readonly string _folder;
 
     public WemDecoder(string? exe, string cacheDir)
@@ -25,6 +25,9 @@ public sealed class WemDecoder
     }
 
     public bool Available => _exe != null;
+
+    /// <summary>Updates the decoder executable path at runtime after a settings change.</summary>
+    public void SetExecutable(string? exe) => _exe = exe;
 
     /// <summary>Deletes the decoded files; returns the bytes freed.</summary>
     public long Clear()

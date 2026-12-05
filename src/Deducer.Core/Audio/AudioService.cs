@@ -54,10 +54,15 @@ public sealed class AudioService(GameLibrary library, TableService tables, WemDe
     private Dictionary<long, string>? _audioData;
     private Dictionary<string, List<long>>? _sequenceConfigs;
     private Dictionary<(long Plot, string Variant, string Lang), string>? _plotMedia;
+    private Dictionary<(long Plot, string Lang), string>? _heroVariants;
     private Dictionary<long, List<(string Prefix, string Suffix)>>? _bySequence;
     private Dictionary<string, List<(string Prefix, string Suffix)>>? _byVideo;
     private readonly ConcurrentDictionary<string, Dictionary<long, string>> _texts = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _gate = new();
+
+    public void SetDecoder(string? exe) => decoder.SetExecutable(exe);
+
+    public void ClearInMemoryCaches() => _texts.Clear();
 
     public bool CanDecode => decoder.Available;
     public long ClearCache() => decoder.Clear();
@@ -112,7 +117,7 @@ public sealed class AudioService(GameLibrary library, TableService tables, WemDe
     /// <summary>Sequences the game plays by id (<c>DT_SPSequenceConfig</c>), as game file paths.</summary>
     public IReadOnlyCollection<string> Scenes => SequenceConfigs().Keys;
 
-    public CueSheet SequenceCues(string sequenceFile, IReadOnlyList<SequenceEvent> events, double start, double fps, string? voice, string? textLang)
+    public CueSheet SequenceCues(string sequenceFile, IReadOnlyList<SequenceEvent> events, double start, double fps, string? voice, string? textLang, bool resolveTextAndDiagnostics = true)
     {
         var ids = SequenceConfigs().GetValueOrDefault(sequenceFile) ?? [];
         var candidates = ids.SelectMany(id => BySequence().GetValueOrDefault(id) ?? []).Distinct().ToList();
@@ -120,7 +125,7 @@ public sealed class AudioService(GameLibrary library, TableService tables, WemDe
         // Several graphs can name one sequence; the one whose keys the sequence fires is the one that plays.
         var best = candidates.OrderByDescending(c => Rows(c, "nodetable").Count(n => Key(n) is { } k && known.Contains(k)))
             .ThenByDescending(c => Rows(c, "audio").Count).Select(c => ((string, string)?)c).FirstOrDefault();
-        return Build(best, candidates, events, start, fps, voice, textLang);
+        return Build(best, candidates, events, start, fps, voice, textLang, resolveTextAndDiagnostics);
     }
 
     /// <summary>Voices of a cutscene video, which itself has none.</summary>
@@ -131,7 +136,7 @@ public sealed class AudioService(GameLibrary library, TableService tables, WemDe
     }
 
     private CueSheet Build((string Prefix, string Suffix)? graph, List<(string Prefix, string Suffix)> candidates, IReadOnlyList<SequenceEvent> events,
-        double start, double fps, string? voice, string? textLang)
+        double start, double fps, string? voice, string? textLang, bool resolveTextAndDiagnostics = true)
     {
         var lang = Voices.FirstOrDefault(v => v.Equals(voice, StringComparison.OrdinalIgnoreCase)) ?? Voices.FirstOrDefault(v => v == "English") ?? Voices.FirstOrDefault() ?? "";
         var names = candidates.Select(c => c.Prefix + c.Suffix).ToArray();
@@ -187,9 +192,10 @@ public sealed class AudioService(GameLibrary library, TableService tables, WemDe
                 var duration = at >= 0 && at < lengths.Length ? lengths[at] : Num(c, "ContentTime") ?? 0;
                 // The `_h` tables are the other lead's take; their files sit in a per-hero folder.
                 var file = VoiceFile((long)p, g.Suffix != "" ? HeroVariant((long)p, lang) : "", lang);
-                var text = Num(texts.GetValueOrDefault((long)(Num(c, "TextID") ?? -1)), "Text") is { } textId ? TextOf((long)textId, textLang) : null;
+                var text = resolveTextAndDiagnostics && textLang != null && Num(texts.GetValueOrDefault((long)(Num(c, "TextID") ?? -1)), "Text") is { } textId
+                    ? TextOf((long)textId, textLang) : null;
                 var voicePath = file ?? ExpectedVoice((long)p, lang);
-                var voiceReason = file == null && voicePath != null ? diagnoseMissing?.Invoke(voicePath) : null;
+                var voiceReason = resolveTextAndDiagnostics && file == null && voicePath != null ? diagnoseMissing?.Invoke(voicePath) : null;
                 cues.Add(new AudioCue(w.Time, duration, "voice", $"{(long)p}", text, voicePath, file != null, false, w.How,
                     Status: file != null ? "PAYLOAD_READABLE" : (voiceReason != null ? "KNOWN_OR_LOCKED" : "KEY_MISSING"), Container: null, Reason: voiceReason));
             }
@@ -249,8 +255,11 @@ public sealed class AudioService(GameLibrary library, TableService tables, WemDe
         return path != null && library.Files.ContainsKey(path) ? library.Get(path).Path : null;
     }
 
-    private string HeroVariant(long plot, string lang) =>
-        PlotMedia().Keys.FirstOrDefault(k => k.Plot == plot && k.Lang.Equals(lang, StringComparison.OrdinalIgnoreCase) && k.Variant != "").Variant ?? "";
+    private string HeroVariant(long plot, string lang)
+    {
+        PlotMedia();
+        return _heroVariants!.GetValueOrDefault((plot, lang.ToLowerInvariant()), "");
+    }
 
     private string? ExpectedVoice(long plot, string lang) => PlotMedia().GetValueOrDefault((plot, "", "")) is { } name ? VoiceRoot + lang + "/" + name : null;
 
@@ -323,13 +332,19 @@ public sealed class AudioService(GameLibrary library, TableService tables, WemDe
     private Dictionary<(long Plot, string Variant, string Lang), string> PlotMedia() => Once(ref _plotMedia, () =>
     {
         var result = new Dictionary<(long Plot, string Variant, string Lang), string>();
+        var variants = new Dictionary<(long Plot, string Lang), string>();
         foreach (var file in library.Sorted.Where(f => f.Ext == "uasset" && f.Path.Contains("/AudioPlotLanguage/", StringComparison.OrdinalIgnoreCase)))
         {
             var folders = file.Path.Split('/')[..^1];
             var (variant, lang) = folders.Length >= 2 && Voices.Contains(folders[^1], StringComparer.OrdinalIgnoreCase) ? (folders[^2], folders[^1]) : ("", "");
             foreach (var (_, row) in Rows(file.Path))
-                if (row["PlotID"]?.Value<long>() is { } plot && row["MediaName"]?.ToString() is { Length: > 0 } media) result[(plot, variant, lang)] = media;
+                if (row["PlotID"]?.Value<long>() is { } plot && row["MediaName"]?.ToString() is { Length: > 0 } media)
+                {
+                    result[(plot, variant, lang)] = media;
+                    if (variant != "") variants.TryAdd((plot, lang.ToLowerInvariant()), variant);
+                }
         }
+        _heroVariants = variants;
         return result;
     });
 

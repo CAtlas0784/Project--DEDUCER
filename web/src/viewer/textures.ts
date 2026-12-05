@@ -6,6 +6,8 @@ import { Container, type TextureJson } from './binary'
 export class TextureStore {
   private items = new Map<string, Promise<THREE.Texture | null>>()
   private disposed = false
+  private active = 0
+  private queue: (() => void)[] = []
   readonly failed = new Map<string, string>()
   private renderer: THREE.WebGLRenderer
   private maxSize: number
@@ -15,10 +17,17 @@ export class TextureStore {
     this.maxSize = maxSize
   }
 
+  private async gate<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.active >= 6) await new Promise<void>((r) => this.queue.push(r))
+    this.active++
+    try { return await fn() }
+    finally { this.active--; this.queue.shift()?.() }
+  }
+
   load(path: string, srgb: boolean) {
     const key = `${path}|${srgb}`
     let item = this.items.get(key)
-    if (!item) this.items.set(key, (item = this.fetch(path, srgb)))
+    if (!item) this.items.set(key, (item = this.gate(() => (this.disposed ? Promise.resolve(null) : this.fetch(path, srgb)))))
     return item
   }
 
@@ -31,6 +40,10 @@ export class TextureStore {
       texture.needsUpdate = true
       if (this.disposed) { texture.dispose(); return null }
       this.renderer.initTexture(texture)
+      // Mipmaps are on the GPU now; drop CPU slices so they stop pinning the DTEX ArrayBuffer.
+      for (const mip of texture.mipmaps as { data?: Uint8Array }[]) mip.data = undefined
+      const image = texture.image as { data?: unknown } | undefined
+      if (image && 'data' in image) image.data = undefined
       return texture
     } catch (error) {
       this.failed.set(path, error instanceof Error ? error.message : String(error))
@@ -76,6 +89,7 @@ export class TextureStore {
 
   dispose() {
     this.disposed = true
+    while (this.queue.length) this.queue.shift()?.()
     for (const item of this.items.values()) item.then((t) => t?.dispose())
     this.items.clear()
   }
