@@ -1,21 +1,23 @@
 import { memo, useEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { AudioLines, Eye, EyeOff, Loader2, Lock, Mic, Music, Maximize2, Minimize2, Pause, Play, Redo2, SkipBack, Undo2, Video, Volume2, VolumeX } from 'lucide-react'
+import { AudioLines, Eye, EyeOff, Globe, Loader2, Lock, Mic, Music, Maximize2, Minimize2, Pause, Play, Redo2, SkipBack, Undo2, Video, Volume2, VolumeX } from 'lucide-react'
 import { Vector3 } from 'three'
 import type { PageProps } from '@/App'
-import { get, type CueSheet, type Section, type Sequence } from '@/lib/api'
+import { get, type CueSheet, type Section, type Sequence, type SequenceEnvironmentInfo } from '@/lib/api'
 import { go, useDebounced, usePaged } from '@/lib/hooks'
 import { useLang } from '@/lib/lang'
 import { baseName, clock, cn, errorText, stem } from '@/lib/util'
 import { Badge, Button, Count, ListRow, Note, PagedList, Panel, SearchBox, Select, Spinner } from '@/ui'
 import { CameraBar, spots } from './models/CameraBar'
 import { ExportVideo } from './TimelineExport'
+import { TimelineEnvPanel, type TimelineEnvLayers, type TimelineVfxFilter } from './TimelineEnvPanel'
 import { CuePlayer, voiceKey, type CueKind } from '@/viewer/audio'
 import { SoundKinds } from './SoundKinds'
 import { cameraKey, typing } from '@/viewer/navigator'
 import { SequencePlayer, type Level } from '@/viewer/sequence'
 import { TextureStore } from '@/viewer/textures'
 import { Viewport } from '@/viewer/viewport'
+import { WorldSceneStreamer, type WorldStreamStats } from '@/viewer/world'
 
 type Snapshot = { time: number; hidden: string[] }
 type TimelineSound = { voice: number; sound: number; music: number; locked: number }
@@ -26,7 +28,7 @@ type Lane = { key: string; label: string; type: string; depth: number; bars: Bar
 
 const colors: Record<string, string> = {
   voice: 'bg-pink-500/50', sound: 'bg-lime-500/40', music: 'bg-indigo-400/40',
-  animation: 'bg-emerald-500/50', transform: 'bg-sky-500/50', cameraCut: 'bg-amber-500/50', shot: 'bg-violet-500/50', visibility: 'bg-rose-500/40', float: 'bg-teal-500/40', attach: 'bg-orange-500/40',
+  animation: 'bg-emerald-500/50', transform: 'bg-sky-500/50', cameraCut: 'bg-amber-500/50', shot: 'bg-violet-500/50', visibility: 'bg-rose-500/40', float: 'bg-teal-500/40', attach: 'bg-orange-500/40', vfx: 'bg-amber-400/50',
 }
 const played = new Set(Object.keys(colors))
 
@@ -94,6 +96,15 @@ export default function Timeline({ params }: PageProps) {
   const [sheet, setSheet] = useState<CueSheet | null>(null)
   const [soundError, setSoundError] = useState('')
   const [voice, setVoice] = useState(() => localStorage.getItem(voiceKey) ?? 'English')
+  const [showEnv, setShowEnv] = useState(false)
+  const [envInfo, setEnvInfo] = useState<SequenceEnvironmentInfo | null>(null)
+  const [manualMapPath, setManualMapPath] = useState('')
+  const [envLayers, setEnvLayers] = useState<TimelineEnvLayers>({ terrain: true, buildings: true, props: true, vegetation: true, other: true, atmosphere: true })
+  const [envStats, setEnvStats] = useState<WorldStreamStats | null>(null)
+  const [vfxFilter, setVfxFilter] = useState<TimelineVfxFilter>({ show: true, character: true, environment: true, particles: true })
+  const envStreamerRef = useRef<WorldSceneStreamer | null>(null)
+  const envTexturesRef = useRef<TextureStore | null>(null)
+  const envLoadedMapRef = useRef('')
 
   useEffect(() => {
     const player = (audio.current = new CuePlayer())
@@ -123,10 +134,65 @@ export default function Timeline({ params }: PageProps) {
   useEffect(() => {
     const v = (viewport.current = new Viewport(host.current!))
     return () => {
+      envStreamerRef.current?.dispose()
+      envStreamerRef.current = null
+      envTexturesRef.current?.dispose()
+      envTexturesRef.current = null
       v.dispose()
       viewport.current = null
     }
   }, [])
+
+  // Resolve real Game Environment metadata for the selected sequence
+  useEffect(() => {
+    setEnvInfo(null)
+    setManualMapPath('')
+    setEnvStats(null)
+    envLoadedMapRef.current = ''
+    if (envStreamerRef.current) envStreamerRef.current.root.visible = false
+    if (!path) return
+    const abort = new AbortController()
+    get<SequenceEnvironmentInfo>('sequence/environment', { path }, abort.signal)
+      .then((info) => { if (!abort.signal.aborted) setEnvInfo(info) })
+      .catch(() => {})
+    return () => abort.abort()
+  }, [path])
+
+  // Lazily stream & display the real Game Environment without interrupting playback or audio
+  const effectiveEnvMap = manualMapPath || envInfo?.primaryMapPath || ''
+  useEffect(() => {
+    const v = viewport.current
+    if (!v) return
+    v.setLighting(showEnv && envLayers.atmosphere ? 'outdoor' : 'studio')
+    if (!showEnv || !effectiveEnvMap) {
+      if (envStreamerRef.current) envStreamerRef.current.root.visible = false
+      return
+    }
+    envTexturesRef.current ??= new TextureStore(v.renderer, 512)
+    if (!envStreamerRef.current) {
+      const streamer = new WorldSceneStreamer(envTexturesRef.current, (st) => setEnvStats(st))
+      v.scene.add(streamer.root)
+      envStreamerRef.current = streamer
+    }
+    const streamer = envStreamerRef.current
+    streamer.root.visible = true
+    streamer.layers.terrain.visible = envLayers.terrain
+    streamer.layers.buildings.visible = envLayers.buildings
+    streamer.layers.props.visible = envLayers.props
+    streamer.layers.vegetation.visible = envLayers.vegetation
+    streamer.layers.other.visible = envLayers.other
+    if (envLoadedMapRef.current !== effectiveEnvMap) {
+      envLoadedMapRef.current = effectiveEnvMap
+      const center = envInfo?.stageBounds?.center ?? envInfo?.cameraFocus
+      const stageCenter: [number, number, number] | null = center && center.length >= 3 ? [center[0], center[1], center[2]] : null
+      void streamer.loadMap(effectiveEnvMap, {
+        stageCenter,
+        recommendedCells: envInfo?.selectedCells ?? null,
+        maxInitialDetailCells: 10,
+        maxSublevels: 24,
+      })
+    }
+  }, [showEnv, effectiveEnvMap, envLayers, envInfo])
 
   useEffect(() => {
     const v = viewport.current
@@ -155,7 +221,7 @@ export default function Timeline({ params }: PageProps) {
         // Pre-compile shaders for every shot and actor up front so camera cuts do not hitch during playback.
         p.revealAll()
         await v.show(p.group)
-        p.evaluate(Math.min(c.time, sequence.end - 1e-4))
+        p.evaluate(Math.min(c.time, sequence.end - 1e-4), v.activeCamera ?? v.camera)
         abort.signal.throwIfAborted()
         // The whole set can be 100 m wide with parked props, so start at the game camera or at one character.
         v.setRange(0.03, 3000)
@@ -184,7 +250,7 @@ export default function Timeline({ params }: PageProps) {
           }
           if (c.playing || stopped || evalDirty.current || c.time !== lastTime) {
             // The last section ends at `end`, so stay just inside it.
-            p.evaluate(Math.min(c.time, sequence.end - 1e-4))
+            p.evaluate(Math.min(c.time, sequence.end - 1e-4), v.activeCamera ?? v.camera)
             lastTime = c.time
             evalDirty.current = false
             if (clockTextRef.current) clockTextRef.current.textContent = `${clock(c.time)} / ${clock(sequence.end)} · ${Math.round(c.time * sequence.fps)}`
@@ -355,6 +421,7 @@ export default function Timeline({ params }: PageProps) {
               <Button title={t('ย้อนกลับ (Ctrl+Z)', 'Undo (Ctrl+Z)')} icon={<Undo2 />} disabled={!history.current.past.length} onClick={undo} />
               <Button title={t('ทำซ้ำ (Ctrl+Y)', 'Redo (Ctrl+Y)')} icon={<Redo2 />} disabled={!history.current.future.length} onClick={redo} />
               <Button active={c.gameCamera} icon={<Video />} onClick={() => { if (c.gameCamera) free(); else c.gameCamera = true; refresh() }}>{c.gameCamera ? t('กล้องเกม', 'Game camera') : t('กล้องอิสระ', 'Free camera')}</Button>
+              <Button active={showEnv} icon={<Globe />} onClick={() => setShowEnv((v) => !v)}>{t('ฉากเกมจริง', 'Game Environment')}</Button>
               <Button active={wide} title={t('ขยายภาพ (X)', 'Large picture (X)')} icon={wide ? <Minimize2 /> : <Maximize2 />} onClick={() => setWide(!wide)}>{wide ? t('ย่อภาพ', 'Smaller') : t('ขยายภาพ', 'Larger')}</Button>
               {sheet && sheet.cues.length > 0 && (
                 <>
@@ -375,7 +442,24 @@ export default function Timeline({ params }: PageProps) {
         )}
       </div>
       {player && !wide && (
-        <Panel className="w-60 shrink-0">
+        <Panel className="w-68 shrink-0">
+          <TimelineEnvPanel
+            envInfo={envInfo}
+            showEnv={showEnv}
+            onToggleEnv={setShowEnv}
+            manualMapPath={manualMapPath}
+            onManualMap={setManualMapPath}
+            layers={envLayers}
+            onLayerChange={setEnvLayers}
+            envStats={envStats}
+            vfxFilter={vfxFilter}
+            onVfxFilter={(next) => {
+              setVfxFilter(next)
+              player.vfxFilter = next
+              evalDirty.current = true
+            }}
+            vfxSystems={player.activeVfx()}
+          />
           <SoundSummary sheet={sheet} error={soundError} />
           <span className="font-semibold">{t('ไฟล์ที่ขาด', 'Missing files')} <Count value={player.missing.length} /></span>
           <div className="min-h-0 flex-1 overflow-y-auto">

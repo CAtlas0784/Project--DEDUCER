@@ -1,8 +1,10 @@
 import * as THREE from 'three'
-import { get, getBinary, type Binding, type CharacterInfo, type Key, type Section, type Sequence } from '@/lib/api'
+import { get, getBinary, type Binding, type CharacterInfo, type Key, type NiagaraVfxSystemData, type Section, type Sequence } from '@/lib/api'
 import { Character, loadModel, type ModelFile } from './character'
 import { parseClip, type Clip } from './clip'
+import { tickAnimatedMaterials } from './material'
 import type { TextureStore } from './textures'
+import { NiagaraVfxGroup } from './vfx'
 
 const asNumber = (v: number | boolean) => Number(v)
 
@@ -82,7 +84,8 @@ const cameraTurn = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 
 type FloatSampler = { kind: 'fov' | 'focal' | 'other'; sections: Section[] }
 type Actor = {
   binding: Binding; object: THREE.Group; character: Character | null; charKey: string | null; camera: THREE.PerspectiveCamera | null
-  transform: Section[]; animation: Section[]; visibility: Section[]; attach: Section[]; floats: FloatSampler[]
+  vfxGroup: NiagaraVfxGroup | null; vfxPath: string | null; isCharacterEffect: boolean
+  transform: Section[]; animation: Section[]; visibility: Section[]; attach: Section[]; vfx: Section[]; floats: FloatSampler[]
 }
 type ActorSpec = { actor: Actor; key: string; modelPath: string; assemble: boolean; interval: [number, number] }
 type PoolEntry = { all: Character[]; free: Character[] }
@@ -176,13 +179,30 @@ export class SequencePlayer {
       const level: Level = { sequence: seq, actors: new Map(), cuts: [], shots: [], group: new THREE.Group() }
       parent.add(level.group)
       for (const binding of seq.bindings) {
-        const actor: Actor = { binding, object: new THREE.Group(), character: null, charKey: null, camera: null, transform: [], animation: [], visibility: [], attach: [], floats: [] }
+        const actor: Actor = {
+          binding,
+          object: new THREE.Group(),
+          character: null,
+          charKey: null,
+          camera: null,
+          vfxGroup: null,
+          vfxPath: binding.kind === 'vfx' ? (binding.model ?? null) : null,
+          isCharacterEffect: !!binding.parent || (binding.model?.toLowerCase().includes('/char/') ?? false),
+          transform: [],
+          animation: [],
+          visibility: [],
+          attach: [],
+          vfx: [],
+          floats: [],
+        }
         level.actors.set(binding.id, actor)
         level.group.add(actor.object)
         if (binding.kind === 'camera') {
           actor.camera = new THREE.PerspectiveCamera(40, 16 / 9, 0.02, 5000)
           actor.camera.quaternion.copy(cameraTurn)
           actor.object.add(actor.camera)
+        } else if (binding.kind === 'vfx') {
+          // Loaded lazily in the asset pass below
         } else if (binding.model && !binding.model.toLowerCase().endsWith('.umap')) {
           const assemble = binding.assemble !== false
           specs.push({ actor, key: `${assemble ? 'a' : 'r'}:${binding.model}`, modelPath: binding.model, assemble, interval: range })
@@ -214,7 +234,13 @@ export class SequencePlayer {
               }).finally(tick))
             }
           }
-        } else if (actor && (t.type === 'transform' || t.type === 'animation' || t.type === 'visibility' || t.type === 'attach')) actor[t.type].push(...t.sections)
+        } else if (actor && (t.type === 'transform' || t.type === 'animation' || t.type === 'visibility' || t.type === 'attach' || t.type === 'vfx')) {
+          actor[t.type].push(...t.sections)
+          if (t.type === 'vfx' && !actor.vfxPath) {
+            const firstVfx = t.sections.find((s) => s.vfx)?.vfx
+            if (firstVfx) actor.vfxPath = firstVfx
+          }
+        }
         else if (actor && t.type === 'float') {
           const name = t.name.toLowerCase().replace(/[^a-z]/g, '')
           const kind = name.includes('fieldofview') || name === 'fov' ? 'fov' : name.includes('focallength') ? 'focal' : 'other'
@@ -266,6 +292,26 @@ export class SequencePlayer {
         }
         this.charPool.set(key, { all: pool, free: [...pool] })
         for (const s of group) s.actor.charKey = key
+      }).finally(tick))
+    }
+    const vfxActors: Actor[] = []
+    const collectVfx = (lv: Level) => {
+      for (const a of lv.actors.values()) if (a.vfxPath) vfxActors.push(a)
+      for (const s of lv.shots) if (s.level) collectVfx(s.level)
+    }
+    collectVfx(this.root)
+    for (const a of vfxActors) {
+      jobs.push(assetRun(async () => {
+        try {
+          const vfx = await NiagaraVfxGroup.load(a.vfxPath!, this.textures, this.signal)
+          if (vfx) {
+            a.vfxGroup = vfx
+            a.isCharacterEffect ||= vfx.isCharacterEffect
+            a.object.add(vfx.group)
+          }
+        } catch {
+          // Optional VFX failure must not block sequence playback
+        }
       }).finally(tick))
     }
     await Promise.all(jobs)
@@ -343,7 +389,32 @@ export class SequencePlayer {
     }
   }
 
-  evaluate(time: number) {
+  vfxFilter = { show: true, character: true, environment: true, particles: true }
+  private activeCameraRef?: THREE.Camera
+
+  activeVfx(): { data: NiagaraVfxSystemData; attachSocket?: string | null; visible: boolean; isCharacter: boolean }[] {
+    const out: { data: NiagaraVfxSystemData; attachSocket?: string | null; visible: boolean; isCharacter: boolean }[] = []
+    const walk = (lv: Level | undefined) => {
+      if (!lv) return
+      for (const a of lv.actors.values()) {
+        if (a.vfxGroup) {
+          out.push({
+            data: a.vfxGroup.data,
+            attachSocket: a.vfxGroup.attachSocket,
+            visible: a.vfxGroup.group.visible,
+            isCharacter: a.isCharacterEffect,
+          })
+        }
+      }
+      for (const s of lv.shots) if (s.level) walk(s.level)
+    }
+    walk(this.root)
+    return out
+  }
+
+  evaluate(time: number, camera?: THREE.Camera) {
+    this.activeCameraRef = camera ?? this.activeCameraRef
+    tickAnimatedMaterials(time)
     if (this.showingPreviewPool) {
       this.showingPreviewPool = false
       for (const pool of this.charPool.values()) pool.all[0]?.group.removeFromParent()
@@ -416,11 +487,28 @@ export class SequencePlayer {
       return
     }
     const attach = at(actor.attach, time)
-    const parent = (attach?.binding && level.actors.get(attach.binding)?.object) || level.group
+    const attachTarget = attach?.binding ? level.actors.get(attach.binding) : undefined
+    const parent = attachTarget?.object || level.group
     if (object.parent !== parent && parent !== object) parent.add(object)
     // Sections keep their last value after they end, like Unreal's "keep state".
     const transform = at(actor.transform, time) ?? lastEnded(actor.transform, time) ?? actor.transform[0]
     if (transform) applyTransform(this.read(transform), time, object)
+    if (actor.vfxGroup) {
+      const vfxSec = actor.vfx.length ? at(actor.vfx, time) : null
+      const spawnActive = actor.vfx.length === 0 || !!vfxSec
+      const isChar = actor.isCharacterEffect || !!attachTarget?.character || !!actor.binding.parent
+      const filterOk = this.vfxFilter.show && this.vfxFilter.particles && (isChar ? this.vfxFilter.character : this.vfxFilter.environment)
+      const vfxVisible = isVisible && spawnActive && filterOk
+      actor.vfxGroup.group.visible = vfxVisible
+      if (vfxVisible) {
+        actor.vfxGroup.attachSocket = attach?.socket ?? null
+        if (attachTarget?.character && attach?.socket) {
+          actor.vfxGroup.syncAttachment(attachTarget.character)
+        }
+        const localT = vfxSec ? Math.max(0, time - vfxSec.start + (vfxSec.startOffset ?? 0)) : time
+        actor.vfxGroup.setTime(localT, this.activeCameraRef)
+      }
+    }
     if (actor.charKey && isVisible) {
       if (!actor.character) {
         const ch = this.charPool.get(actor.charKey)?.free.pop()
@@ -505,6 +593,12 @@ export class SequencePlayer {
 
   dispose() {
     this.releaseAll()
+    const disposeVfx = (lv?: Level) => {
+      if (!lv) return
+      for (const a of lv.actors.values()) a.vfxGroup?.dispose()
+      for (const s of lv.shots) disposeVfx(s.level ?? undefined)
+    }
+    disposeVfx(this.root)
     for (const pool of this.charPool.values()) for (const ch of pool.all) ch.dispose()
     this.charPool.clear()
     this.files.clear()

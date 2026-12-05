@@ -93,7 +93,7 @@ public sealed class MediaService
     }
 
     /// <summary><c>GET model</c>: DMDL.</summary>
-    public byte[] Model(string path) => _cache.GetOrAdd("model:v2", Canonical(path), () => WithGate(_convertGate, () => ReadModel(path).ToDmdl()));
+    public byte[] Model(string path) => _cache.GetOrAdd("model:v3", Canonical(path), () => WithGate(_convertGate, () => ReadModel(path).ToDmdl()));
 
     public MeshData ReadModel(string path) => IsSkeletal(path) ? _skeletal.Convert(path) : _static.Convert(path);
 
@@ -151,7 +151,7 @@ public sealed class MediaService
         MediaPage<SequenceItem>.Of(_index.Sequences.Where(s => Matches(s.Path, q)), offset, limit);
 
     /// <summary><c>GET sequence</c>: JSON bytes.</summary>
-    public byte[] Sequence(string path) => _cache.GetOrAdd("sequence:v2", Canonical(path),
+    public byte[] Sequence(string path) => _cache.GetOrAdd("sequence:v3", Canonical(path),
         () => WithGate(_seqGate, () => System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(ReadSequence(path), Container.Json)));
 
     private SequenceInfo SequenceMetadata(string path) =>
@@ -304,11 +304,14 @@ public sealed class MediaService
     private AnimSceneReader? _animScene;
     private PhysicsSceneReader? _physicsScene;
     private WorldSceneReader? _worldScene;
+    private SequenceEnvironmentResolver? _seqEnvResolver;
 
     private MaterialPreviewReader MaterialPreview => _materialPreview ??= new MaterialPreviewReader(_packages, _materials);
     private AnimSceneReader AnimScene => _animScene ??= new AnimSceneReader(_packages, _cache);
     private PhysicsSceneReader PhysicsScene => _physicsScene ??= new PhysicsSceneReader(_packages, AnimScene);
     private WorldSceneReader WorldScene => _worldScene ??= new WorldSceneReader(_packages, _materials);
+    private SequenceEnvironmentResolver SeqEnvResolver => _seqEnvResolver ??= new SequenceEnvironmentResolver(
+        _packages, WorldScene, () => _packages.Provider.Files.Keys.Where(k => k.EndsWith(".umap", StringComparison.OrdinalIgnoreCase)).ToArray());
 
     public TextureArrayInfo? InspectTextureArray(string path)
     {
@@ -340,6 +343,14 @@ public sealed class MediaService
     public PhysicsPreviewData PreviewPhysics(string path) => PhysicsScene.Read(Canonical(path));
 
     public NiagaraVfxSystemData? ReadVfx(string path) => _vfx.Read(Canonical(path));
+
+    public SequenceEnvironmentInfo ResolveSequenceEnvironment(string path)
+    {
+        var canon = Canonical(path);
+        SequenceInfo? seq = null;
+        try { seq = System.Text.Json.JsonSerializer.Deserialize<SequenceInfo>(Sequence(canon), Container.Json); } catch { }
+        return WithGate(_convertGate, () => SeqEnvResolver.Resolve(canon, seq));
+    }
 
     public object ListVfxCatalog(string? q = null, string? charFilter = null, int offset = 0, int limit = 100)
     {

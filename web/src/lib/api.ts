@@ -1078,15 +1078,41 @@ export type Settings = {
 }
 export type Key = { t: number; v: number | boolean; interp?: string }
 export type Section = {
-  start: number; end: number; anim?: string | null; model?: string | null; binding?: string | null; sequence?: string | null
-  startOffset?: number | null; playRate?: number | null; channels?: Record<string, Key[]> | null
+  start: number; end: number; anim?: string | null; vfx?: string | null; model?: string | null; binding?: string | null; sequence?: string | null
+  socket?: string | null; startOffset?: number | null; playRate?: number | null; channels?: Record<string, Key[]> | null
 }
 export type Track = { id: string; binding?: string | null; type: string; rawType: string; name: string; sections: Section[] }
-export type Binding = { id: string; name: string; kind: 'actor' | 'camera' | 'spawnable'; model?: string | null; missing?: boolean | string | null; assemble?: boolean }
+export type Binding = { id: string; name: string; kind: 'actor' | 'camera' | 'spawnable' | 'vfx'; parent?: string | null; model?: string | null; missing?: boolean | string | null; assemble?: boolean }
 export type SequenceMissing = { path: string; reason: string; status?: string | null; container?: string | null; detail?: string | null }
 export type Sequence = {
   path: string; name: string; fps: number; start: number; end: number
   bindings: Binding[]; tracks: Track[]; missing: SequenceMissing[]
+}
+export type SequenceEnvironmentCandidate = {
+  mapPath: string
+  name: string
+  kind: string
+  source: string
+}
+export type SequenceStageBounds = {
+  min: number[]
+  max: number[]
+  center: number[]
+  radius: number
+  sampleCount: number
+}
+export type SequenceEnvironmentInfo = {
+  sequencePath: string
+  resolutionStatus: 'auto' | 'partial' | 'none'
+  primaryMapPath?: string | null
+  primaryMapName?: string | null
+  method: string
+  confidence: string
+  provenance: string[]
+  candidateMaps: SequenceEnvironmentCandidate[]
+  stageBounds?: SequenceStageBounds | null
+  selectedCells: string[]
+  cameraFocus?: number[] | null
 }
 export type AudioCue = {
   time: number; duration: number; kind: 'voice' | 'sound' | 'music'; label: string; text?: string | null

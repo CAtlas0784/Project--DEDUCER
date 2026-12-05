@@ -113,6 +113,12 @@ public sealed class SequenceReader(ISequenceSource source)
                 var parent = spawnable ? null : Guid(item["ParentGuid"]);
                 var target = _targets.TryGetValue(id, out var node) ? node : (Node?)null;
                 var (model, from) = target is { } t ? Model(t) : (null, null);
+                var isVfxBinding = false;
+                if (model == null && target is { } vt && NiagaraOf(vt) is { } vfxRef)
+                {
+                    (model, from) = vfxRef;
+                    isVfxBinding = true;
+                }
                 if (model == null && source.ModelByName(Text(item["Name"]) ?? "") is { } guess) (model, from) = (guess, "name");
                 var file = model == null ? null : source.FilePath(model);
                 var missing = lost.GetValueOrDefault(id);
@@ -123,8 +129,9 @@ public sealed class SequenceReader(ISequenceSource source)
                 }
                 var camera = target is { } c && Type(c.Value).Contains("CameraActor");
                 var single = target is not { } actor || Components(actor).Count(x => MeshOf(x) != null) <= 1;
+                var kind = camera ? "camera" : isVfxBinding ? "vfx" : spawnable ? "spawnable" : "actor";
                 bindings.Add(new SequenceBinding(id, labels.GetValueOrDefault(id) ?? Text(item["Name"]) ?? id,
-                    camera ? "camera" : spawnable ? "spawnable" : "actor", parent, file, file == null ? null : from, missing, parent == null && single));
+                    kind, parent, file, file == null ? null : from, missing, parent == null && single));
                 if (target is { } placed) fromLevel.AddRange(LevelTracks(id, parent, placed, camera));
             }
             return (bindings, fromLevel);
@@ -173,6 +180,31 @@ public sealed class SequenceReader(ISequenceSource source)
                     if (Reference(c[name]) is { } mesh) return (mesh.Package, depth == 0 ? "level" : "blueprint");
                 current = Locate(c.Value["Template"]);
             }
+            return null;
+        }
+
+        private (string Path, string From)? NiagaraOf(Node target)
+        {
+            static (string Path, string From)? Check(Node component, SequenceReader.Pass pass, int depth)
+            {
+                Node? current = component;
+                for (var d = depth; current is { } c && d < 8; d++)
+                {
+                    var type = Type(c.Value);
+                    if (type.Contains("Niagara", StringComparison.OrdinalIgnoreCase))
+                    {
+                        foreach (var prop in (string[])["Asset", "NiagaraSystem", "System"])
+                            if (Reference(c[prop]) is { } ns)
+                                return (ns.Package, d == 0 ? "level" : "blueprint");
+                    }
+                    current = pass.Locate(c.Value["Template"]);
+                }
+                return null;
+            }
+
+            if (Check(target, this, 0) is { } own) return own;
+            foreach (var child in Components(target))
+                if (Check(child, this, 0) is { } c) return c;
             return null;
         }
 
@@ -251,6 +283,7 @@ public sealed class SequenceReader(ISequenceSource source)
             "MovieSceneVisibilityTrack" or "MovieSceneSpawnTrack" => "visibility",
             "MovieScene3DAttachTrack" => "attach",
             "MovieSceneFloatTrack" or "MovieSceneDoubleTrack" => "float",
+            "MovieSceneNiagaraSystemTrack" => "vfx",
             // The game's own track: numbered keys that start dialogue nodes, which hold the voices.
             "SPSequenceEventTrack" => "event",
             _ => "other",
@@ -308,6 +341,10 @@ public sealed class SequenceReader(ISequenceSource source)
                     break;
                 case "float":
                     if (_curves.Keys(section["FloatCurve"] ?? section["DoubleCurve"], null) is { Count: > 0 } keys) result.Channels = new() { ["value"] = keys };
+                    break;
+                case "vfx":
+                    result.Vfx = Asset(section["System"] ?? section["NiagaraSystem"] ?? section["Asset"]);
+                    result.StartOffset = Number(section["StartFrameOffset"]?["Value"], 0) / _tick;
                     break;
             }
             return result;

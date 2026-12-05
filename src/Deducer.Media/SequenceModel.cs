@@ -20,6 +20,7 @@ public sealed class SequenceSection
     public double Start { get; set; }
     public double End { get; set; }
     public string? Anim { get; set; }
+    public string? Vfx { get; set; }
     public string? Model { get; set; }
     public string? Binding { get; set; }
     public string? Socket { get; set; }

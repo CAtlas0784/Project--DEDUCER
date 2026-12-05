@@ -722,6 +722,7 @@ internal sealed class Backend : IDisposable
             case ("GET", "sequences"): return Reply.Json(s.Media.Sequences(q, offset, limit));
             case ("GET", "timelines"): return Reply.Json(s.Timelines.Page(q, Text("group"), Text("role"), Text("sound"), offset, limit));
             case ("GET", "sequence"): return Reply.Bytes(s.Media.Sequence(Need("path")), "application/json; charset=utf-8");
+            case ("GET", "sequence/environment"): return Reply.Json(s.Media.ResolveSequenceEnvironment(Need("path")));
             case ("GET", "videos"): return Reply.Json(s.Videos.List());
             case ("GET", "video"): return Reply.Ranged(s.Videos.Webm(Need("path")), "video/webm", request.Range);
 
