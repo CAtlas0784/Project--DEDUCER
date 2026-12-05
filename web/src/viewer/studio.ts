@@ -1,4 +1,4 @@
-import { get, getBinary, type CharacterInfo, type PartRole, type PoseData } from '@/lib/api'
+import { get, getBinary, type CharacterDiagnosticsReport, type CharacterInfo, type PartRole, type PoseData } from '@/lib/api'
 import { baseName, errorText } from '@/lib/util'
 import { Character, type Part } from './character'
 import { parseClip, type Clip } from './clip'
@@ -8,7 +8,7 @@ import { Vector3 } from 'three'
 import { TextureStore } from './textures'
 import { Viewport, type GizmoMode, type Lighting } from './viewport'
 
-type PartRef = { path: string; role: PartRole }
+type PartRef = { path: string; role: PartRole; defaultVisible?: boolean }
 
 /** State of the Models page. React re-reads it whenever `version` changes. */
 export class Studio {
@@ -38,6 +38,7 @@ export class Studio {
   props: Prop[] = []
   /** Items in the set's folder that can be added. */
   propChoices: { path: string; name: string }[] = []
+  diagnostics: CharacterDiagnosticsReport | null = null
   private parts: PartRef[] = []
   private textures: TextureStore | null = null
   private abort: AbortController | null = null
@@ -88,11 +89,22 @@ export class Studio {
 
   async open(path: string) {
     const abort = this.begin(path)
-    const info = path.startsWith('skelrig:')
-      ? null
-      : await get<CharacterInfo>('model/character', { path }, abort.signal).catch(() => null)
+    this.diagnostics = null
+    const [info, diag] = path.startsWith('skelrig:')
+      ? [null, null]
+      : await Promise.all([
+          get<CharacterInfo>('model/character', { path }, abort.signal).catch(() => null),
+          get<CharacterDiagnosticsReport>('model/character/diagnostics', { path }, abort.signal).catch(() => null),
+        ])
     if (abort.signal.aborted) return
-    await this.build(info?.parts?.length ? info.parts : [{ path, role: 'body' }], abort)
+    this.diagnostics = diag
+    const normalizeRole = (r: string): PartRole => (r === 'body' || r === 'face' || r === 'hair' || r === 'hat' ? r : 'other')
+    const parts: PartRef[] = diag?.components?.length
+      ? diag.components.filter((c) => c.state === 'readable').map((c) => ({ path: c.path, role: normalizeRole(c.role), defaultVisible: c.defaultActive }))
+      : info?.parts?.length
+        ? info.parts
+        : [{ path, role: 'body' }]
+    await this.build(parts.length ? parts : [{ path, role: 'body' }], abort)
   }
 
   /** Rebuild with one more or one fewer part; the pose and the animation stay. */

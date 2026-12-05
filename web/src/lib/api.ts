@@ -973,6 +973,52 @@ export type ExportResult = { written: string[]; errors: { path: string; error: s
 export type PoseInfo = { model: string; name: string; saved: string }
 export type PartRole = 'body' | 'face' | 'hair' | 'hat' | 'other'
 export type CharacterInfo = { parts: { path: string; role: PartRole }[]; skeleton: string }
+export type CharacterMaterialSlotDiag = {
+  slotIndex: number
+  slotName: string
+  materialPath?: string | null
+  parentMaterial?: string | null
+  blendMode: string
+  shaderProfile: string
+  alphaTexture?: string | null
+  missingTextures: string[]
+}
+export type CharacterComponentDiag = {
+  path: string
+  name: string
+  role: PartRole | string
+  source: string
+  defaultActive: boolean
+  state: 'readable' | 'locked' | 'notFound' | 'failed' | string
+  attachSocket?: string | null
+  lodCount: number
+  selectedLod: number
+  boneCount: number
+  matchedBoneCount: number
+  materialSlots: CharacterMaterialSlotDiag[]
+  warnings: string[]
+}
+export type CharacterVfxAttachment = {
+  path: string
+  name: string
+  attachSocket?: string | null
+  defaultActive: boolean
+  source: string
+}
+export type CharacterDiagnosticsReport = {
+  rootPath: string
+  skeletonPath?: string | null
+  expectedCount: number
+  resolvedCount: number
+  loadedCount: number
+  missingCount: number
+  renderedByDefaultCount: number
+  helperMeshesExcluded: string[]
+  blueprintsInspected: string[]
+  components: CharacterComponentDiag[]
+  attachedVfx: CharacterVfxAttachment[]
+  warnings: string[]
+}
 /** `timeline`: the scene this clip plays in and where, when it is part of one. */
 export type AnimItem = { path: string; name: string; duration: number; frames: number; additive: 'none' | 'local' | 'mesh' | boolean | null; timeline?: { scene: string; at: number } | null }
 export type VideoItem = { path: string; name?: string; size?: number; encrypted?: boolean }

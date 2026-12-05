@@ -100,9 +100,18 @@ public sealed class MediaService
     {
         var file = Canonical(path);
         return IsSkeletal(file)
-            ? new CharacterInfo(CharacterRules.Assemble(file, _index.Models.Where(m => m.Kind == "skeletal").Select(m => m.Path)),
+            ? new CharacterInfo(CharacterRules.Assemble(file, _index.Models.Where(m => m.Kind == "skeletal" && !CharacterAssemblyResolver.IsHelperMesh(m.Path)).Select(m => m.Path)),
                 WithGate(_convertGate, () => Packages.ObjectPath(_packages.First<USkeletalMesh>(file)?.Skeleton)))
             : new CharacterInfo([new CharacterPart(file, "other")], null);
+    }
+
+    /// <summary><c>GET model/character/diagnostics</c>.</summary>
+    public CharacterDiagnosticsReport CharacterDiagnostics(string path)
+    {
+        var file = Canonical(path);
+        var skel = _index.Models.Where(m => m.Kind == "skeletal").Select(m => m.Path).ToArray();
+        var stat = _index.Models.Where(m => m.Kind == "static").Select(m => m.Path).ToArray();
+        return WithGate(_convertGate, () => CharacterAssemblyResolver.Resolve(_packages, _materials, skel, stat, file));
     }
 
     /// <summary><c>GET texture</c>: DTEX. Throws <see cref="TextureException"/> when the GPU cannot read the format; use <see cref="TexturePng"/> then.</summary>

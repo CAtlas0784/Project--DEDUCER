@@ -93,7 +93,7 @@ export class Character {
   constructor(textures: TextureStore) { this.textures = textures }
 
   /** Parts that fail to load are returned; it throws only when none loads. */
-  async load(parts: { path: string; role: PartRole }[], signal: AbortSignal, read = loadModel, retainFile = true) {
+  async load(parts: { path: string; role: PartRole; defaultVisible?: boolean }[], signal: AbortSignal, read = loadModel, retainFile = true) {
     const errors: { path: string; error: unknown }[] = []
     const files = await Promise.all(parts.map(async (p) => {
       try { return { ...p, file: await read(p.path, signal) } }
@@ -118,7 +118,7 @@ export class Character {
       if (p.role === 'hair') materials.forEach((m, i) => { if (json.materials[i].opacity === json.materials[i].baseColor) m.alphaTest = 0 })
       const morphs = (json.morphs ?? []).map(({ name, group }) => ({ name, group }))
       const part: LoadedPart = {
-        path: p.path, role: p.role, name: json.name, visible: true, lod: -1, json, file: p.file, bounds: json.bounds, mesh: null, group: new THREE.Group(),
+        path: p.path, role: p.role, name: json.name, visible: p.defaultVisible ?? true, lod: -1, json, file: p.file, bounds: json.bounds, mesh: null, group: new THREE.Group(),
         materials: materials.length ? materials : [new THREE.MeshStandardMaterial()],
         lods: json.lods.map((l) => ({ vertices: l.vertexCount, triangles: l.index.count / 3 })),
         slots: json.materials.flatMap((m, index) => (json.lods.some((l) => l.sections.some((s) => s.material === index && s.count)) ? [{ index, name: m.name, visible: true }] : [])),

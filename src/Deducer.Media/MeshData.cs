@@ -1,7 +1,17 @@
 namespace Deducer.Media;
 
 public sealed record MaterialInfo(string Name, string? BaseColor, string? Normal, string? Orm, string? OrmLayout, string? Emissive,
-    string? Opacity, float[] Color, float Metallic, float Roughness, string Blend, float AlphaCutoff, bool DoubleSided);
+    string? Opacity, float[] Color, float Metallic, float Roughness, string Blend, float AlphaCutoff, bool DoubleSided,
+    string ShadingModel = "defaultLit",
+    string ShaderProfile = "standard",
+    string? ParentPath = null,
+    string? EmissiveMask = null,
+    float[]? EmissiveColor = null,
+    float? FrontHairOpacity = null,
+    float[]? UvTransform = null,
+    float[]? Flipbook = null,
+    float[]? Fresnel = null,
+    IReadOnlyList<string>? Warnings = null);
 
 public sealed record MeshSection(int Material, int First, int Count);
 

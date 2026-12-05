@@ -641,6 +641,7 @@ internal sealed class Backend : IDisposable
             case ("GET", "models"): return Reply.Json(s.Media.Models(q, Text("kind"), offset, limit));
             case ("GET", "model"): return Reply.Bytes(s.Media.Model(Need("path")));
             case ("GET", "model/character"): return Reply.Json(s.Media.Character(Need("path")));
+            case ("GET", "model/character/diagnostics"): return Reply.Json(s.Media.CharacterDiagnostics(Need("path")));
             case ("GET", "texture"): return Reply.Bytes(s.Media.Texture(Need("path"), Number("maxSize") ?? 0));
             case ("GET", "texture.png"):
             {
