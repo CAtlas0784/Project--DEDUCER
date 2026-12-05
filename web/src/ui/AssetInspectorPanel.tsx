@@ -3,7 +3,7 @@ import { MaterialPreview3D } from './MaterialPreview3D'
 import { PhysicsPreview3D } from './PhysicsPreview3D'
 import { LuaDisassemblyViewer } from './LuaDisassemblyViewer'
 import { BgidDataViewer, IcuResourceViewer, LocMetaViewer, NiagaraViewer, TextureArrayViewer, WwiseHircSection } from './Round4InspectViewers'
-import { Download, ExternalLink, FileCode2, Layers, Link2, Music, Sparkles } from 'lucide-react'
+import { Download, ExternalLink, FileCode2, Layers, Link2, Music, SlidersHorizontal } from 'lucide-react'
 import {
   get,
   type AssetInspectResponse,
@@ -487,7 +487,7 @@ function CurveSvgPlot({ channels, primaryClass }: { channels: CurveChannelData[]
     <div className="flex flex-col gap-1.5 rounded-lg bg-well p-2.5">
       <div className="flex items-center justify-between text-[11px]">
         <span className="flex items-center gap-1 font-semibold text-neutral-200">
-          <Sparkles className="size-3.5 text-sky-300" /> {primaryClass}
+          <SlidersHorizontal className="size-3.5 text-sky-300" /> {primaryClass}
         </span>
         <span className="font-mono text-[10px] text-neutral-400">
           t:[{minT.toFixed(2)}, {maxT.toFixed(2)}] · v:[{minV.toFixed(2)}, {maxV.toFixed(2)}]

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { AlertTriangle, CheckCircle2, ChevronDown, FolderOpen, FolderSearch, KeyRound, Pause, Play, RefreshCw, RotateCcw, Sparkles, Square, Stethoscope } from 'lucide-react'
+import { Activity, AlertTriangle, CheckCircle2, ChevronDown, FolderOpen, FolderSearch, KeyRound, Pause, Play, RefreshCw, RotateCcw, Square, Stethoscope } from 'lucide-react'
 import { get, send, type PipelineStatus } from '@/lib/api'
 import { go, useLoad } from '@/lib/hooks'
 import { useLang } from '@/lib/lang'
@@ -96,7 +96,7 @@ export default function Home() {
               )}>
                 {data.state === 'COMPLETED' ? <CheckCircle2 className="size-5" />
                   : waiting || data.state === 'PARTIAL_COMPLETED' || data.state === 'FAILED' ? <AlertTriangle className="size-5" />
-                    : <Sparkles className={cn('size-5', running && 'animate-pulse')} />}
+                    : <Activity className={cn('size-5', running && 'animate-pulse')} />}
               </div>
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">

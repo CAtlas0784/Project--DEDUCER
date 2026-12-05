@@ -1,6 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { AudioLines, Eye, EyeOff, Loader2, Mic, Music, Maximize2, Minimize2, Pause, Play, Redo2, SkipBack, Undo2, Video, Volume2, VolumeX } from 'lucide-react'
+import { AudioLines, Eye, EyeOff, Loader2, Lock, Mic, Music, Maximize2, Minimize2, Pause, Play, Redo2, SkipBack, Undo2, Video, Volume2, VolumeX } from 'lucide-react'
 import { Vector3 } from 'three'
 import type { PageProps } from '@/App'
 import { get, type CueSheet, type Section, type Sequence } from '@/lib/api'
@@ -515,7 +515,7 @@ function SoundBadges({ sound, role, ready }: { sound?: TimelineSound | null; rol
       {playable(sound.voice) && <Badge tone="red" title={t(`เสียงพูด ${sound.voice}`, `${sound.voice} voice lines`)}><Mic className="size-3" /></Badge>}
       {playable(sound.music) && <Badge tone="blue" title={t('เพลง', 'Music')}><Music className="size-3" /></Badge>}
       {playable(sound.sound) && <Badge tone="green" title={t(`เสียงประกอบ ${sound.sound}`, `${sound.sound} effects`)}><AudioLines className="size-3" /></Badge>}
-      {sound.locked > 0 && <Badge tone="amber" title={t(`${sound.locked} เสียงอยู่ในแพ็กที่ล็อก`, `${sound.locked} sounds are locked`)}>🔒{sound.locked}</Badge>}
+      {sound.locked > 0 && <Badge tone="amber" title={t(`${sound.locked} เสียงอยู่ในแพ็กที่ล็อก`, `${sound.locked} sounds are locked`)}><Lock className="inline size-3 mr-0.5" />{sound.locked}</Badge>}
     </>
   )
 }

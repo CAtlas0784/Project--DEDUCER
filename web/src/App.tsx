@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useState, type ComponentType } from 'react'
-import { Activity, AudioLines, Box, CircleDot, Clapperboard, Files, Film, FolderCheck, GitCompare, Globe, Lock, Network, Settings, Stethoscope, Table } from 'lucide-react'
+import { Activity, CircleDot, Cuboid, Files, Film, GitCompare, Globe, Library, Lock, Network, Settings, Table, Volume2 } from 'lucide-react'
 import { get, type PipelineStatus, type Status } from './lib/api'
 import { go, useLoad, useRoute } from './lib/hooks'
 import { useLang } from './lib/lang'
@@ -14,7 +14,7 @@ const pages: { th: string; en: string; items: Entry[] }[] = [
   {
     th: 'หลัก', en: 'Start', items: [
       { id: 'home', th: 'อัตโนมัติ', en: 'Home', icon: Activity, page: lazy(() => import('./pages/Home')) },
-      { id: 'library', th: 'คลังไฟล์', en: 'Library', icon: FolderCheck, page: lazy(() => import('./pages/Library')) },
+      { id: 'library', th: 'คลังไฟล์', en: 'Library', icon: Library, page: lazy(() => import('./pages/Library')) },
       { id: 'locked', th: 'ติดปัญหาและคีย์', en: 'Needs attention', icon: Lock, page: lazy(() => import('./pages/Locked')) },
     ],
   },
@@ -28,16 +28,16 @@ const pages: { th: string; en: string; items: Entry[] }[] = [
   },
   {
     th: 'ภาพและเสียง', en: 'Visual', items: [
-      { id: 'models', th: 'โมเดล', en: 'Models', icon: Box, page: lazy(() => import('./pages/Models')) },
+      { id: 'models', th: 'โมเดล', en: 'Models', icon: Cuboid, page: lazy(() => import('./pages/Models')) },
       { id: 'world', th: 'ฉาก 3D', en: 'World Scene', icon: Globe, page: lazy(() => import('./pages/World')) },
-      { id: 'timeline', th: 'ไทม์ไลน์', en: 'Timeline', icon: Clapperboard, page: lazy(() => import('./pages/Timeline')) },
+      { id: 'timeline', th: 'ไทม์ไลน์', en: 'Timeline', icon: Film, page: lazy(() => import('./pages/Timeline')) },
       { id: 'videos', th: 'วิดีโอ', en: 'Videos', icon: Film, page: lazy(() => import('./pages/Videos')) },
-      { id: 'audio', th: 'เสียง', en: 'Sound', icon: AudioLines, page: lazy(() => import('./pages/Audio')) },
+      { id: 'audio', th: 'เสียง', en: 'Sound', icon: Volume2, page: lazy(() => import('./pages/Audio')) },
     ],
   },
   {
     th: 'ระบบ', en: 'System', items: [
-      { id: 'diagnostics', th: 'วิเคราะห์เชิงลึก', en: 'Diagnostics', icon: Stethoscope, page: lazy(() => import('./pages/Diagnostics')) },
+      { id: 'diagnostics', th: 'วิเคราะห์เชิงลึก', en: 'Diagnostics', icon: Activity, page: lazy(() => import('./pages/Diagnostics')) },
       { id: 'settings', th: 'ตั้งค่า', en: 'Settings', icon: Settings, page: lazy(() => import('./pages/Settings')) },
     ],
   },

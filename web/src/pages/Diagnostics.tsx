@@ -226,6 +226,28 @@ export default function Diagnostics({ params }: PageProps) {
             <span>{t('ความสัมพันธ์ Key GUID → แหล่งคีย์ที่อนุญาต (ซ่อนค่าคีย์ลับทั้งหมด)', 'Key GUID → authorized key source mappings (secret key material is never displayed)')}</span>
             {missingList.length > 0 && <span className="ml-auto text-[11px] text-amber-300">{t(`Missing GUIDs: ${num(missingList.length)} ชุด (Reports/missing_guids.json)`, `${num(missingList.length)} Missing GUIDs (Reports/missing_guids.json)`)}</span>}
           </div>
+          {missingList.length > 0 && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-[11px]">
+              <div className="font-medium text-amber-200">
+                {t(`Missing Key GUIDs (${num(missingList.length)})`, `Missing Key GUIDs (${num(missingList.length)})`)}
+              </div>
+              {missingList.map((mg) => (
+                <div key={mg.guid} className="flex flex-col gap-1 border-t border-white/[.06] pt-1 text-neutral-300">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-amber-300">{mg.formattedGuid}</span>
+                    <Badge tone="amber">{mg.status}</Badge>
+                    <span className="text-neutral-400">{bytes(mg.totalBytes)}</span>
+                    {mg.containers.map((c) => (
+                      <span key={c.containerName} className="font-mono text-[10px] text-neutral-400">
+                        {c.containerName} ({c.packageFolder}{c.unencryptedPackageIds?.length ? ` · TOC IDs: ${c.unencryptedPackageIds.join(', ')}` : ''})
+                      </span>
+                    ))}
+                  </div>
+                  {mg.blockerSummary && <div className="text-neutral-400">{mg.blockerSummary}</div>}
+                </div>
+              ))}
+            </div>
+          )}
           {keys.data?.providers && keys.data.providers.length > 0 && (
             <div className="flex flex-wrap gap-1.5">
               {keys.data.providers.map((p) => (

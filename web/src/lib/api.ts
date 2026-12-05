@@ -123,6 +123,7 @@ export type MissingGuidContainerRef = {
   indexStatus: string
   knownPathCount: number
   packageCount?: number | null
+  unencryptedPackageIds?: string[] | null
 }
 
 export type MissingGuidRecord = {
@@ -133,6 +134,7 @@ export type MissingGuidRecord = {
   totalBytes: number
   totalKnownPaths: number
   containers: MissingGuidContainerRef[]
+  blockerSummary?: string | null
 }
 
 export type FileAccountingSummary = {

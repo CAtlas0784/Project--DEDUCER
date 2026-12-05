@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { ChevronLeft, ChevronRight, Sparkles, Languages, FileCode2, Volume2, ExternalLink } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Layers, Languages, FileCode2, Volume2, ExternalLink } from 'lucide-react'
 import { useLang } from '@/lib/lang'
 import type {
   AssetNiagaraInfo,
@@ -84,7 +84,7 @@ export function NiagaraViewer({
     <div className="space-y-3 text-xs">
       <div className="flex flex-wrap items-center gap-2">
         <span className="flex items-center gap-1 rounded bg-sky-500/15 border border-sky-400/30 px-2 py-0.5 text-sky-200">
-          <Sparkles className="size-3.5" />
+          <Layers className="size-3.5" />
           {info.kind}
         </span>
         <span className="rounded bg-white/[.06] px-2 py-0.5 text-neutral-300">{info.emitters.length} emitters</span>

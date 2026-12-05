@@ -78,7 +78,8 @@ public sealed record MissingGuidContainerRef(
     KeyStatus KeyStatus,
     ContainerIndexStatus IndexStatus,
     int KnownPathCount,
-    int? PackageCount);
+    int? PackageCount,
+    IReadOnlyList<string>? UnencryptedPackageIds = null);
 
 public sealed record MissingGuidRecord(
     string Guid,
@@ -87,7 +88,8 @@ public sealed record MissingGuidRecord(
     string ValidationState,
     long TotalBytes,
     int TotalKnownPaths,
-    IReadOnlyList<MissingGuidContainerRef> Containers);
+    IReadOnlyList<MissingGuidContainerRef> Containers,
+    string? BlockerSummary = null);
 
 public sealed record FileAccountingSummary(
     int DiscoveredUniqueFiles,
@@ -339,7 +341,18 @@ public static partial class ContainerScanner
 
             int? packageCount = fileType == ContainerFileType.UtocUcas && utocReaders.Length > 0 ? utocChunkCount : null;
             if (packageCount.HasValue)
+            {
                 evidence.Add($"Unencrypted TOC chunk header lists {packageCount.Value} export bundle entries");
+                var sampleIds = utocReaders
+                    .SelectMany(u => u.TocResource.ChunkIds)
+                    .Where(c => (EIoChunkType5)c.ChunkType == EIoChunkType5.ExportBundleData)
+                    .Select(c => $"0x{c.ChunkId:X16}")
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .Take(8)
+                    .ToArray();
+                if (sampleIds.Length > 0)
+                    evidence.Add($"Unencrypted TOC ExportBundleData IDs: {string.Join(", ", sampleIds)}");
+            }
 
             int? fileCount = null;
             KeyStatus keyStatus;
@@ -798,16 +811,27 @@ public static partial class ContainerScanner
                     .Where(c => c.KeyGuid != null &&
                                 KeyGuidHelper.TryNormalize(c.KeyGuid, out var cg) &&
                                 cg.Equals(m.Guid, StringComparison.OrdinalIgnoreCase))
-                    .Select(c => new MissingGuidContainerRef(
-                        c.ContainerName,
-                        c.FileType,
-                        c.PackageFolder,
-                        c.FileSizeBytes,
-                        c.KeyStatus,
-                        c.IndexStatus,
-                        c.KnownPathCount,
-                        c.PackageCount))
+                    .Select(c =>
+                    {
+                        var sampleIds = c.Evidence
+                            .Where(ev => ev.StartsWith("Unencrypted TOC ExportBundleData IDs: ", StringComparison.Ordinal))
+                            .SelectMany(ev => ev["Unencrypted TOC ExportBundleData IDs: ".Length..].Split(", ", StringSplitOptions.RemoveEmptyEntries))
+                            .ToArray();
+                        return new MissingGuidContainerRef(
+                            c.ContainerName,
+                            c.FileType,
+                            c.PackageFolder,
+                            c.FileSizeBytes,
+                            c.KeyStatus,
+                            c.IndexStatus,
+                            c.KnownPathCount,
+                            c.PackageCount,
+                            sampleIds.Length > 0 ? sampleIds : null);
+                    })
                     .ToArray();
+                var blockerSummary = m.Status == KeyStatus.KEY_MISSING
+                    ? $"No authorized AES key for GUID {m.FormattedGuid} was found in local key stores, project config, or imported key bundles ({string.Join(", ", cRefs.Select(x => $"{x.ContainerName} [{x.PackageFolder}]"))}). Supply an authorized key bundle containing this GUID to mount."
+                    : null;
                 return new MissingGuidRecord(
                     m.Guid,
                     m.FormattedGuid,
@@ -815,7 +839,8 @@ public static partial class ContainerScanner
                     m.ValidationState,
                     cRefs.Sum(x => x.FileSizeBytes ?? 0),
                     cRefs.Sum(x => x.KnownPathCount),
-                    cRefs);
+                    cRefs,
+                    blockerSummary);
             })
             .OrderByDescending(x => x.TotalBytes)
             .ThenBy(x => x.Guid, StringComparer.Ordinal)

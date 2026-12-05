@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import * as THREE from 'three'
-import { Expand, Minimize2, Box as BoxIcon, Circle, Square, Torus, Sparkles, AlertTriangle, ExternalLink, Search } from 'lucide-react'
+import { Expand, Minimize2, Box as BoxIcon, Circle, Square, Torus, Cuboid, AlertTriangle, ExternalLink, Search } from 'lucide-react'
 import { get, getBinary, type MaterialPbrJson, type MaterialPreviewData, type ModelItem, type Page } from '@/lib/api'
 import { useLoad } from '@/lib/hooks'
 import { useLang } from '@/lib/lang'
@@ -175,7 +175,7 @@ export function MaterialPreview3D({ path, onInspectAsset }: { path: string; onIn
               ['cube', BoxIcon, t('กล่อง', 'Cube')],
               ['plane', Square, t('แผ่นเรียบ', 'Plane')],
               ['torus', Torus, t('เกลียว', 'Torus')],
-              ['model', Sparkles, t('โมเดลจากเกม', 'Game Model')],
+              ['model', Cuboid, t('โมเดลจากเกม', 'Game Model')],
             ] as const
           ).map(([id, Icon, label]) => (
             <button
