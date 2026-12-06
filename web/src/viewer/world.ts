@@ -729,7 +729,11 @@ export class WorldSceneStreamer {
       g.setAttribute('position', new THREE.BufferAttribute(container.array(lod.position, n * 3), 3))
       if (lod.normal) g.setAttribute('normal', new THREE.BufferAttribute(container.array(lod.normal, n * 3), 3))
       if (lod.uvs?.[0]) g.setAttribute('uv', new THREE.BufferAttribute(container.array(lod.uvs[0], n * 2), 2))
-      if (lod.color) g.setAttribute('color', new THREE.BufferAttribute(container.array(lod.color, n * 4), 4))
+      if (lod.color) {
+        // Bytes 0–255 read as 0–1 in the shader (TexArray materials recover the slice as round(a × 255)).
+        const color = container.array(lod.color, n * 4)
+        g.setAttribute('color', new THREE.BufferAttribute(color, 4, color instanceof Uint8Array))
+      }
       g.setIndex(new THREE.BufferAttribute(container.array(lod.index), 1))
       if (!lod.normal) g.computeVertexNormals()
       for (const sec of lod.sections) {
