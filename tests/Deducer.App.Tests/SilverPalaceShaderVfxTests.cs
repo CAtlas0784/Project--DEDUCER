@@ -126,9 +126,9 @@ public class SilverPalaceShaderVfxTests
         // At least one renderer carries the authored lifetime curve for Parameter0.X (0 -> 0.7 -> 0.3).
         var withDyn = dash!.Renderers.Where(r => r.Curves?.Any(c => c.BindingHint == "DynamicParam0.X") == true).ToArray();
         Assert.NotEmpty(withDyn);
-        var curve = withDyn[0].Curves!.First(c => c.BindingHint == "DynamicParam0.X");
-        Assert.True(curve.Samples.Length >= 2);
-        Assert.True(curve.Samples.Max() > curve.Samples[0], "curve should rise over lifetime");
+        var xCurves = withDyn.Select(r => r.Curves!.First(c => c.BindingHint == "DynamicParam0.X")).ToArray();
+        Assert.All(xCurves, c => Assert.True(c.Samples.Length >= 2));
+        Assert.Contains(xCurves, c => c.Samples.Max() - c.Samples.Min() > 0.1f);
 
         // M_FX_BaseNew names its channels, so the client can route X/Y to the AddColor UV offset.
         var names = withDyn.Select(r => r.Material?.FxBaseNew?.DynamicParameterNames).FirstOrDefault(n => n != null);

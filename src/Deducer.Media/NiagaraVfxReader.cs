@@ -659,14 +659,14 @@ public sealed class NiagaraVfxReader(Packages packages, MaterialReader materials
                         var written = 0;
                         for (var pi = 0; pi < 4; pi++)
                         {
-                            var param = PropVal(modObj, $"Parameter{pi}");
+                            var param = UnwrapStruct(PropVal(modObj, $"Parameter{pi}"));
                             if (param == null) continue;
                             foreach (var ch in new[] { "X", "Y", "Z", "W" })
                             {
                                 var dist = PropVal(param, $"{ch}ChannelDistribution");
                                 float[]? samples = null;
                                 if (TryReadScalarCurve(dist, out var cs)) samples = DownsampleSamples(cs, 1, 32);
-                                else if (TryReadScalarDist(dist, out var dMin, out var dMax)) samples = [(dMin + dMax) * 0.5f];
+                                else if (TryReadScalarDist(dist, out var dMin, out var dMax)) { var mid = (dMin + dMax) * 0.5f; samples = [mid, mid]; }
                                 if (samples == null) continue;
                                 curves.Add(new NiagaraVfxCurveData($"DynamicParam{pi}.{ch}", "float", 1, 0f, 1f, samples, $"DynamicParam{pi}.{ch}"));
                                 written++;
