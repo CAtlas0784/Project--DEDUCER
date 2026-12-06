@@ -18,6 +18,7 @@ import { SequencePlayer, type Level } from '@/viewer/sequence'
 import { TextureStore } from '@/viewer/textures'
 import { Viewport } from '@/viewer/viewport'
 import { levelKey, WorldSceneStreamer, type WorldStreamStats } from '@/viewer/world'
+import { levelStateAt, type StoryLevels } from '@/viewer/storyLevels'
 
 type Snapshot = { time: number; hidden: string[] }
 type TimelineSound = { voice: number; sound: number; music: number; locked: number }
@@ -109,6 +110,9 @@ export default function Timeline({ params }: PageProps) {
   const [envStats, setEnvStats] = useState<WorldStreamStats | null>(null)
   const [vfxFilter, setVfxFilter] = useState<TimelineVfxFilter>({ show: true, character: true, environment: true, particles: true })
   const envStreamerRef = useRef<WorldSceneStreamer | null>(null)
+  const storyLevelsRef = useRef<StoryLevels | null>(null)
+  /** Levels (`levelKey`) the sequence possesses actors from. */
+  const possessedLevelsRef = useRef<Set<string>>(new Set())
   const envTexturesRef = useRef<TextureStore | null>(null)
   const envLoadedMapRef = useRef('')
 
@@ -123,6 +127,18 @@ export default function Timeline({ params }: PageProps) {
       audio.current = null
     }
   }, [])
+
+  // The same graph loads and unloads the dungeon's sublevels (Cut020 clears the banquet hall at its first frame).
+  useEffect(() => {
+    storyLevelsRef.current = null
+    if (!path) return
+    const abort = new AbortController()
+    get<StoryLevels>('story/levels', { path }, abort.signal).then((s) => {
+      storyLevelsRef.current = s.levels.length ? s : null
+      evalDirty.current = true
+    }).catch(() => {})
+    return () => abort.abort()
+  }, [path])
 
   // Sound comes from the dialogue graph that plays over this sequence.
   useEffect(() => {
@@ -183,7 +199,7 @@ export default function Timeline({ params }: PageProps) {
       if (envStreamerRef.current) envStreamerRef.current.root.visible = false
       return
     }
-    envTexturesRef.current ??= new TextureStore(v.renderer, 512)
+    envTexturesRef.current ??= new TextureStore(v.renderer, 1024)
     if (!envStreamerRef.current) {
       const streamer = new WorldSceneStreamer(envTexturesRef.current, (st) => setEnvStats(st))
       // Wire boxes stand in for meshes that could not be read: a map-debugging aid, not part of the scene.
@@ -219,6 +235,8 @@ export default function Timeline({ params }: PageProps) {
     const streamer = envStreamerRef.current
     if (!player) return
     player.levelHidden.clear()
+    possessedLevelsRef.current = new Set(player.placedActors().filter((a) => !/\/SeqRes\//i.test(a.level)).map((a) => levelKey(a.level)))
+    evalDirty.current = true
     if (!showEnv || !streamer || envLoading) { streamer?.setOwnedActors(new Set()); return }
     const owned = new Set<string>()
     for (const a of player.placedActors()) {
@@ -234,7 +252,7 @@ export default function Timeline({ params }: PageProps) {
   useEffect(() => {
     const v = viewport.current
     if (!v || !path) return
-    const abort = new AbortController(), textures = new TextureStore(v.renderer, 1024), p = new SequencePlayer(textures, abort.signal)
+    const abort = new AbortController(), textures = new TextureStore(v.renderer, 2048), p = new SequencePlayer(textures, abort.signal)
     const c = clockRef.current
     c.playing = false
     history.current = { past: [], future: [] }
@@ -287,7 +305,10 @@ export default function Timeline({ params }: PageProps) {
           }
           if (c.playing || stopped || evalDirty.current || c.time !== lastTime) {
             // The last section ends at `end`, so stay just inside it.
+            const levels = storyLevelsRef.current ? levelStateAt(storyLevelsRef.current, possessedLevelsRef.current, c.time) : null
+            p.storyHiddenLevels = new Set(levels ? [...levels].filter(([, shown]) => !shown).map(([key]) => key) : [])
             p.evaluate(Math.min(c.time, sequence.end - 1e-4), v.activeCamera ?? v.camera)
+            if (levels) envStreamerRef.current?.setLevelShown(levels)
             envStreamerRef.current?.driveActorVisibility(p.mapActorShown)
             lastTime = c.time
             evalDirty.current = false

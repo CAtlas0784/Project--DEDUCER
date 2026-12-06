@@ -1092,6 +1092,11 @@ internal sealed class Backend : IDisposable
                 return Reply.Json(s.Audio.SequenceCues(sequence, events.Select(e => new SequenceEvent(e.Time, e.Id)).ToArray(), start, fps,
                     Text("voice"), Text("text") ?? s.Settings.Language));
 
+            case ("GET", "story/levels"):
+                var levelSequence = s.Library.Get(Need("path")).Path;
+                var (levelStart, levelFps, levelEvents) = s.Media.SequenceEvents(levelSequence);
+                return Reply.Json(s.Audio.SequenceLevels(levelSequence, levelEvents.Select(e => new SequenceEvent(e.Time, e.Id)).ToArray(), levelStart, levelFps));
+
             // A recorded timeline, sent in pieces because it can be hundreds of megabytes.
             case ("POST", "video"):
                 long? videoOffset = long.TryParse(Text("offset"), out var parsedOffset) ? parsedOffset : null;

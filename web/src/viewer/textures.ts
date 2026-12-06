@@ -36,7 +36,7 @@ export class TextureStore {
       const texture = (await this.native(path, srgb)) ?? (await this.png(path))
       texture.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace
       texture.wrapS = texture.wrapT = THREE.RepeatWrapping
-      texture.anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy())
+      texture.anisotropy = Math.min(16, this.renderer.capabilities.getMaxAnisotropy())
       texture.needsUpdate = true
       if (this.disposed) { texture.dispose(); return null }
       this.renderer.initTexture(texture)

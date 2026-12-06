@@ -151,6 +151,8 @@ export class SequencePlayer {
   hidden = new Set<string>()
   /** Actors placed in levels the environment did not load: the game cannot bind them, so they are not drawn. */
   levelHidden = new Set<string>()
+  /** Levels (`levelKey`) the story graph has unloaded at the current time: their possessed actors are not drawn. */
+  storyHiddenLevels: ReadonlySet<string> = new Set<string>()
   /** After each evaluate: `level|actor` → shown, for possessed map actors the player draws no model for. */
   readonly mapActorShown = new Map<string, boolean>()
 
@@ -447,7 +449,8 @@ export class SequencePlayer {
     const channel = visible ? this.firstSampler(visible) : null
     const value = channel ? channel.sample(time) ?? 1 : 1
     // A channel named "hidden" is inverted.
-    return !this.hidden.has(actor.binding.id) && !this.levelHidden.has(actor.binding.id) && (channel?.key.includes('hidden') ? value < 0.5 : value >= 0.5)
+    return !this.hidden.has(actor.binding.id) && !this.levelHidden.has(actor.binding.id)
+      && !(actor.binding.level && this.storyHiddenLevels.size && this.storyHiddenLevels.has(levelKey(actor.binding.level))) && (channel?.key.includes('hidden') ? value < 0.5 : value >= 0.5)
   }
 
   private releaseCharacter(actor: Actor) {

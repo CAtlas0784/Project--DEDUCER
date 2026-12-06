@@ -201,9 +201,10 @@ export class WorldSceneStreamer {
 
   setOwnedActors(keys: Set<string>) {
     this.ownedActors = keys
-    for (const o of this.ownedHidden) { o.userData.userHidden = false; o.visible = true }
+    for (const o of this.ownedHidden) { o.userData.userHidden = false; o.visible = o.userData.levelOff !== true }
     this.ownedHidden.clear()
     this.byActor.clear()
+    this.byLevel.clear()
     for (const rec of this.nodeRecords.values()) this.applyOwned(rec)
   }
 
@@ -216,7 +217,7 @@ export class WorldSceneStreamer {
    * visibility says at the current time (`level|actor` → shown). Actors not listed go back to the map's state.
    */
   driveActorVisibility(shown: ReadonlyMap<string, boolean>) {
-    for (const o of this.drivenHidden) if (!this.ownedHidden.has(o)) { o.userData.userHidden = false; o.visible = true }
+    for (const o of this.drivenHidden) if (!this.ownedHidden.has(o)) { o.userData.userHidden = false; o.visible = o.userData.levelOff !== true }
     this.drivenHidden.clear()
     for (const [key, visible] of shown) {
       if (visible) continue
@@ -229,8 +230,35 @@ export class WorldSceneStreamer {
     }
   }
 
+  /** Levels the story has unloaded at the current time (see `setLevelShown`). */
+  private readonly levelsOff = new Set<string>()
+  private readonly byLevel = new Map<string, StreamedNodeRecord[]>()
+
+  /**
+   * Loads and unloads sublevels the way the game's story graph does at the current time (`levelKey` → shown).
+   * Levels not listed keep their state. Records streamed later follow the state they arrive in.
+   */
+  setLevelShown(state: ReadonlyMap<string, boolean>) {
+    for (const [level, shown] of state) {
+      if (shown !== this.levelsOff.has(level)) continue
+      if (shown) this.levelsOff.delete(level)
+      else this.levelsOff.add(level)
+      for (const rec of this.byLevel.get(level) ?? []) this.applyLevel(rec, !shown)
+    }
+  }
+
+  private applyLevel(rec: StreamedNodeRecord, off: boolean) {
+    rec.object.userData.levelOff = off
+    rec.object.visible = !off && rec.object.userData.userHidden !== true
+  }
+
   private applyOwned(rec: StreamedNodeRecord) {
-    const key = `${levelKey(rec.sourceMapPath)}|${rec.node.actorName.toLowerCase()}`
+    const level = levelKey(rec.sourceMapPath)
+    const inLevel = this.byLevel.get(level)
+    if (inLevel) inLevel.push(rec)
+    else this.byLevel.set(level, [rec])
+    if (this.levelsOff.has(level)) this.applyLevel(rec, true)
+    const key = `${level}|${rec.node.actorName.toLowerCase()}`
     const list = this.byActor.get(key)
     if (list) list.push(rec)
     else this.byActor.set(key, [rec])
@@ -343,7 +371,7 @@ export class WorldSceneStreamer {
         const p = rec.node.position
         visible = Math.hypot(p[0] - cameraPos.x, p[1] - cameraPos.y, p[2] - cameraPos.z) <= maxDistanceMeters
       }
-      rec.object.visible = rec.object.userData.userHidden !== true && visible
+      rec.object.visible = rec.object.userData.userHidden !== true && rec.object.userData.levelOff !== true && visible
     }
   }
 
@@ -499,7 +527,7 @@ export class WorldSceneStreamer {
       if (!rec.isHlod) continue
       const cell = byPath.get(rec.sourceMapPath)
       if (!cell) continue
-      rec.object.visible = rec.object.userData.userHidden !== true && hlodCellActive(ov.cells, cell, source, this.rangeScale)
+      rec.object.visible = rec.object.userData.userHidden !== true && rec.object.userData.levelOff !== true && hlodCellActive(ov.cells, cell, source, this.rangeScale)
     }
   }
 
@@ -793,6 +821,8 @@ export class WorldSceneStreamer {
     this.nodeObjects.clear()
     this.nodeRecords.clear()
     this.byActor.clear()
+    this.byLevel.clear()
+    this.levelsOff.clear()
     this.drivenHidden.clear()
     this.cellGroups.clear()
     this.streamedCellPaths.clear()
