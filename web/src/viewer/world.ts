@@ -350,7 +350,7 @@ export class WorldSceneStreamer {
 
       // 3. Stream StreamingLevels & LevelInstances at their respective transforms
       const mapBase = (ov.mapName || '').replace(/_(P|Persistent|Main)$/i, '')
-      const allReadableSubs = ov.streamingLevels.filter((s) => s.state === 'readable' && s.packagePath)
+      const allReadableSubs = ov.streamingLevels.filter((s) => s.state === 'readable' && s.packagePath && isPresentationSublevel(s.packagePath))
       const filteredSubs = allReadableSubs.length > 8 && mapBase
         ? allReadableSubs.filter((s) => {
             const subName = s.packagePath!.split('/').pop()?.replace(/\.umap$/i, '') ?? ''
@@ -731,4 +731,16 @@ export class WorldSceneStreamer {
     this.fallbackBoxGeom.dispose()
     this.missingLineMat.dispose()
   }
+}
+
+/**
+ * Streaming levels in cooked Silver Palace maps carry no visibility flags (the game loads them from
+ * script), so pick by role: skip level-design blockout (/LD/, _Gameplay, OB_ tests), proxies,
+ * audio-only and GI-probe levels, which render as untextured grey slabs or nothing visible.
+ */
+export function isPresentationSublevel(packagePath: string): boolean {
+  const p = packagePath.split(String.fromCharCode(92)).join('/')
+  const name = (p.split('/').pop() ?? '').replace(/\.umap$/i, '')
+  if (/\/LD\//i.test(p)) return false
+  return !/(_Gameplay\d*|_Proxy\d*|_Sound\d*|_ProbeGI|_OB_)/i.test(name)
 }
