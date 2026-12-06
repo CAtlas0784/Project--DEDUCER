@@ -12,7 +12,12 @@ internal sealed class MainForm : Form
     private readonly Backend _backend;
     private readonly SelfTest? _selfTest;
     private readonly FastRequestScheduler _fastHttp = new(2);
-    private readonly WebView2 _view = new() { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.FromArgb(23, 23, 26) };
+    private WebView2 _view = NewView();
+    /// <summary>Recoveries after a WebView2 process died; a few in a row means something keeps killing it.</summary>
+    private int _recoveries;
+    private DateTime _lastRecovery;
+
+    private static WebView2 NewView() => new() { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.FromArgb(23, 23, 26) };
 
     public MainForm(string root, Backend backend, SelfTest? selfTest)
     {
@@ -74,9 +79,19 @@ internal sealed class MainForm : Form
         // A fixed folder keeps compiled GPU shaders between runs. A self test uses other browser flags, which cannot share it.
         var data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Deducer",
             _selfTest == null ? "WebView2" : "WebView2-selftest");
-        var environment = await CoreWebView2Environment.CreateAsync(null, data, new CoreWebView2EnvironmentOptions(_selfTest == null ? null : SelfTest.BrowserFlags));
-        await _view.EnsureCoreWebView2Async(environment);
+        // Right after a crash the old browser process can still hold the folder for a moment.
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                var environment = await CoreWebView2Environment.CreateAsync(null, data, new CoreWebView2EnvironmentOptions(_selfTest == null ? null : SelfTest.BrowserFlags));
+                await _view.EnsureCoreWebView2Async(environment);
+                break;
+            }
+            catch (Exception) when (attempt < 4) { await Task.Delay(750 * (attempt + 1)); }
+        }
         var web = _view.CoreWebView2;
+        web.ProcessFailed += OnProcessFailed;
         web.Settings.IsStatusBarEnabled = false;
         web.Settings.AreDevToolsEnabled = _selfTest != null;
         web.Settings.IsPasswordAutosaveEnabled = false;
@@ -92,6 +107,46 @@ internal sealed class MainForm : Form
 
         if (_selfTest != null) _ = _selfTest.Run(web, Close);
         web.Navigate(Origin);
+    }
+
+    /// <summary>
+    /// A dead WebView2 process leaves the window blank (dark). Overlays that hook DXGI, such as RivaTuner Statistics
+    /// Server, have crashed the browser process here, and a page out of memory kills the renderer: reload the page
+    /// when the renderer dies, and build a new WebView when the browser itself does.
+    /// </summary>
+    private void OnProcessFailed(object? sender, CoreWebView2ProcessFailedEventArgs e)
+    {
+        var kind = e.ProcessFailedKind;
+        if (kind is not (CoreWebView2ProcessFailedKind.BrowserProcessExited or CoreWebView2ProcessFailedKind.RenderProcessExited
+            or CoreWebView2ProcessFailedKind.RenderProcessUnresponsive or CoreWebView2ProcessFailedKind.GpuProcessExited)) return;
+        if (_selfTest != null) { _selfTest.Fail(new InvalidOperationException($"WebView2 {kind} ({e.Reason}, exit {e.ExitCode})")); return; }
+        _recoveries = DateTime.UtcNow - _lastRecovery > TimeSpan.FromMinutes(2) ? 1 : _recoveries + 1;
+        _lastRecovery = DateTime.UtcNow;
+        if (_recoveries > 3)
+        {
+            BeginInvoke(() => MessageBox.Show(this,
+                $"หน้าจอของ DEDUCER หยุดทำงานซ้ำหลายครั้ง ({kind}). ถ้าเปิดโปรแกรม overlay อยู่ (เช่น RivaTuner/MSI Afterburner) ให้ยกเว้น Deducer.exe และ msedgewebview2.exe แล้วเปิดใหม่\n" +
+                $"DEDUCER's view keeps failing ({kind}). If an overlay such as RivaTuner/MSI Afterburner is running, exclude Deducer.exe and msedgewebview2.exe, then restart.",
+                "DEDUCER"));
+            return;
+        }
+        BeginInvoke(async () =>
+        {
+            try
+            {
+                if (kind == CoreWebView2ProcessFailedKind.BrowserProcessExited)
+                {
+                    var old = _view;
+                    Controls.Remove(old);
+                    old.Dispose();
+                    _view = NewView();
+                    Controls.Add(_view);
+                    await Start();
+                }
+                else _view.CoreWebView2?.Reload();
+            }
+            catch (Exception x) { MessageBox.Show(this, x.Message, "DEDUCER"); }
+        });
     }
 
     private async void OnRequest(object? sender, CoreWebView2WebResourceRequestedEventArgs e)
