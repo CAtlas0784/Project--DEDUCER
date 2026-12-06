@@ -30,7 +30,8 @@ public sealed class MaterialParameters
 /// <summary>Name rules that turn a game material into a plain PBR description.</summary>
 public static class MaterialRules
 {
-    private static readonly string[] BaseNames = ["basemap", "basecolormap", "basecolortexture", "basecolortexturesubuv", "basecolor", "basetexture", "basetex", "diffusemap", "diffuse", "diffusetexture", "albedomap", "albedo", "colormap", "texture", "tex", "maintex"];
+    // "T_BaseColor_Mask" is the colour-plus-alpha (_DA) map of the PCG decal materials (M_DecalPCG_SurfaceDomain).
+    private static readonly string[] BaseNames = ["basemap", "basecolormap", "basecolortexture", "basecolortexturesubuv", "tbasecolormask", "basecolormask", "basecolor", "basetexture", "basetex", "diffusemap", "diffuse", "diffusetexture", "albedomap", "albedo", "colormap", "texture", "tex", "maintex"];
     private static readonly string[] NormalNames = ["normalmap", "normal", "basenormalmap", "normaltexture", "texnormal", "nrm", "nmr", "nr"];
     private static readonly string[] OrmNames = ["mramap", "mra", "mrae", "mraemap", "ormmap", "orm", "armmap"];
     private static readonly string[] EmissiveNames = ["emissivemap", "emissive", "emissivetexture", "emissivetex", "firetex", "flametex", "glowmap", "emissivemask"];

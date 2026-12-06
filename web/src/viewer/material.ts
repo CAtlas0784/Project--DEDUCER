@@ -72,9 +72,14 @@ export async function buildMaterial(info: MaterialInfo, textures: TextureStore):
     load(info.opacity === info.baseColor ? null : info.opacity, false),
   ])
 
-  material.map = map
-  material.normalMap = normal
-  if (orm) {
+  // Texture2DArray materials (M_PBR_Building "TexArray"): each vertex picks its slice with the raw byte in
+  // vertex colour alpha (2 = slice 2 …). The base colour is sampled per vertex in the shader below; normal
+  // and packed maps from arrays would need the same lookup, so they are left out rather than drawn from slice 0.
+  const isArray = (t: THREE.Texture | null) => !!t && ((t as THREE.CompressedArrayTexture).isCompressedArrayTexture || (t as THREE.DataArrayTexture).isDataArrayTexture)
+  const baseArray = isArray(map) ? map : null
+  material.map = baseArray ? null : map
+  material.normalMap = isArray(normal) ? null : normal
+  if (orm && !isArray(orm)) {
     if (layout.occlusion) material.aoMap = orm
     if (layout.roughness || layout.smoothness) { material.roughnessMap = orm; material.roughness = 1 }
     if (layout.metallic) { material.metalnessMap = orm; material.metalness = 1 }
@@ -110,6 +115,13 @@ export async function buildMaterial(info: MaterialInfo, textures: TextureStore):
     if (blend.includes('add')) material.blending = THREE.AdditiveBlending
   }
 
+  if (/_Decal_/i.test(info.name)) {
+    // Mesh decals lie on the surface they decorate; pull them forward so they do not z-fight with it.
+    material.polygonOffset = true
+    material.polygonOffsetFactor = -1
+    material.polygonOffsetUnits = -4
+  }
+
   const timeUniform = { value: 0 }
   const hasAnimUv = !!(info.uvTransform && (info.uvTransform[4] !== 0 || info.uvTransform[5] !== 0)) || !!info.flipbook
   if (hasAnimUv || profile === 'emissiveFire') {
@@ -137,6 +149,30 @@ export async function buildMaterial(info: MaterialInfo, textures: TextureStore):
   const rimExp = Math.max(1, cs?.rimExponent ?? 4)
 
   material.onBeforeCompile = (shader) => {
+    if (baseArray) {
+      shader.uniforms.uBaseArray = { value: baseArray }
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', `#include <common>
+        #if !defined(USE_COLOR) && !defined(USE_COLOR_ALPHA)
+        attribute vec4 color;
+        #endif
+        varying vec2 vArrayUv;
+        flat varying float vArrayLayer;`)
+        .replace('#include <uv_vertex>', `#include <uv_vertex>
+        vArrayUv = uv;
+        #if defined(USE_COLOR)
+        vArrayLayer = 0.0;
+        #else
+        vArrayLayer = floor(color.a * 255.0 + 0.5);
+        #endif`)
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', `#include <common>
+        uniform sampler2DArray uBaseArray;
+        varying vec2 vArrayUv;
+        flat varying float vArrayLayer;`)
+        .replace('#include <map_fragment>', `#include <map_fragment>
+        diffuseColor *= texture(uBaseArray, vec3(vArrayUv, vArrayLayer));`)
+    }
     shader.uniforms.uTime = timeUniform
     shader.uniforms.uEmissiveMask = { value: emissiveMask }
     shader.uniforms.uHasEmissiveMask = { value: emissiveMask ? 1 : 0 }
@@ -241,7 +277,7 @@ export async function buildMaterial(info: MaterialInfo, textures: TextureStore):
     }
   }
 
-  material.customProgramCacheKey = () => `deducer-${profile}-${JSON.stringify(layout)}-${hasAnimUv ? 1 : 0}-${emissiveMask ? 1 : 0}-${fr[0] > 0 ? 1 : 0}-${hasCharShader ? 1 : 0}`
+  material.customProgramCacheKey = () => `deducer-${profile}-${JSON.stringify(layout)}-${hasAnimUv ? 1 : 0}-${emissiveMask ? 1 : 0}-${fr[0] > 0 ? 1 : 0}-${hasCharShader ? 1 : 0}-${baseArray ? 'arr' : ''}`
   return material
 }
 

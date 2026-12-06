@@ -55,6 +55,14 @@ export class TextureStore {
     const file = new Container<TextureJson>(await getBinary('texture', { path, maxSize: this.maxSize }), 'DTEX')
     const { json } = file
     const mips = json.mips.map((m) => ({ data: file.bytes(m.offset, m.length), width: m.width, height: m.height }))
+    const layers = json.layers ?? 1
+    if (json.format === 'rgba8' && layers > 1) {
+      const texture = new THREE.DataArrayTexture(mips[0].data, json.width, json.height, layers)
+      texture.generateMipmaps = true
+      texture.magFilter = THREE.LinearFilter
+      texture.minFilter = THREE.LinearMipmapLinearFilter
+      return texture
+    }
     if (json.format === 'rgba8') {
       const texture = new THREE.DataTexture(mips[0].data, json.width, json.height, THREE.RGBAFormat)
       if (mips.length > 1) texture.mipmaps = mips as unknown as typeof texture.mipmaps
@@ -73,9 +81,11 @@ export class TextureStore {
       bc6h: [THREE.RGB_BPTC_UNSIGNED_Format, bptc], bc7: [THREE.RGBA_BPTC_Format, bptc],
     }
     const [format, supported] = formats[json.format]
-    // WebGL needs the top level to be a whole number of blocks; otherwise ask the host for a PNG.
+    // WebGL needs the top level to be a whole number of blocks; otherwise ask the host for a PNG (one slice only).
     if (!supported || json.width % 4 || json.height % 4) return null
-    const texture = new THREE.CompressedTexture(mips as unknown as THREE.CompressedTextureMipmap[], json.width, json.height, format)
+    const texture = layers > 1
+      ? new THREE.CompressedArrayTexture(mips as unknown as THREE.CompressedTextureMipmap[], json.width, json.height, layers, format)
+      : new THREE.CompressedTexture(mips as unknown as THREE.CompressedTextureMipmap[], json.width, json.height, format)
     texture.magFilter = THREE.LinearFilter
     texture.minFilter = mips.length > 1 ? THREE.LinearMipmapLinearFilter : THREE.LinearFilter
     return texture

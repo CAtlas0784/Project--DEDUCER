@@ -329,8 +329,9 @@ export class WorldSceneStreamer {
     ray.setFromCamera(new THREE.Vector2(x, y), camera)
     const byObject = new Map<THREE.Object3D, StreamedNodeRecord>()
     for (const rec of this.nodeRecords.values()) byObject.set(rec.object, rec)
-    const hits = ray.intersectObject(this.root, true).filter((h) => h.object.visible)
-    const out: { distance: number; component: string; mesh: string; map: string; layer: string; material: string; instance?: number }[] = []
+    const shown = (o: THREE.Object3D | null): boolean => { for (; o; o = o.parent) if (!o.visible) return false; return true }
+    const hits = ray.intersectObject(this.root, true).filter((h) => !(h.object as THREE.Line).isLine && shown(h.object))
+    const out: { distance: number; component: string; mesh: string; map: string; layer: string; material: string; blend: string; instance?: number; obj: string }[] = []
     for (const h of hits) {
       let rec: StreamedNodeRecord | undefined
       for (let o: THREE.Object3D | null = h.object; o && !rec; o = o.parent) rec = byObject.get(o)
@@ -344,7 +345,9 @@ export class WorldSceneStreamer {
         map: (rec?.sourceMapPath ?? '').split('/').pop() ?? '',
         layer: rec?.layer ?? '',
         material: mat?.name ?? '',
+        blend: mat ? `${mat.transparent ? 'translucent' : 'opaque'} a=${mat.opacity} test=${mat.alphaTest} map=${!!(mat as THREE.MeshStandardMaterial).map} alphaMap=${!!(mat as THREE.MeshStandardMaterial).alphaMap} ${JSON.stringify(mat.userData)}`.slice(0, 300) : '',
         instance: h.instanceId,
+        obj: `${h.object.type}#${h.object.id} v=${(h.object as THREE.Mesh).geometry?.attributes?.position?.count} g=${(h.object as THREE.Mesh).geometry?.groups?.length} parent=${h.object.parent?.name}#${h.object.parent?.id}`,
       })
       if (out.length >= max) break
     }
