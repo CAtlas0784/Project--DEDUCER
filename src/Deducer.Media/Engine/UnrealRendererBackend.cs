@@ -74,17 +74,27 @@ public sealed class UnrealRendererBackend : IRendererBackend
 
         object? shotsObj = null;
         var requireLiveRender = false;
+        var openInEditor = false;
+        var renderVideo = false;
+        string? outputVideoPath = null;
         if (request.EngineOptions != null)
         {
             if (request.EngineOptions.TryGetValue("shots", out var s)) shotsObj = s;
             if (request.EngineOptions.TryGetValue("requireLiveRender", out var rlr) && rlr is bool b) requireLiveRender = b;
+            if (request.EngineOptions.TryGetValue("openInEditor", out var oie) && oie is bool ob) openInEditor = ob;
+            if (request.EngineOptions.TryGetValue("renderVideo", out var rv) && rv is bool rb) renderVideo = rb;
+            if (request.EngineOptions.TryGetValue("outputVideoPath", out var ovp) && ovp is string ovs) outputVideoPath = ovs;
         }
+        outputVideoPath ??= Path.Combine(request.OutputDirectory, "render.mp4");
 
         File.WriteAllText(manifestPath, JsonSerializer.Serialize(new
         {
             schema = "deducer.ue54.bundle.v2",
             requestId = request.RequestId,
             bundleDir = request.OutputDirectory,
+            openInEditor,
+            renderVideo,
+            outputVideoPath,
             coordinateSystem = new
             {
                 canonical = "Canonical_YUp_M_RH",
@@ -172,24 +182,127 @@ public sealed class UnrealRendererBackend : IRendererBackend
         var args = new[]
         {
             uproject,
-            $"-ExecutePythonScript={scriptPath} \"{manifestPath}\"",
+            $"-ExecutePythonScript={scriptPath.Replace('\\', '/')}",
             "-unattended",
             "-nop4",
             "-nosplash",
         };
         var run = await _host.RunAsync(cmdExe, args, bundleDir, TimeSpan.FromSeconds(timeoutSec), ct);
+        string? savedLevelPath = null;
+        string? framesDir = null;
+        var framesRendered = 0;
+        var videoFps = 0f;
+        var reportWarnings = new List<string>();
+        foreach (var repPath in new[] { Path.Combine(request.OutputDirectory, "ue54_capture_report.json"), Path.Combine(bundleDir, "ue54_capture_report.json") })
+        {
+            if (!File.Exists(repPath)) continue;
+            try
+            {
+                using var doc = JsonDocument.Parse(File.ReadAllText(repPath));
+                if (doc.RootElement.TryGetProperty("savedLevelPath", out var sl))
+                    savedLevelPath = sl.GetString();
+                if (doc.RootElement.TryGetProperty("capture", out var cap))
+                {
+                    if (cap.TryGetProperty("framesDir", out var fd)) framesDir = fd.GetString();
+                    if (cap.TryGetProperty("framesRendered", out var fr) && fr.TryGetInt32(out var frVal)) framesRendered = frVal;
+                    if (cap.TryGetProperty("fps", out var fp) && fp.TryGetSingle(out var fpVal)) videoFps = fpVal;
+                    if (cap.TryGetProperty("warnings", out var ws))
+                        foreach (var w in ws.EnumerateArray())
+                            if (w.GetString() is { Length: > 0 } wStr) reportWarnings.Add(wStr);
+                }
+                break;
+            }
+            catch { }
+        }
+
+        string? finalVideoPath = null;
+        if (renderVideo && framesRendered > 0 && !string.IsNullOrWhiteSpace(framesDir) && Directory.Exists(framesDir))
+        {
+            var encodePy = Path.Combine(bundleDir, "encode_mp4.py");
+            File.WriteAllText(encodePy, $$"""
+                import cv2, glob, os, sys
+                frames_dir = sys.argv[1]
+                out_mp4 = sys.argv[2]
+                fps = float(sys.argv[3])
+                files = sorted(glob.glob(os.path.join(frames_dir, "frame_*.png")))
+                if not files:
+                    sys.exit(2)
+                img0 = cv2.imread(files[0])
+                h, w = img0.shape[:2]
+                vw = None
+                for codec in ("avc1", "mp4v"):
+                    cand = cv2.VideoWriter(out_mp4, cv2.VideoWriter_fourcc(*codec), fps, (w, h))
+                    if cand.isOpened():
+                        vw = cand
+                        break
+                    cand.release()
+                if vw is None:
+                    sys.exit(3)
+                for f in files:
+                    im = cv2.imread(f)
+                    if im is not None:
+                        vw.write(im)
+                vw.release()
+                """, new UTF8Encoding(false));
+            var encRun = await _host.RunAsync(
+                "python",
+                [encodePy, framesDir, outputVideoPath, (videoFps > 0 ? videoFps : 30f).ToString(System.Globalization.CultureInfo.InvariantCulture)],
+                bundleDir,
+                TimeSpan.FromSeconds(120),
+                ct);
+            if (encRun.ExitCode == 0 && File.Exists(outputVideoPath) && new FileInfo(outputVideoPath).Length > 1024)
+                finalVideoPath = outputVideoPath;
+            else
+                reportWarnings.Add($"MP4 encode warning (exit={encRun.ExitCode}): {encRun.Stderr}".Trim());
+        }
+
+        var imageExists = File.Exists(request.OutputImagePath) && new FileInfo(request.OutputImagePath).Length > 1024;
+        var savedLevelExistsOnDisk = false;
+        if (!string.IsNullOrWhiteSpace(savedLevelPath))
+        {
+            var relUmap = savedLevelPath.StartsWith("/Game/", StringComparison.OrdinalIgnoreCase)
+                ? savedLevelPath["/Game/".Length..].Replace('/', Path.DirectorySeparatorChar) + ".umap"
+                : null;
+            if (relUmap != null)
+            {
+                var umapDisk = Path.Combine(Path.GetDirectoryName(uproject)!, "Content", relUmap);
+                savedLevelExistsOnDisk = File.Exists(umapDisk) && new FileInfo(umapDisk).Length > 1024;
+            }
+        }
+
+        var processOk = run.ExitCode == 0 && !run.TimedOut;
+        var missingRender = requireLiveRender && !openInEditor && !renderVideo && !imageExists;
+        var missingVideo = requireLiveRender && renderVideo && framesRendered <= 0;
+        var missingLevel = openInEditor && !savedLevelExistsOnDisk;
+        var ok = processOk && !missingRender && !missingVideo && !missingLevel;
+        string? errMsg = null;
+        if (!processOk)
+            errMsg = string.IsNullOrWhiteSpace(run.Stderr) ? run.Stdout : run.Stderr;
+        else if (missingRender)
+            errMsg = $"UE 5.4 completed without producing render PNG ({request.OutputImagePath}). {string.Join("; ", reportWarnings)}".Trim();
+        else if (missingVideo)
+            errMsg = $"UE 5.4 completed without rendering video frames ({framesDir ?? "none"}). {string.Join("; ", reportWarnings)}".Trim();
+        else if (missingLevel)
+            errMsg = $"UE 5.4 completed without saving level .umap ({savedLevelPath ?? "null"}). {string.Join("; ", reportWarnings)}".Trim();
+
         return new RenderResult(
-            Success: run.ExitCode == 0 && !run.TimedOut,
+            Success: ok,
             BackendId: "unreal-native",
-            Status: run.ExitCode == 0 && !run.TimedOut ? "Rendered" : "Failed",
-            OutputImagePath: File.Exists(request.OutputImagePath) ? request.OutputImagePath : null,
+            Status: ok ? "Rendered" : "Failed",
+            OutputImagePath: imageExists ? request.OutputImagePath : null,
             BundleManifestPath: manifestPath,
             DurationSeconds: run.DurationSeconds,
             PeakMemoryBytes: run.PeakWorkingSetBytes,
             TrianglesRendered: tris,
-            Summary: $"UE 5.4 executed in {run.DurationSeconds:F2}s (exit={run.ExitCode}).",
-            Warnings: [],
-            Error: run.ExitCode == 0 ? null : (string.IsNullOrWhiteSpace(run.Stderr) ? run.Stdout : run.Stderr));
+            Summary: ok
+                ? $"UE 5.4 executed in {run.DurationSeconds:F2}s (level={savedLevelPath ?? "none"}, png={(imageExists ? "OK" : "none")}, frames={framesRendered})."
+                : $"UE 5.4 failed in {run.DurationSeconds:F2}s (exit={run.ExitCode}).",
+            Warnings: reportWarnings,
+            Error: errMsg,
+            OutputVideoPath: finalVideoPath,
+            FramesDirectory: framesDir,
+            FramesRendered: framesRendered,
+            VideoFps: videoFps);
     }
 
     public RenderProcessMetrics GetProcessMetrics() => _host.GetMetrics();

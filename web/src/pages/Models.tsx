@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { Camera, Download, FolderOpen, Grid3x3, Move, Plus, Redo2, RotateCcw, RotateCw, Scaling, Spline, SquareDashed, Undo2 } from 'lucide-react'
+import { Camera, Download, FolderOpen, Grid3x3, Move, Plus, Redo2, RotateCcw, RotateCw, Scaling, Sparkles, Spline, SquareDashed, Undo2 } from 'lucide-react'
 import type { PageProps } from '@/App'
 import { get, type AnimResolveResult, type ModelItem, type Page as Paging } from '@/lib/api'
 import { go, useDebounced, useLoad, usePaged } from '@/lib/hooks'
@@ -199,6 +199,7 @@ function Toolbar({ studio }: { studio: Studio }) {
       <Button title={t('แสดงกระดูก', 'Show bones')} active={studio.showBones} icon={<Spline />} onClick={() => studio.setShowBones(!studio.showBones)} />
       <Button title={t('โครงลวด', 'Wireframe')} active={studio.wireframe} icon={<SquareDashed />} onClick={() => studio.setWireframe(!studio.wireframe)} />
       <Button title={t('พื้นตาราง', 'Grid')} active={studio.grid} icon={<Grid3x3 />} onClick={() => studio.setGrid(!studio.grid)} />
+      <Button title={t('Bloom (HDR VFX)', 'Bloom (HDR VFX)')} active={studio.bloom} icon={<Sparkles />} onClick={() => studio.setBloom(!studio.bloom)} />
       <Select aria-label={t('แสง', 'Lighting')} value={studio.lighting} onChange={(e) => studio.setLighting(e.target.value as Lighting)}>
         {lights.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
       </Select>

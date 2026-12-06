@@ -1,5 +1,51 @@
 namespace Deducer.Media;
 
+public sealed record FxBaseNewParams(
+    float[]? BaseColorCtrl = null,
+    float[]? BaseOffset = null,
+    bool BaseRadialUv = false,
+    float BaseDistortion = 0f,
+    float BaseDesaturation = 0f,
+    string? AddColorTexture = null,
+    float[]? AddColorCtrl = null,
+    float[]? AddOffset = null,
+    float[]? AddChannelSelect = null,
+    bool AddRadialUv = false,
+    float AddDistortion = 0f,
+    float AddAlphaAddOrMulti = 1f,
+    float AddColorAddOrMulti = 1f,
+    string? DistortionTexture = null,
+    float[]? DistortionCtrl = null,
+    bool DistortionRadialUv = false,
+    float[]? DistortionIntensity = null,
+    float[]? DistortionChannelMask = null,
+    string? MaskTexture = null,
+    float[]? MaskCtrl = null,
+    float[]? MaskOffset = null,
+    float[]? MaskChannelSelect = null,
+    string? DissolveTexture = null,
+    float[]? DissolveCtrl = null,
+    bool DissolveRadialUv = false,
+    float DissolveDistortion = 0f,
+    float[]? DissolveChannelSelect = null,
+    float DissolveControl = 0f,
+    float DissolveEdgeSharpness = 5f,
+    float[]? DissolveEdgeColor = null,
+    bool FresnelFade = false,
+    float FresnelPower = 2.5f,
+    string[]? DynamicParameterNames = null);
+
+public sealed record CharacterShaderParams(
+    string? LightingBlendMask = null,
+    float? DividingLineOffset = null,
+    float[]? DividingLineColor = null,
+    float? FresnelLightStrength = null,
+    float[]? FresnelLightColor = null,
+    float? FresnelShadeStrength = null,
+    float[]? FresnelShadeColor = null,
+    float? RimFraction = null,
+    float? RimExponent = null);
+
 public sealed record MaterialInfo(string Name, string? BaseColor, string? Normal, string? Orm, string? OrmLayout, string? Emissive,
     string? Opacity, float[] Color, float Metallic, float Roughness, string Blend, float AlphaCutoff, bool DoubleSided,
     string ShadingModel = "defaultLit",
@@ -11,7 +57,9 @@ public sealed record MaterialInfo(string Name, string? BaseColor, string? Normal
     float[]? UvTransform = null,
     float[]? Flipbook = null,
     float[]? Fresnel = null,
-    IReadOnlyList<string>? Warnings = null);
+    IReadOnlyList<string>? Warnings = null,
+    FxBaseNewParams? FxBaseNew = null,
+    CharacterShaderParams? CharacterShader = null);
 
 public sealed record MeshSection(int Material, int First, int Count);
 

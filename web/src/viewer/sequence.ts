@@ -4,6 +4,7 @@ import { Character, loadModel, type ModelFile } from './character'
 import { parseClip, type Clip } from './clip'
 import { tickAnimatedMaterials } from './material'
 import type { TextureStore } from './textures'
+import type { EmitterRuntimeDiagnostics } from '@/ui/VfxDebugPanel'
 import { NiagaraVfxGroup } from './vfx'
 
 const asNumber = (v: number | boolean) => Number(v)
@@ -157,6 +158,7 @@ export class SequencePlayer {
   private charPool = new Map<string, PoolEntry>()
   private attachedLevels = new WeakSet<Level>()
   private showingPreviewPool = false
+  private vfxLoading = new WeakSet<Actor>()
   private textures: TextureStore
   private signal: AbortSignal
 
@@ -248,6 +250,17 @@ export class SequencePlayer {
         }
         if (t.type === 'animation') for (const s of t.sections) if (s.anim) clipPaths.add(s.anim)
       }
+      // Deduplicate child NiagaraComponent* bindings that mirror their parent VFX actor
+      for (const actor of level.actors.values()) {
+        if (!actor.vfxPath || !actor.binding.parent) continue
+        const parentActor = level.actors.get(actor.binding.parent)
+        if (parentActor?.vfxPath && parentActor.vfxPath.toLowerCase() === actor.vfxPath.toLowerCase()) {
+          if (actor.vfx.length) parentActor.vfx.push(...actor.vfx)
+          if (!parentActor.visibility.length && actor.visibility.length) parentActor.visibility.push(...actor.visibility)
+          if (!parentActor.attach.length && actor.attach.length) parentActor.attach.push(...actor.attach)
+          actor.vfxPath = null
+        }
+      }
       return level
     }
 
@@ -292,26 +305,6 @@ export class SequencePlayer {
         }
         this.charPool.set(key, { all: pool, free: [...pool] })
         for (const s of group) s.actor.charKey = key
-      }).finally(tick))
-    }
-    const vfxActors: Actor[] = []
-    const collectVfx = (lv: Level) => {
-      for (const a of lv.actors.values()) if (a.vfxPath) vfxActors.push(a)
-      for (const s of lv.shots) if (s.level) collectVfx(s.level)
-    }
-    collectVfx(this.root)
-    for (const a of vfxActors) {
-      jobs.push(assetRun(async () => {
-        try {
-          const vfx = await NiagaraVfxGroup.load(a.vfxPath!, this.textures, this.signal)
-          if (vfx) {
-            a.vfxGroup = vfx
-            a.isCharacterEffect ||= vfx.isCharacterEffect
-            a.object.add(vfx.group)
-          }
-        } catch {
-          // Optional VFX failure must not block sequence playback
-        }
       }).finally(tick))
     }
     await Promise.all(jobs)
@@ -392,8 +385,8 @@ export class SequencePlayer {
   vfxFilter = { show: true, character: true, environment: true, particles: true }
   private activeCameraRef?: THREE.Camera
 
-  activeVfx(): { data: NiagaraVfxSystemData; attachSocket?: string | null; visible: boolean; isCharacter: boolean }[] {
-    const out: { data: NiagaraVfxSystemData; attachSocket?: string | null; visible: boolean; isCharacter: boolean }[] = []
+  activeVfx(): { data: NiagaraVfxSystemData; attachSocket?: string | null; visible: boolean; isCharacter: boolean; runtimeStats?: EmitterRuntimeDiagnostics[] }[] {
+    const out: { data: NiagaraVfxSystemData; attachSocket?: string | null; visible: boolean; isCharacter: boolean; runtimeStats?: EmitterRuntimeDiagnostics[] }[] = []
     const walk = (lv: Level | undefined) => {
       if (!lv) return
       for (const a of lv.actors.values()) {
@@ -403,6 +396,7 @@ export class SequencePlayer {
             attachSocket: a.vfxGroup.attachSocket,
             visible: a.vfxGroup.group.visible,
             isCharacter: a.isCharacterEffect,
+            runtimeStats: a.vfxGroup.getDiagnostics(),
           })
         }
       }
@@ -448,6 +442,11 @@ export class SequencePlayer {
       level.group.visible = false
       for (const a of level.actors.values()) {
         if (a.character) this.releaseCharacter(a)
+        if (a.vfxGroup) {
+          a.vfxGroup.dispose()
+          a.vfxGroup.group.removeFromParent()
+          a.vfxGroup = null
+        }
         if (a.object.parent) a.object.removeFromParent()
       }
       for (const s of level.shots) if (s.level) this.releaseInactive(s.level, 0, false)
@@ -488,25 +487,45 @@ export class SequencePlayer {
     }
     const attach = at(actor.attach, time)
     const attachTarget = attach?.binding ? level.actors.get(attach.binding) : undefined
-    const parent = attachTarget?.object || level.group
+    const parentTarget = attachTarget ?? (actor.binding.parent ? level.actors.get(actor.binding.parent) : undefined)
+    const parent = parentTarget?.object || level.group
     if (object.parent !== parent && parent !== object) parent.add(object)
     // Sections keep their last value after they end, like Unreal's "keep state".
     const transform = at(actor.transform, time) ?? lastEnded(actor.transform, time) ?? actor.transform[0]
     if (transform) applyTransform(this.read(transform), time, object)
-    if (actor.vfxGroup) {
+    if (actor.vfxPath) {
       const vfxSec = actor.vfx.length ? at(actor.vfx, time) : null
       const spawnActive = actor.vfx.length === 0 || !!vfxSec
       const isChar = actor.isCharacterEffect || !!attachTarget?.character || !!actor.binding.parent
       const filterOk = this.vfxFilter.show && this.vfxFilter.particles && (isChar ? this.vfxFilter.character : this.vfxFilter.environment)
       const vfxVisible = isVisible && spawnActive && filterOk
-      actor.vfxGroup.group.visible = vfxVisible
-      if (vfxVisible) {
-        actor.vfxGroup.attachSocket = attach?.socket ?? null
-        if (attachTarget?.character && attach?.socket) {
-          actor.vfxGroup.syncAttachment(attachTarget.character)
+      if (vfxVisible && !actor.vfxGroup && !this.vfxLoading.has(actor)) {
+        this.vfxLoading.add(actor)
+        void NiagaraVfxGroup.load(actor.vfxPath, this.textures, this.signal)
+          .then((vfx) => {
+            if (!vfx || this.signal.aborted) {
+              vfx?.dispose()
+              return
+            }
+            actor.vfxGroup = vfx
+            actor.isCharacterEffect ||= vfx.isCharacterEffect
+            actor.object.add(vfx.group)
+            const localT = vfxSec ? Math.max(0, time - vfxSec.start + (vfxSec.startOffset ?? 0)) : time
+            vfx.setTime(localT, this.activeCameraRef)
+          })
+          .catch(() => {})
+          .finally(() => this.vfxLoading.delete(actor))
+      }
+      if (actor.vfxGroup) {
+        actor.vfxGroup.group.visible = vfxVisible
+        if (vfxVisible) {
+          actor.vfxGroup.attachSocket = attach?.socket ?? null
+          if (attachTarget?.character && attach?.socket) {
+            actor.vfxGroup.syncAttachment(attachTarget.character)
+          }
+          const localT = vfxSec ? Math.max(0, time - vfxSec.start + (vfxSec.startOffset ?? 0)) : time
+          actor.vfxGroup.setTime(localT, this.activeCameraRef)
         }
-        const localT = vfxSec ? Math.max(0, time - vfxSec.start + (vfxSec.startOffset ?? 0)) : time
-        actor.vfxGroup.setTime(localT, this.activeCameraRef)
       }
     }
     if (actor.charKey && isVisible) {

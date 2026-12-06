@@ -4,7 +4,7 @@ import { get, type NiagaraVfxSystemData, type SequenceEnvironmentInfo, type Worl
 import { useLang } from '@/lib/lang'
 import { baseName, num } from '@/lib/util'
 import { Badge, Check, Select } from '@/ui'
-import { VfxDebugPanel } from '@/ui/VfxDebugPanel'
+import { VfxDebugPanel, type EmitterRuntimeDiagnostics } from '@/ui/VfxDebugPanel'
 import type { WorldStreamStats } from '@/viewer/world'
 
 export type TimelineEnvLayers = {
@@ -46,7 +46,7 @@ export function TimelineEnvPanel({
   envStats: WorldStreamStats | null
   vfxFilter: TimelineVfxFilter
   onVfxFilter: (next: TimelineVfxFilter) => void
-  vfxSystems: { data: NiagaraVfxSystemData; attachSocket?: string | null; visible: boolean; isCharacter: boolean }[]
+  vfxSystems: { data: NiagaraVfxSystemData; attachSocket?: string | null; visible: boolean; isCharacter: boolean; runtimeStats?: EmitterRuntimeDiagnostics[] }[]
 }) {
   const { t } = useLang()
   const [mapQuery, setMapQuery] = useState('')

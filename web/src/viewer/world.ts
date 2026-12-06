@@ -24,6 +24,8 @@ export type StreamedNodeRecord = {
   vertexCount: number
   triangleCount: number
   isHlod: boolean
+  /** World-space bounding sphere, used for distance / screen-size culling. */
+  sphere?: THREE.Sphere
 }
 
 export type WorldStreamStats = {
@@ -67,6 +69,111 @@ function makeTransformMatrix(pos: [number, number, number], rot: [number, number
   )
 }
 
+/** Mesh LODs kept per asset (game ships up to 6; the last ones are tiny). */
+const MAX_LODS = 4
+/** LOD i is used beyond boundingRadius × factor[i] metres (≈ Unreal screen sizes 0.5 / 0.2 / 0.08). */
+const LOD_DISTANCE_FACTORS = [0, 6, 16, 40]
+/** Hide an object once its bounding radius is below this fraction of its distance (~0.5% of the view). */
+const MIN_SCREEN_RATIO = 0.006
+
+function maxAbsScale(s: [number, number, number]) {
+  return Math.max(Math.abs(s[0]), Math.abs(s[1]), Math.abs(s[2]), 1e-3)
+}
+
+/** Grids that hold lighting probes / masks, never drawable geometry. */
+const NON_GEOMETRY_GRID = /^(ProbeGI|ProjectionMask)/i
+/** HLOD proxy meshes can also sit inside ordinary (non-HLOD) cells; detect them by name. */
+const HLOD_PROXY = /_HLOD\d|HLODLayer|_PC_StaticMesh$/i
+/** Fallback when the map's grid table did not give a loading range (MainGrid in SP_OW_Main is 240 m). */
+const DEFAULT_LOADING_RANGE = 240
+
+/** Distance on the ground plane (XZ) from a point to the cell's grid square; 0 when the point is inside it. */
+export function cellDistanceXZ(cell: WorldStreamingCellInfo, p: THREE.Vector3): number {
+  const dx = Math.max(0, Math.abs(p.x - cell.center[0]) - cell.extent[0])
+  const dz = Math.max(0, Math.abs(p.z - cell.center[2]) - cell.extent[2])
+  return Math.hypot(dx, dz)
+}
+
+/** Width of a distance ring. Inside one ring the biggest cells go first, so ground and roads beat props. */
+const PRIORITY_RING_METERS = 40
+/** Content toggled by quest state (on/off per save game): stream it after everything that is always visible. */
+const CONDITIONAL_GRID = /^AndLogicOperator$/i
+
+/**
+ * Order in which cells inside the loading range are streamed: lower first.
+ * Near rings first (what is around the player), and within a ring the largest cells first: in World
+ * Partition the big grid levels hold the actors too large for small cells (ground shapes, roads, building
+ * shells), which is what makes the scene read as a city; the 16 m cells are props laid on top of them.
+ */
+export function cellStreamPriority(cell: WorldStreamingCellInfo, dist: number): number {
+  const ring = Math.floor(dist / PRIORITY_RING_METERS)
+  const sizeRank = Math.log2(Math.max(1, cell.extent[0])) // 16 m → 4 … 16384 m → 14
+  const conditional = CONDITIONAL_GRID.test(cell.gridName) ? 1e6 : 0
+  return conditional + ring * 100 - sizeRank
+}
+
+const HLOD_LEVEL = /^HLOD(\d+)/i
+const hlodInnerCache = new WeakMap<WorldStreamingCellInfo[], Map<number, number>>()
+
+/** Loading range of each HLOD level's grid, read from the cells (HLOD0 → 400 m, HLOD1 → 600 m in SP_OW_Main). */
+function hlodLevelRanges(cells: WorldStreamingCellInfo[]): Map<number, number> {
+  let m = hlodInnerCache.get(cells)
+  if (!m) {
+    m = new Map()
+    for (const c of cells) {
+      const lvl = HLOD_LEVEL.exec(c.gridName)
+      if (lvl && c.loadingRange && !m.has(+lvl[1])) m.set(+lvl[1], c.loadingRange)
+    }
+    hlodInnerCache.set(cells, m)
+  }
+  return m
+}
+
+/**
+ * Unreal's World Partition rule: a cell streams in when the source is within its grid's loading range
+ * of the cell's grid square. Selecting by nearest cell *centre* instead (the old behaviour) only ever
+ * picked the tiny 16–32 m cells and skipped the larger cells that hold ground, roads and buildings.
+ *
+ * HLOD levels nest like the game: HLOD0 fills the ring between the detail range and its own range,
+ * HLOD1 the ring beyond HLOD0, and so on — so proxies never draw on top of the real meshes they replace.
+ */
+export function selectStreamingCells(
+  cells: WorldStreamingCellInfo[],
+  source: THREE.Vector3,
+  opts: { hlod: boolean; rangeScale?: number; skip?: Set<string>; detailRange?: number },
+): WorldStreamingCellInfo[] {
+  const scale = opts.rangeScale ?? 1
+  const detailRange = (opts.detailRange ?? DEFAULT_LOADING_RANGE) * scale
+  const hlodRanges = opts.hlod ? hlodLevelRanges(cells) : null
+  const picked: { cell: WorldStreamingCellInfo; dist: number }[] = []
+  for (const c of cells) {
+    if (c.isHlod !== opts.hlod || c.state !== 'readable' || !c.packagePath) continue
+    if (opts.skip?.has(c.packagePath) || NON_GEOMETRY_GRID.test(c.gridName)) continue
+    if (![...c.center, c.extent[0], c.extent[2]].every(Number.isFinite)) continue
+    const dist = cellDistanceXZ(c, source)
+    const range = (c.loadingRange && c.loadingRange > 0 ? c.loadingRange : DEFAULT_LOADING_RANGE) * scale
+    if (dist > range) continue
+    if (hlodRanges && dist < hlodInnerRange(c, hlodRanges, detailRange, scale)) continue
+    picked.push({ cell: c, dist })
+  }
+  picked.sort((a, b) => cellStreamPriority(a.cell, a.dist) - cellStreamPriority(b.cell, b.dist))
+  return picked.map((p) => p.cell)
+}
+
+/** Inner edge of an HLOD cell's ring: the range of the level below it (detail range for HLOD0). */
+function hlodInnerRange(c: WorldStreamingCellInfo, ranges: Map<number, number>, detailRange: number, scale: number): number {
+  const lvl = HLOD_LEVEL.exec(c.gridName)
+  const below = lvl ? ranges.get(+lvl[1] - 1) : undefined
+  return below != null ? below * scale : detailRange
+}
+
+/** True when an HLOD cell should be drawn for this source (inside its ring). */
+export function hlodCellActive(cells: WorldStreamingCellInfo[], c: WorldStreamingCellInfo, source: THREE.Vector3, rangeScale = 1): boolean {
+  const dist = cellDistanceXZ(c, source)
+  const range = (c.loadingRange && c.loadingRange > 0 ? c.loadingRange : DEFAULT_LOADING_RANGE) * rangeScale
+  return dist <= range && dist >= hlodInnerRange(c, hlodLevelRanges(cells), DEFAULT_LOADING_RANGE * rangeScale, rangeScale)
+}
+
 export class WorldSceneStreamer {
   readonly root = new THREE.Group()
   readonly layers: Record<WorldLayerKey, THREE.Group> = {
@@ -104,6 +211,8 @@ export class WorldSceneStreamer {
   private warnings: string[] = []
   private loading = false
   private streamingCellsBusy = false
+  private rangeScale = 1
+  private includeHlod = false
   private onStats: (stats: WorldStreamStats) => void
 
   constructor(textures: TextureStore, onStats: (stats: WorldStreamStats) => void) {
@@ -166,15 +275,24 @@ export class WorldSceneStreamer {
     })
   }
 
+  /**
+   * Distance + screen-size culling, like Unreal's cull distance volumes: an object is drawn while its bounding
+   * sphere covers at least MIN_SCREEN_RATIO of the view (radius / distance), and never past maxDistanceMeters.
+   * Small props drop out first, buildings and ground stay — this is what keeps tens of thousands of meshes fast.
+   */
   updateCulling(cameraPos: THREE.Vector3, maxDistanceMeters = 1400) {
-    const maxSq = maxDistanceMeters * maxDistanceMeters
     for (const [, rec] of this.nodeRecords) {
-      if (rec.layer === 'terrain' || rec.isHlod) continue
-      const p = rec.node.position
-      const dx = p[0] - cameraPos.x
-      const dy = p[1] - cameraPos.y
-      const dz = p[2] - cameraPos.z
-      rec.object.visible = rec.object.userData.userHidden !== true && (dx * dx + dy * dy + dz * dz) <= maxSq
+      if (rec.isHlod) continue
+      const sp = rec.sphere
+      let visible: boolean
+      if (sp) {
+        const d = Math.max(0, sp.center.distanceTo(cameraPos) - sp.radius)
+        visible = rec.layer === 'terrain' ? d <= maxDistanceMeters * 2 : d <= maxDistanceMeters && sp.radius >= d * MIN_SCREEN_RATIO
+      } else {
+        const p = rec.node.position
+        visible = Math.hypot(p[0] - cameraPos.x, p[1] - cameraPos.y, p[2] - cameraPos.z) <= maxDistanceMeters
+      }
+      rec.object.visible = rec.object.userData.userHidden !== true && visible
     }
   }
 
@@ -186,6 +304,8 @@ export class WorldSceneStreamer {
       maxInitialDetailCells?: number
       maxSublevels?: number
       includeHlod?: boolean
+      /** Multiplies every grid's loading range (1 = what the game uses). */
+      rangeScale?: number
     },
   ) {
     this.resetScene()
@@ -210,30 +330,34 @@ export class WorldSceneStreamer {
           ? new THREE.Vector3(opts.stageCenter[0], opts.stageCenter[1], opts.stageCenter[2])
           : this.pickInitialFocus(ov)
 
+        this.rangeScale = opts?.rangeScale ?? 1
+        this.includeHlod = !!opts?.includeHlod
         const recSet = new Set((opts?.recommendedCells ?? []).map((x) => x.toLowerCase()))
-        const detailCells = ov.cells
-          .filter((c) => !c.isHlod && c.state === 'readable' && c.packagePath)
-          .sort((a, b) => {
-            const aRec = recSet.has(a.packagePath!.toLowerCase()) ? 0 : 1
-            const bRec = recSet.has(b.packagePath!.toLowerCase()) ? 0 : 1
-            if (aRec !== bRec) return aRec - bRec
-            return distSq(a.center, focus) - distSq(b.center, focus)
-          })
-          .slice(0, opts?.maxInitialDetailCells ?? 36)
+        const recommended = ov.cells.filter((c) => !c.isHlod && c.state === 'readable' && c.packagePath && recSet.has(c.packagePath.toLowerCase()))
+        const inRange = selectStreamingCells(ov.cells, focus, { hlod: false, rangeScale: this.rangeScale })
+        const seen = new Set<string>()
+        const detailCells = [...recommended, ...inRange]
+          .filter((c) => !seen.has(c.packagePath!) && !!seen.add(c.packagePath!))
+          .slice(0, opts?.maxInitialDetailCells ?? 800)
 
         await this.streamCellBatch(detailCells, false, ac.signal)
 
         if (opts?.includeHlod) {
-          const hlodCells = ov.cells
-            .filter((c) => c.isHlod && c.state === 'readable' && c.packagePath)
-            .sort((a, b) => distSq(a.center, focus) - distSq(b.center, focus))
-            .slice(0, 12)
+          const hlodCells = selectStreamingCells(ov.cells, focus, { hlod: true, rangeScale: this.rangeScale }).slice(0, 200)
           await this.streamCellBatch(hlodCells, true, ac.signal)
         }
       }
 
       // 3. Stream StreamingLevels & LevelInstances at their respective transforms
-      const readableSubs = ov.streamingLevels.filter((s) => s.state === 'readable' && s.packagePath).slice(0, opts?.maxSublevels ?? 48)
+      const mapBase = (ov.mapName || '').replace(/_(P|Persistent|Main)$/i, '')
+      const allReadableSubs = ov.streamingLevels.filter((s) => s.state === 'readable' && s.packagePath)
+      const filteredSubs = allReadableSubs.length > 8 && mapBase
+        ? allReadableSubs.filter((s) => {
+            const subName = s.packagePath!.split('/').pop()?.replace(/\.umap$/i, '') ?? ''
+            return subName.toLowerCase().startsWith(mapBase.toLowerCase())
+          })
+        : allReadableSubs
+      const readableSubs = (filteredSubs.length > 0 ? filteredSubs : allReadableSubs).slice(0, opts?.maxSublevels ?? 48)
       for (const sub of readableSubs) {
         if (ac.signal.aborted || this.disposed) return
         const parentMat = makeTransformMatrix(sub.position, sub.rotation, sub.scale)
@@ -254,22 +378,43 @@ export class WorldSceneStreamer {
     const ac = this.activeAbort
     if (!ac || ac.signal.aborted) return
 
-    const candidates = this.overview.cells
-      .filter((c) => !c.isHlod && c.state === 'readable' && c.packagePath && !this.streamedCellPaths.has(c.packagePath))
-      .sort((a, b) => distSq(a.center, target) - distSq(b.center, target))
-      .slice(0, maxAdditionalCells)
-      .filter((c) => distSq(c.center, target) < 650 * 650)
+    const candidates = selectStreamingCells(this.overview.cells, target, {
+      hlod: false,
+      rangeScale: this.rangeScale,
+      skip: this.streamedCellPaths,
+    }).slice(0, maxAdditionalCells)
 
-    if (!candidates.length) return
+    const hlodCandidates = this.includeHlod
+      ? selectStreamingCells(this.overview.cells, target, { hlod: true, rangeScale: this.rangeScale, skip: this.streamedCellPaths }).slice(0, 40)
+      : []
+
+    this.refreshHlodRing(target)
+    if (!candidates.length && !hlodCandidates.length) return
     this.streamingCellsBusy = true
     this.loading = true
     this.emitStats()
     try {
       await this.streamCellBatch(candidates, false, ac.signal)
+      await this.streamCellBatch(hlodCandidates, true, ac.signal)
+      this.refreshHlodRing(target)
     } finally {
       this.streamingCellsBusy = false
       this.loading = false
       this.emitStats()
+    }
+  }
+
+  /** Show each loaded HLOD cell only while the source is inside its ring, as the game swaps HLOD for detail. */
+  private refreshHlodRing(source: THREE.Vector3) {
+    const ov = this.overview
+    if (!ov) return
+    const byPath = new Map<string, WorldStreamingCellInfo>()
+    for (const c of ov.cells) if (c.isHlod && c.packagePath) byPath.set(c.packagePath, c)
+    for (const rec of this.nodeRecords.values()) {
+      if (!rec.isHlod) continue
+      const cell = byPath.get(rec.sourceMapPath)
+      if (!cell) continue
+      rec.object.visible = rec.object.userData.userHidden !== true && hlodCellActive(ov.cells, cell, source, this.rangeScale)
     }
   }
 
@@ -295,7 +440,7 @@ export class WorldSceneStreamer {
   }
 
   private async streamCellBatch(cells: WorldStreamingCellInfo[], isHlod: boolean, signal: AbortSignal) {
-    const concurrency = 3
+    const concurrency = 6
     let idx = 0
     const worker = async () => {
       while (idx < cells.length && !signal.aborted && !this.disposed) {
@@ -383,6 +528,8 @@ export class WorldSceneStreamer {
 
       const ref = node.meshId ? catalog.get(node.meshId) ?? null : null
       const layer = classifyEnvironmentLayer(node, ref)
+      // A stray HLOD proxy inside a detail cell stands in for meshes we stream for real: the game hides it, so do we.
+      if (!isHlod && (HLOD_PROXY.test(ref?.objectPath ?? '') || HLOD_PROXY.test(node.componentName))) continue
       const targetGroup = isHlod ? this.hlodGroup : this.layers[layer]
 
       if (!ref || ref.state !== 'readable') {
@@ -429,18 +576,36 @@ export class WorldSceneStreamer {
         obj = inst
         this.instancedCount += count
       } else {
-        const mesh = new THREE.Mesh(geom, mats.length === 1 ? mats[0] : mats)
-        mesh.name = node.componentName
+        const material = mats.length === 1 ? mats[0] : mats
         const m = parentMatrix.clone().multiply(makeTransformMatrix(node.position, node.rotation, node.scale))
-        mesh.applyMatrix4(m)
-        obj = mesh
+        if (parsed.geometries.length > 1) {
+          // Unreal switches LODs by screen size; the same idea in distance: radius × factor.
+          const lod = new THREE.LOD()
+          const r = Math.max(0.25, geom.boundingSphere?.radius ?? 1) * maxAbsScale(node.scale)
+          parsed.geometries.forEach((g, i) => lod.addLevel(new THREE.Mesh(g, material), i === 0 ? 0 : r * LOD_DISTANCE_FACTORS[i]))
+          lod.name = node.componentName
+          lod.applyMatrix4(m)
+          obj = lod
+        } else {
+          const mesh = new THREE.Mesh(geom, material)
+          mesh.name = node.componentName
+          mesh.applyMatrix4(m)
+          obj = mesh
+        }
       }
 
       targetGroup.add(obj)
+      obj.updateMatrixWorld(true)
+      let sphere: THREE.Sphere
+      if ((obj as THREE.InstancedMesh).isInstancedMesh) {
+        sphere = (obj as THREE.InstancedMesh).boundingSphere!.clone().applyMatrix4(obj.matrixWorld)
+      } else {
+        sphere = (geom.boundingSphere ?? new THREE.Sphere(new THREE.Vector3(), 1)).clone().applyMatrix4(obj.matrixWorld)
+      }
       this.nodeObjects.set(nodeKey, obj)
       this.nodeRecords.set(nodeKey, {
         node, meshRef: ref, layer, sourceMapPath, containerName, object: obj,
-        vertexCount: parsed.vertexCount, triangleCount: parsed.triangleCount, isHlod,
+        vertexCount: parsed.vertexCount, triangleCount: parsed.triangleCount, isHlod, sphere,
       })
       this.loadedNodeCount++
       this.renderableCount++
@@ -495,27 +660,32 @@ export class WorldSceneStreamer {
 
     const container = new Container<ModelJson>(buf, 'DMDL')
     const { json } = container
-    const lod = json.lods[0]
-    if (!lod) return null
+    if (!json.lods[0]) return null
 
-    const n = lod.vertexCount
-    const geom = new THREE.BufferGeometry()
-    geom.setAttribute('position', new THREE.BufferAttribute(container.array(lod.position, n * 3), 3))
-    if (lod.normal) geom.setAttribute('normal', new THREE.BufferAttribute(container.array(lod.normal, n * 3), 3))
-    if (lod.uvs?.[0]) geom.setAttribute('uv', new THREE.BufferAttribute(container.array(lod.uvs[0], n * 2), 2))
-    if (lod.color) geom.setAttribute('color', new THREE.BufferAttribute(container.array(lod.color, n * 4), 4))
-    const idxArr = container.array(lod.index)
-    geom.setIndex(new THREE.BufferAttribute(idxArr, 1))
-    if (!lod.normal) geom.computeVertexNormals()
-
-    for (const s of lod.sections) {
-      geom.addGroup(s.first, s.count, Math.max(0, Math.min(s.material, Math.max(0, json.materials.length - 1))))
-    }
-    geom.computeBoundingBox()
+    // Keep up to MAX_LODS levels so far meshes draw their game LODs instead of LOD0.
+    const geometries = json.lods.slice(0, MAX_LODS).map((lod) => {
+      const n = lod.vertexCount
+      const g = new THREE.BufferGeometry()
+      g.setAttribute('position', new THREE.BufferAttribute(container.array(lod.position, n * 3), 3))
+      if (lod.normal) g.setAttribute('normal', new THREE.BufferAttribute(container.array(lod.normal, n * 3), 3))
+      if (lod.uvs?.[0]) g.setAttribute('uv', new THREE.BufferAttribute(container.array(lod.uvs[0], n * 2), 2))
+      if (lod.color) g.setAttribute('color', new THREE.BufferAttribute(container.array(lod.color, n * 4), 4))
+      g.setIndex(new THREE.BufferAttribute(container.array(lod.index), 1))
+      if (!lod.normal) g.computeVertexNormals()
+      for (const sec of lod.sections) {
+        g.addGroup(sec.first, sec.count, Math.max(0, Math.min(sec.material, Math.max(0, json.materials.length - 1))))
+      }
+      g.computeBoundingBox()
+      g.computeBoundingSphere()
+      return g
+    })
+    const geom = geometries[0]
+    const idxArr = geom.index!.array
+    const n = json.lods[0].vertexCount
 
     const mats = await Promise.all(json.materials.map((m) => buildMaterial(m, this.textures)))
     return {
-      geometries: [geom],
+      geometries,
       materials: mats.length ? mats : [new THREE.MeshStandardMaterial({ color: 0x9ca3af, roughness: 0.75 })],
       bounds: geom.boundingBox ?? new THREE.Box3(new THREE.Vector3(-0.5, -0.5, -0.5), new THREE.Vector3(0.5, 0.5, 0.5)),
       vertexCount: n,
@@ -561,11 +731,4 @@ export class WorldSceneStreamer {
     this.fallbackBoxGeom.dispose()
     this.missingLineMat.dispose()
   }
-}
-
-function distSq(a: [number, number, number], b: THREE.Vector3) {
-  const dx = a[0] - b.x
-  const dy = a[1] - b.y
-  const dz = a[2] - b.z
-  return dx * dx + dy * dy + dz * dz
 }

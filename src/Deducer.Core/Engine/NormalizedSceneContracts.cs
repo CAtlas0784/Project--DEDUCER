@@ -135,13 +135,18 @@ public sealed record NormalizedVfxRenderer(
     string? MaterialPath,
     string? MeshPath,
     float[] SubImageSize,
-    float SpawnRate,
-    float LifetimeMin,
-    float LifetimeMax,
-    float[] InitialSize,
-    float[] ColorRgba,
+    float? SpawnRate,
+    float? LifetimeMin,
+    float? LifetimeMax,
+    float[]? InitialSize,
+    float[]? ColorRgba,
     string SimulationStatus,
-    IReadOnlyList<string> Warnings);
+    IReadOnlyList<string> Warnings,
+    string? EmitterName = null,
+    string? SimTarget = null,
+    bool? IsLooping = null,
+    int? BurstCount = null,
+    IReadOnlyDictionary<string, object?>? EngineExtensions = null);
 
 public sealed record NormalizedTimelineTrack(
     string TrackId,

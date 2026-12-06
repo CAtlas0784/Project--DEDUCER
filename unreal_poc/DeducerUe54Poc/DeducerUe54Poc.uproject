@@ -7,8 +7,9 @@
   "Plugins": [
     { "Name": "PythonScriptPlugin", "Enabled": true },
     { "Name": "EditorScriptingUtilities", "Enabled": true },
-    { "Name": "GLTFImporter", "Enabled": true },
+    { "Name": "InterchangeEditor", "Enabled": true },
     { "Name": "Interchange", "Enabled": true },
-    { "Name": "MovieRenderPipeline", "Enabled": true }
+    { "Name": "MovieRenderPipeline", "Enabled": true },
+    { "Name": "Niagara", "Enabled": true }
   ]
 }

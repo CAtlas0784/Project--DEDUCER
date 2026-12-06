@@ -93,7 +93,7 @@ public sealed class MediaService
     }
 
     /// <summary><c>GET model</c>: DMDL.</summary>
-    public byte[] Model(string path) => _cache.GetOrAdd("model-v3", Canonical(path), () => WithGate(_convertGate, () => ReadModel(path).ToDmdl()));
+    public byte[] Model(string path) => _cache.GetOrAdd("model-v4", Canonical(path), () => WithGate(_convertGate, () => ReadModel(path).ToDmdl()));
 
     public MeshData ReadModel(string path) => IsSkeletal(path) ? _skeletal.Convert(path) : _static.Convert(path);
 
@@ -325,7 +325,7 @@ public sealed class MediaService
     {
         var adapter = new Deducer.Media.Engine.UnrealAssetAdapter(
             _packages, WorldScene, _materials, _vfx, SeqEnvResolver,
-            p => { try { var c = Canonical(p); return new SequenceReader(new LocalSequenceSource(this, c)).Read(c); } catch { return null; } });
+            p => { try { return System.Text.Json.JsonSerializer.Deserialize<SequenceInfo>(Sequence(p), Container.Json); } catch { return null; } });
         var reg = Deducer.Core.Engine.GameProfileRegistry.CreateDefault(
             gameDir, gameBuild, adapter,
             [
@@ -378,6 +378,9 @@ public sealed class MediaService
     public PhysicsPreviewData PreviewPhysics(string path) => PhysicsScene.Read(Canonical(path));
 
     public NiagaraVfxSystemData? ReadVfx(string path) => _vfx.Read(Canonical(path));
+
+    public NiagaraVfxCoverageReport GetVfxCoverage(int sampleLimit = 200) =>
+        CachedIndexJson($"vfx-coverage-{Math.Clamp(sampleLimit, 1, 500)}", () => _vfx.BuildCoverageReport(sampleLimit));
 
     public SequenceEnvironmentInfo ResolveSequenceEnvironment(string path)
     {

@@ -111,4 +111,134 @@ public class SilverPalaceShaderVfxTests
             Assert.NotEmpty(charVfx!.Emitters);
         }
     }
+
+    [Fact]
+    public void NiagaraVfxReader_extracts_dynamic_material_parameters_and_channel_names()
+    {
+        var live = TryOpenLive();
+        if (live == null) return;
+
+        using var lib = live.Value.Lib;
+        var reader = new NiagaraVfxReader(live.Value.Pkgs, live.Value.Mats);
+        var dash = reader.Read("SilverPalace/Content/ArtRes/EffectRes/Char/BOSS/Ashley/Skill/Attack01/State4/NS_BossAshley_ATK01_Dash.uasset");
+        Assert.NotNull(dash);
+
+        // At least one renderer carries the authored lifetime curve for Parameter0.X (0 -> 0.7 -> 0.3).
+        var withDyn = dash!.Renderers.Where(r => r.Curves?.Any(c => c.BindingHint == "DynamicParam0.X") == true).ToArray();
+        Assert.NotEmpty(withDyn);
+        var curve = withDyn[0].Curves!.First(c => c.BindingHint == "DynamicParam0.X");
+        Assert.True(curve.Samples.Length >= 2);
+        Assert.True(curve.Samples.Max() > curve.Samples[0], "curve should rise over lifetime");
+
+        // M_FX_BaseNew names its channels, so the client can route X/Y to the AddColor UV offset.
+        var names = withDyn.Select(r => r.Material?.FxBaseNew?.DynamicParameterNames).FirstOrDefault(n => n != null);
+        Assert.NotNull(names);
+        Assert.Equal("AddColorOffsetU", names![0]);
+        Assert.Equal("AddColorOffsetV", names[1]);
+    }
+
+    [Fact]
+    public void NiagaraVfxReader_does_not_double_apply_scale_color_curve()
+    {
+        var live = TryOpenLive();
+        if (live == null) return;
+
+        using var lib = live.Value.Lib;
+        var reader = new NiagaraVfxReader(live.Value.Pkgs, live.Value.Mats);
+
+        // The client multiplies Color by the ScaleColor curve every frame. If the reader also seeds
+        // Color from that curve's first sample, the start color becomes curve[0]^2.
+        var checkedRenderers = 0;
+        foreach (var item in reader.BuildCatalog().Take(150))
+        {
+            NiagaraVfxSystemData? sys;
+            try { sys = reader.Read(item.Path); } catch { continue; }
+            if (sys == null) continue;
+            foreach (var r in sys.Renderers)
+            {
+                var scaleColor = r.Curves?.FirstOrDefault(c => c.Kind == "color" && c.BindingHint == "ScaleColor" && c.Samples.Length >= 4);
+                if (scaleColor == null || r.Color == null) continue;
+                checkedRenderers++;
+                Assert.False(
+                    r.Color.Take(4).SequenceEqual(scaleColor.Samples.Take(4)),
+                    $"{item.Name}/{r.Name}: Color was seeded from the ScaleColor curve it is then multiplied by");
+            }
+        }
+        _ = checkedRenderers;
+    }
+
+    [Fact]
+    public void NiagaraVfxReader_extracts_per_emitter_materials_subuv_stateless_and_curves()
+    {
+        var live = TryOpenLive();
+        if (live == null) return;
+
+        using var lib = live.Value.Lib;
+        var pkgs = live.Value.Pkgs;
+        var mats = live.Value.Mats;
+        var reader = new NiagaraVfxReader(pkgs, mats);
+
+        // 1. Multi-emitter distinctness + OverrideMaterials + 8x8 SubUV
+        var smokePath = "SilverPalace/Content/ArtRes/EffectRes/Char/BOSS/Ashley/Skill/Attack11/NS_FX_BossAshley_Attack11_Smoke_700.uasset";
+        var smoke = reader.Read(smokePath);
+        Assert.NotNull(smoke);
+        Assert.Equal(3, smoke!.Emitters.Count);
+        Assert.Equal(3, smoke.Renderers.Count);
+        var smokeSprite = smoke.Renderers.First(r => r.RendererKind == "sprite");
+        Assert.Equal(8f, smokeSprite.SubImageSize[0]);
+        Assert.Equal(8f, smokeSprite.SubImageSize[1]);
+        Assert.All(smoke.Renderers, r => Assert.NotNull(r.Material));
+        Assert.True(smoke.Renderers.Select(r => r.Material!.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() >= 3);
+
+        // 2. Stateless one-shot emitter (AuraRing): exact Burst, Lifetime, MeshScale (Y-up), Curves, OverrideMaterial
+        var auraPath = "SilverPalace/Content/ArtRes/EffectRes/Char/BOSS/Ashley/Skill/Attack5/State04/NS_FX_BossAshley_ATK05_AuraRing.uasset";
+        var aura = reader.Read(auraPath);
+        Assert.NotNull(aura);
+        Assert.Single(aura!.Renderers);
+        var auraR = aura.Renderers[0];
+        Assert.Equal("Stateless", auraR.EmitterMode);
+        Assert.Equal("moduleResolved", auraR.SimulationStatus);
+        Assert.False(auraR.IsLooping);
+        Assert.Equal(1, auraR.BurstCount);
+        Assert.Equal(0.6f, auraR.LifetimeMin);
+        Assert.NotNull(auraR.InitialSize);
+        Assert.Equal(2.4f, auraR.InitialSize![0], 2);
+        Assert.Equal(0.05f, auraR.InitialSize![1], 2); // UE Z=0.05 -> Three Y=0.05
+        Assert.Equal(2.4f, auraR.InitialSize![2], 2);
+        Assert.NotNull(auraR.Material);
+        Assert.NotNull(auraR.Curves);
+        Assert.True(auraR.Curves!.Count >= 2);
+        Assert.All(auraR.Curves, c => Assert.True(c.Samples.Length >= c.ChannelCount * 2));
+
+        // 3. Hybrid Ribbon + Stateless Sprite: units converted cm -> m once
+        var ribbonPath = "SilverPalace/Content/ArtRes/EffectRes/Char/BOSS/Ashley/Skill/Attack01/State4/NS_BossAshley_ATK01_Ribbon.uasset";
+        var ribbon = reader.Read(ribbonPath);
+        Assert.NotNull(ribbon);
+        Assert.Equal(2, ribbon!.Renderers.Count);
+        var ribR = ribbon.Renderers.First(r => r.RendererKind == "ribbon");
+        Assert.NotNull(ribR.Ribbon?.TilingLengthMeters);
+        Assert.Equal(5.5f, ribR.Ribbon!.TilingLengthMeters!.Value, 2);
+        var ribSprite = ribbon.Renderers.First(r => r.RendererKind == "sprite");
+        Assert.Equal(-0.5f, ribSprite.CameraOffsetMeters);
+        Assert.NotNull(ribSprite.InitialSize);
+        Assert.Equal(5.0f, ribSprite.InitialSize![0], 2);
+
+        // 4. Baked classic CPU emitter (Shot021a): 7x7 SubUV, null baked numeric fields (no fake defaults)
+        var shotPath = "SilverPalace/Content/ArtRes/SeqRes/Chapter001/Act004/Sec001/Cut003_H/Shot021a/FX/Particles/NS_C001_A004_S001_C003_H_Shot021a_001.uasset";
+        var shot = reader.Read(shotPath);
+        Assert.NotNull(shot);
+        Assert.Single(shot!.Renderers);
+        Assert.Equal(7f, shot.Renderers[0].SubImageSize[0]);
+        Assert.Equal(7f, shot.Renderers[0].SubImageSize[1]);
+        Assert.Null(shot.Renderers[0].SpawnRate);
+        Assert.Null(shot.Renderers[0].LifetimeMin);
+
+        // 5. Coverage report
+        var cov = reader.BuildCoverageReport(30);
+        Assert.True(cov.TotalCatalogSystems > 1000);
+        Assert.Equal(30, cov.SampledSystems);
+        Assert.Equal(0, cov.FailedSystems);
+        Assert.True(cov.TotalEmitters >= 30);
+        Assert.NotEmpty(cov.TopModules);
+    }
 }

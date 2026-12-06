@@ -5,10 +5,10 @@ import {
   Eye, EyeOff, Globe, Grid3X3, Layers, Maximize2, Minimize2, Search,
 } from 'lucide-react'
 import type { PageProps } from '@/App'
-import { get, type WorldMapListResponse } from '@/lib/api'
+import { get, send, type WorldMapListResponse } from '@/lib/api'
 import { go, useDebounced, useLoad } from '@/lib/hooks'
 import { useLang } from '@/lib/lang'
-import { bytes, num } from '@/lib/util'
+import { bytes, errorText, num } from '@/lib/util'
 import { Spinner } from '@/ui'
 import { cameraKey, typing } from '@/viewer/navigator'
 import { TextureStore } from '@/viewer/textures'
@@ -27,6 +27,8 @@ export default function World({ params }: PageProps) {
   const { t } = useLang()
   const initialPath = params.get('path') || ''
   const [selectedMapPath, setSelectedMapPath] = useState(initialPath)
+  const [ueBusy, setUeBusy] = useState(false)
+  const [ueMsg, setUeMsg] = useState<{ text: string; error?: boolean } | null>(null)
   const [mapFilter, setMapFilter] = useState('')
   const [mapCategory, setMapCategory] = useState('')
   const [includeGenerated, setIncludeGenerated] = useState(false)
@@ -40,7 +42,7 @@ export default function World({ params }: PageProps) {
   const [layerVis, setLayerVis] = useState<Record<WorldLayerKey, boolean>>({
     terrain: true, buildings: true, props: true, vegetation: true, other: true,
   })
-  const [showHlod, setShowHlod] = useState(false)
+  const [showHlod, setShowHlod] = useState(true)
   const [showMissingBounds, setShowMissingBounds] = useState(false)
   const [hiddenNodeKeys, setHiddenNodeKeys] = useState<Set<string>>(new Set())
 
@@ -118,7 +120,7 @@ export default function World({ params }: PageProps) {
         streamer.updateCulling(vp.camera.position, 1600)
         if (autoStream && vp.orbit.target.distanceToSquared(lastStreamTargetRef.current) > 80 * 80) {
           lastStreamTargetRef.current.copy(vp.orbit.target)
-          void streamer.streamAround(vp.orbit.target, 10)
+          void streamer.streamAround(vp.orbit.target, 80)
         }
       }
       if (selHelperRef.current && selHelperRef.current.visible) {
@@ -157,9 +159,9 @@ export default function World({ params }: PageProps) {
     if (selHelperRef.current) selHelperRef.current.visible = false
 
     streamer.loadMap(selectedMapPath, {
-      maxInitialDetailCells: 36,
+      maxInitialDetailCells: 800,
       maxSublevels: 40,
-      includeHlod: showHlod,
+      includeHlod: true, // load the far ring always; the toggle only hides it
     }).catch((err) => {
       setSceneError(err instanceof Error ? err.message : String(err))
     })
@@ -176,6 +178,31 @@ export default function World({ params }: PageProps) {
     const focus = stats.overview?.recommendedFocus
       ? new THREE.Vector3(stats.overview.recommendedFocus[0], stats.overview.recommendedFocus[1], stats.overview.recommendedFocus[2])
       : null
+
+    if (isWp && focus) {
+      // Open World: look down on the streets around the focus like a player camera would, instead of fitting a
+      // box that km-long vista meshes (cliffs, sky ribbons) blow up. Cell centres sit at Y=0, so take the
+      // ground height from the buildings/terrain actually streamed near the focus.
+      const heights: number[] = []
+      for (const rec of streamer.nodeRecords.values()) {
+        if (!rec.meshRef || rec.isHlod || (rec.layer !== 'terrain' && rec.layer !== 'buildings')) continue
+        const p = rec.node.position
+        if (Math.hypot(p[0] - focus.x, p[2] - focus.z) < 150) heights.push(p[1])
+      }
+      if (heights.length < 20 && stats.loading) return
+      heights.sort((x, y) => x - y)
+      const ground = heights.length ? heights[Math.floor(heights.length * 0.25)] : focus.y
+      const target = new THREE.Vector3(focus.x, ground, focus.z)
+      framedOnceRef.current = true
+      vp.setRange(0.5, 8000)
+      vp.camera.position.copy(target).add(new THREE.Vector3(28, 34, 44)) // ~65 m away: street scale, not a map overview
+      vp.orbit.target.copy(target)
+      vp.orbit.update()
+      vp.nav.setHome()
+      lastStreamTargetRef.current.copy(target)
+      streamer.updateCulling(vp.camera.position, 2400)
+      return
+    }
 
     const box = new THREE.Box3()
     const tmpBox = new THREE.Box3()
@@ -556,6 +583,34 @@ export default function World({ params }: PageProps) {
               >
                 <Crosshair className="size-3" /> {t('จัดเฟรมทั้งหมด', 'Frame All')}
               </button>
+              {selectedMapPath && (
+                <button
+                  type="button"
+                  disabled={ueBusy}
+                  onClick={async () => {
+                    if (ueBusy) return
+                    setUeBusy(true)
+                    setUeMsg({ text: t('กำลังส่งแมพไปยัง UE 5.4...', 'Building UE 5.4 scene...') })
+                    try {
+                      const res = await send<{ success: boolean; summary?: string; error?: string }>('POST', 'engine/native-render', { assetPath: selectedMapPath, kind: 'world', backendId: 'unreal-native', ringCount: 3, halfExtentMeters: 128, requireLiveRender: true, openInEditor: true })
+                      setUeMsg(res.success ? { text: res.summary ?? 'UE 5.4 OK' } : { text: res.error ?? 'UE 5.4 Failed', error: true })
+                    } catch (err) {
+                      setUeMsg({ text: errorText(err), error: true })
+                    } finally {
+                      setUeBusy(false)
+                    }
+                  }}
+                  className="flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[11px] text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-50"
+                  title={t('ส่งแมพหลาย cell ไปเปิดใน Unreal Engine 5.4 จริง', 'Export multi-cell map and open in Unreal Engine 5.4')}
+                >
+                  <Layers className="size-3" /> {ueBusy ? t('กำลังทำงาน...', 'Working...') : t('เปิดใน UE 5.4', 'Open in UE 5.4')}
+                </button>
+              )}
+              {ueMsg && (
+                <span className={`max-w-64 truncate text-[11px] ${ueMsg.error ? 'text-rose-300' : 'text-emerald-300'}`} title={ueMsg.text}>
+                  {ueMsg.text}
+                </span>
+              )}
               {selectedNodeKey && (
                 <button
                   type="button"

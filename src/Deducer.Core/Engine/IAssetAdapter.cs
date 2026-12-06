@@ -12,7 +12,11 @@ public sealed record AssetAdapterQuery(
     int RingCount = 0,
     float RingStepMeters = 64f,
     bool IncludeLandscape = true,
-    string? TargetMeshPath = null);
+    string? TargetMeshPath = null,
+    float? EvalTimeSeconds = null,
+    float? VideoStartSeconds = null,
+    float? VideoEndSeconds = null,
+    float? VideoFps = null);
 
 /// <summary>
 /// Engine-specific asset adapter boundary. Implementations translate engine-native packages

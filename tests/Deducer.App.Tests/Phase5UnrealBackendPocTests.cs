@@ -120,4 +120,96 @@ public class Phase5UnrealBackendPocTests
             repeatedAssetSample = new { instNode!.Name, instNode.MeshId, instanceCount = instNode.InstanceTransforms!.Count },
         }, new JsonSerializerOptions { WriteIndented = true }));
     }
+
+    [Fact]
+    public async Task Cut014_sequence_live_ue54_render_exports_characters_camera_vfx_and_saved_umap()
+    {
+        var settingsPath = Path.Combine(RepoRoot, "config", "settings.json");
+        if (!File.Exists(settingsPath)) return;
+        var settings = DeducerSettings.Load(RepoRoot);
+        if (string.IsNullOrEmpty(settings.GameDir) || !Directory.Exists(settings.GameDir)) return;
+
+        var ueBackend = new UnrealRendererBackend(RepoRoot, () => settings.UnrealEnginePath, () => settings.UnrealProjectPath, () => 240);
+        if (ueBackend.ProbeRuntime().Availability != RendererAvailability.Available) return;
+
+        var store = new SecureKeyStore();
+        var disc = KeyDiscoveryService.DiscoverAll(RepoRoot, settings, store);
+        var scan = ContainerScanner.Scan(settings.GameDir, disc);
+        using var lib = GameLibrary.Open(settings.GameDir, scan.ValidatedKeys);
+        var media = new MediaService(lib.Provider, settings.CacheDir, settings.GameDir);
+        var reg = media.CreateMultiEngineRegistry(RepoRoot, lib.Version, settings.GameDir, settings);
+        var adapter = reg.GetAdapter("unreal-asset-adapter")!;
+
+        var cut014 = "SilverPalace/Content/ArtRes/SeqRes/Chapter000/Act001/Sec001/Cut014_H/MainSEQ/Chapter000_Act001_Sec001_Cut014_H_MAINSEQ.uasset";
+        var outDir = Path.Combine(RepoRoot, "output", "reports", "phase5_unreal_poc", "test_cut014");
+        Directory.CreateDirectory(outDir);
+
+        var scene = await adapter.BuildNormalizedSceneAsync(new AssetAdapterQuery(
+            cut014, "sequence", MaxNodes: 400, BundleExportDir: outDir, EvalTimeSeconds: 28.36f));
+
+        Assert.True(scene.Cameras.Count >= 1, $"Expected >=1 camera in Cut014, got {scene.Cameras.Count}");
+        Assert.True(scene.VfxSystems.Count >= 1, $"Expected >=1 VFX system in Cut014, got {scene.VfxSystems.Count}");
+        Assert.True(scene.Nodes.Count(n => n.Layer == "sequence") > 0, "Expected sequence actor/character nodes > 0");
+        Assert.True(scene.Nodes.Count(n => n.Layer != "sequence") <= 300, "Expected background world nodes <= 300");
+
+        var pngOut = Path.Combine(outDir, "render.png");
+        var res = await ueBackend.RenderSceneAsync(new RenderRequest(
+            "test_cut014", scene, outDir, pngOut, 1280, 720, 24,
+            EngineOptions: new Dictionary<string, object?> { ["requireLiveRender"] = true }));
+
+        Assert.True(res.Success, res.Error);
+        Assert.True(File.Exists(pngOut) && new FileInfo(pngOut).Length > 1024, $"Missing or empty render.png at {pngOut}");
+        var umapDisk = Path.Combine(RepoRoot, "unreal_poc", "DeducerUe54Poc", "Content", "DeducerImport", "Maps", "DeducerScene_test_cut014.umap");
+        Assert.True(File.Exists(umapDisk) && new FileInfo(umapDisk).Length > 1024, $"Missing saved .umap at {umapDisk}");
+    }
+
+    [Fact]
+    public async Task Cut018_sequence_live_ue54_video_render_produces_clean_frames_and_mp4()
+    {
+        var settingsPath = Path.Combine(RepoRoot, "config", "settings.json");
+        if (!File.Exists(settingsPath)) return;
+        var settings = DeducerSettings.Load(RepoRoot);
+        if (string.IsNullOrEmpty(settings.GameDir) || !Directory.Exists(settings.GameDir)) return;
+
+        var ueBackend = new UnrealRendererBackend(RepoRoot, () => settings.UnrealEnginePath, () => settings.UnrealProjectPath, () => 240);
+        if (ueBackend.ProbeRuntime().Availability != RendererAvailability.Available) return;
+
+        var store = new SecureKeyStore();
+        var disc = KeyDiscoveryService.DiscoverAll(RepoRoot, settings, store);
+        var scan = ContainerScanner.Scan(settings.GameDir, disc);
+        using var lib = GameLibrary.Open(settings.GameDir, scan.ValidatedKeys);
+        var media = new MediaService(lib.Provider, settings.CacheDir, settings.GameDir);
+        var reg = media.CreateMultiEngineRegistry(RepoRoot, lib.Version, settings.GameDir, settings);
+        var adapter = reg.GetAdapter("unreal-asset-adapter")!;
+
+        var cut018 = "SilverPalace/Content/ArtRes/SeqRes/Chapter000/Act001/Sec001/Cut018_H/MainSEQ/Chapter000_Act001_Sec001_Cut018_H_MAINSEQ.uasset";
+        var outDir = Path.Combine(RepoRoot, "output", "reports", "phase5_unreal_poc", "test_cut018");
+        Directory.CreateDirectory(outDir);
+
+        var scene = await adapter.BuildNormalizedSceneAsync(new AssetAdapterQuery(
+            cut018, "sequence", MaxNodes: 400, BundleExportDir: outDir,
+            EvalTimeSeconds: 37.5f, VideoStartSeconds: 36.5f, VideoEndSeconds: 38.4f, VideoFps: 12f));
+
+        Assert.True(scene.Cameras.Count >= 1, $"Expected >=1 camera in Cut018, got {scene.Cameras.Count}");
+        Assert.True(scene.Nodes.Count(n => n.Layer == "sequence") > 0, "Expected sequence nodes > 0 in Cut018");
+        Assert.DoesNotContain(scene.Nodes, n => n.Name.Contains("Monocular", StringComparison.OrdinalIgnoreCase) && n.Name.Contains("Vase", StringComparison.OrdinalIgnoreCase));
+
+        var pngOut = Path.Combine(outDir, "render.png");
+        var mp4Out = Path.Combine(outDir, "render.mp4");
+        var res = await ueBackend.RenderSceneAsync(new RenderRequest(
+            "test_cut018", scene, outDir, pngOut, 1280, 720, 24,
+            EngineOptions: new Dictionary<string, object?>
+            {
+                ["requireLiveRender"] = true,
+                ["renderVideo"] = true,
+                ["outputVideoPath"] = mp4Out,
+            }));
+
+        Assert.True(res.Success, res.Error);
+        Assert.True(res.FramesRendered >= 12, $"Expected >=12 rendered frames, got {res.FramesRendered}");
+        Assert.True(File.Exists(pngOut) && new FileInfo(pngOut).Length > 1024, $"Missing render.png at {pngOut}");
+        Assert.True(File.Exists(mp4Out) && new FileInfo(mp4Out).Length > 1024, $"Missing render.mp4 at {mp4Out}");
+        var umapDisk = Path.Combine(RepoRoot, "unreal_poc", "DeducerUe54Poc", "Content", "DeducerImport", "Maps", "DeducerScene_test_cut018.umap");
+        Assert.True(File.Exists(umapDisk) && new FileInfo(umapDisk).Length > 1024, $"Missing saved .umap at {umapDisk}");
+    }
 }

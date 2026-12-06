@@ -705,6 +705,95 @@ export type MaterialPropertyClassification = {
   status: 'Supported' | 'Approximated' | 'MissingDependency' | 'Unsupported' | string
   note: string
 }
+export type NiagaraVfxModuleData = {
+  name: string
+  stage: string
+  status: 'supported' | 'approximated' | 'unsupported' | string
+  source: string
+  inputs?: Record<string, unknown> | null
+}
+export type NiagaraVfxCurveData = {
+  name: string
+  kind: 'float' | 'vec2' | 'vec3' | 'color' | string
+  channelCount: number
+  minTime: number
+  maxTime: number
+  samples: number[]
+  bindingHint?: string | null
+}
+export type NiagaraVfxSpawnInfo = {
+  type: 'Burst' | 'Rate' | string
+  spawnTime: number
+  burstCountMin?: number | null
+  burstCountMax?: number | null
+  rateMin?: number | null
+  rateMax?: number | null
+  spawnProbability: number
+}
+export type NiagaraVfxShapeLocation = {
+  shape: 'Sphere' | 'Box' | 'Cylinder' | 'Ring' | 'Torus' | 'Plane' | string
+  boxSize?: [number, number, number] | null
+  sphereRadius?: number | null
+  cylinderRadius?: number | null
+  cylinderHeight?: number | null
+  ringRadius?: number | null
+  discCoverage?: number | null
+  torusLargeRadius?: number | null
+  torusHandleRadius?: number | null
+  planeSize?: [number, number] | null
+  offset?: [number, number, number] | null
+  rotationEulerDeg?: [number, number, number] | null
+  scale?: [number, number, number] | null
+  surfaceOnly: boolean
+}
+export type NiagaraVfxVelocitySpec = {
+  mode: 'Linear' | 'InCone' | 'FromPoint' | string
+  linearMin?: [number, number, number] | null
+  linearMax?: [number, number, number] | null
+  coneSpeedMin?: number | null
+  coneSpeedMax?: number | null
+  coneAngleDeg?: number | null
+  pointSpeedMin?: number | null
+  pointSpeedMax?: number | null
+  pointOrigin?: [number, number, number] | null
+}
+export type NiagaraVfxSubUvSpec = {
+  animationMode: string
+  numFrames?: number | null
+  playRate?: number | null
+  startFrame?: number | null
+  frameIndexCurve?: NiagaraVfxCurveData | null
+  subImageBlend: boolean
+}
+export type NiagaraVfxRibbonSpec = {
+  uvDistributionMode?: string | null
+  tilingLengthMeters?: number | null
+  widthSegmentationCount?: number | null
+  ribbonWidthMeters?: number | null
+}
+export type NiagaraVfxMeshSpec = {
+  meshScale?: [number, number, number] | null
+  meshRotationEulerDeg?: [number, number, number] | null
+  pivotOffsetMeters?: [number, number, number] | null
+  rotationRateDegPerSec?: [number, number, number] | null
+  meshFacingMode?: string | null
+}
+export type NiagaraVfxLightSpec = {
+  radiusMeters?: number | null
+  radiusCurveMeters?: NiagaraVfxCurveData | null
+  falloffExponent?: number | null
+}
+export type NiagaraVfxFeatureSummary = {
+  supported: string[]
+  approximated: string[]
+  unsupported: string[]
+  unavailable: string[]
+}
+export type NiagaraVfxUserParameter = {
+  name: string
+  typeName: string
+  defaultValue?: unknown
+}
 export type NiagaraVfxRendererData = {
   rendererKind: 'sprite' | 'mesh' | 'ribbon' | 'light' | 'other' | string
   rawType: string
@@ -718,16 +807,47 @@ export type NiagaraVfxRendererData = {
   subImageSize: [number, number]
   alignment: string
   facingMode: string
-  spawnRate: number
-  burstCount: number
-  lifetimeMin: number
-  lifetimeMax: number
-  initialSize: [number, number, number]
-  velocity: [number, number, number]
-  color: [number, number, number, number]
-  isLooping: boolean
-  simulationStatus: string
+  spawnRate?: number | null
+  burstCount?: number | null
+  lifetimeMin?: number | null
+  lifetimeMax?: number | null
+  initialSize?: [number, number, number] | null
+  velocity?: [number, number, number] | null
+  color?: [number, number, number, number] | null
+  isLooping?: boolean | null
+  simulationStatus: 'moduleResolved' | 'partial' | 'approximated' | string
   warnings: string[]
+  emitterMode?: 'Stateless' | 'Standard' | string | null
+  simTarget?: 'Stateless' | 'CPUSim' | 'GPUComputeSim' | string | null
+  localSpace?: boolean | null
+  deterministic?: boolean | null
+  randomSeed?: number | null
+  loopBehavior?: 'Once' | 'Multiple' | 'Infinite' | string | null
+  loopDuration?: number | null
+  loopDelay?: number | null
+  loopCount?: number | null
+  spawnInfos?: NiagaraVfxSpawnInfo[] | null
+  gravity?: [number, number, number] | null
+  acceleration?: [number, number, number] | null
+  drag?: number | null
+  spriteRotationDeg?: number | null
+  spriteRotationRateDegPerSec?: number | null
+  cameraOffsetMeters?: number | null
+  customFacingVector?: [number, number, number] | null
+  customAlignmentVector?: [number, number, number] | null
+  fixedBoundsMin?: [number, number, number] | null
+  fixedBoundsMax?: [number, number, number] | null
+  shapeLocation?: NiagaraVfxShapeLocation | null
+  velocitySpec?: NiagaraVfxVelocitySpec | null
+  subUv?: NiagaraVfxSubUvSpec | null
+  ribbon?: NiagaraVfxRibbonSpec | null
+  meshSettings?: NiagaraVfxMeshSpec | null
+  lightSettings?: NiagaraVfxLightSpec | null
+  modules?: NiagaraVfxModuleData[] | null
+  curves?: NiagaraVfxCurveData[] | null
+  activeBindings?: string[] | null
+  dataInterfaceTypes?: string[] | null
+  features?: NiagaraVfxFeatureSummary | null
 }
 export type NiagaraVfxSystemData = {
   assetPath: string
@@ -737,8 +857,31 @@ export type NiagaraVfxSystemData = {
   renderers: NiagaraVfxRendererData[]
   missingDependencies: string[]
   warnings: string[]
+  userParameters?: NiagaraVfxUserParameter[] | null
+  systemLoopBehavior?: string | null
+  systemLoopDuration?: number | null
 }
 export type NiagaraVfxCatalogItem = { path: string; name: string; category: string }
+export type NiagaraVfxCoverageReport = {
+  totalCatalogSystems: number
+  sampledSystems: number
+  failedSystems: number
+  totalEmitters: number
+  cpuEmitters: number
+  gpuEmitters: number
+  statelessEmitters: number
+  totalRenderers: number
+  moduleResolvedRenderers: number
+  partialRenderers: number
+  approximatedRenderers: number
+  spritesWithRealTexture: number
+  spritesNeedingRadialFallback: number
+  meshesWithMaterial: number
+  meshesMissingMaterial: number
+  rendererKinds: { name: string; count: number }[]
+  topModules: { name: string; count: number }[]
+  dataInterfaces: { name: string; count: number }[]
+}
 export type MaterialPreviewData = {
   name: string
   className: string
@@ -866,6 +1009,8 @@ export type WorldStreamingCellInfo = {
   extent: [number, number, number]
   boundsMin: [number, number, number]
   boundsMax: [number, number, number]
+  /** Grid streaming distance in metres (XZ); 0 when the grid is unknown. */
+  loadingRange?: number
 }
 export type WorldSublevelInfo = {
   name: string

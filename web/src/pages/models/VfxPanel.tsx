@@ -97,6 +97,7 @@ export function VfxPanel({ studio }: { studio: Studio }) {
               attachSocket: e.socket,
               visible: e.visible,
               onToggle: (v) => studio.setVfxVisible(e.path, v),
+              runtimeStats: e.vfx.getDiagnostics(),
             }))}
           />
         </div>

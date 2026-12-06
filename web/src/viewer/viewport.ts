@@ -2,6 +2,10 @@ import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js'
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js'
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js'
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js'
 import type { Character } from './character'
 import { Navigator } from './navigator'
 
@@ -52,6 +56,13 @@ export class Viewport {
   private down = { x: 0, y: 0 }
   private gizmoWasUsed = false
   private removeListeners: () => void
+  private bloomEnabled = false
+  private composer: EffectComposer | null = null
+  private renderPass: RenderPass | null = null
+  private bloomPass: UnrealBloomPass | null = null
+  private bloomThreshold = 1.45
+  private bloomStrength = 0.36
+  private bloomRadius = 0.35
 
   constructor(host: HTMLElement) {
     this.host = host
@@ -134,6 +145,7 @@ export class Viewport {
     this.renderer.setSize(width, height, false)
     this.camera.aspect = width / height
     this.camera.updateProjectionMatrix()
+    this.syncComposerSize(width, height, 1)
   }
   release() {
     if (this.held === null) return
@@ -146,12 +158,58 @@ export class Viewport {
   }
   draw() { this.render() }
 
+  get bloom() { return this.bloomEnabled }
+
+  setBloom(enabled: boolean, opts?: { threshold?: number; strength?: number; radius?: number }) {
+    if (opts?.threshold !== undefined) this.bloomThreshold = opts.threshold
+    if (opts?.strength !== undefined) this.bloomStrength = opts.strength
+    if (opts?.radius !== undefined) this.bloomRadius = opts.radius
+    this.bloomEnabled = enabled
+    if (enabled) this.ensureComposer()
+    if (this.bloomPass) {
+      this.bloomPass.threshold = this.bloomThreshold
+      this.bloomPass.strength = this.bloomStrength
+      this.bloomPass.radius = this.bloomRadius
+    }
+  }
+
+  private ensureComposer() {
+    if (this.composer) return
+    const size = this.renderer.getSize(new THREE.Vector2())
+    const w = Math.max(1, size.x), h = Math.max(1, size.y)
+    const pr = this.renderer.getPixelRatio()
+    const target = new THREE.WebGLRenderTarget(Math.max(1, Math.floor(w * pr)), Math.max(1, Math.floor(h * pr)), {
+      type: THREE.HalfFloatType,
+      samples: 4,
+    })
+    const composer = new EffectComposer(this.renderer, target)
+    composer.setPixelRatio(pr)
+    composer.setSize(w, h)
+    const renderPass = new RenderPass(this.scene, this.activeCamera ?? this.camera)
+    const bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), this.bloomStrength, this.bloomRadius, this.bloomThreshold)
+    const outputPass = new OutputPass()
+    composer.addPass(renderPass)
+    composer.addPass(bloomPass)
+    composer.addPass(outputPass)
+    this.composer = composer
+    this.renderPass = renderPass
+    this.bloomPass = bloomPass
+  }
+
+  private syncComposerSize(w: number, h: number, pr = this.renderer.getPixelRatio()) {
+    if (!this.composer || !this.bloomPass) return
+    this.composer.setPixelRatio(pr)
+    this.composer.setSize(w, h)
+    this.bloomPass.resolution.set(w, h)
+  }
+
   private resize() {
     const { clientWidth: w, clientHeight: h } = this.host
     if (!w || !h || this.held !== null) return
     this.renderer.setSize(w, h, false)
     this.camera.aspect = w / h
     this.camera.updateProjectionMatrix()
+    this.syncComposerSize(w, h)
   }
 
   private render() {
@@ -162,7 +220,12 @@ export class Viewport {
       camera.aspect = this.camera.aspect
       camera.updateProjectionMatrix()
     }
-    this.renderer.render(this.scene, camera)
+    if (this.bloomEnabled && this.composer && this.renderPass) {
+      this.renderPass.camera = camera
+      this.composer.render()
+    } else {
+      this.renderer.render(this.scene, camera)
+    }
   }
 
   setLighting(name: Lighting) {
@@ -301,6 +364,8 @@ export class Viewport {
     this.orbit.dispose()
     this.grid.dispose()
     this.environment.dispose()
+    this.bloomPass?.dispose()
+    this.composer?.dispose()
     this.timer.dispose()
     this.renderer.dispose()
     this.renderer.forceContextLoss()

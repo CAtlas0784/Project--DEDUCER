@@ -36,6 +36,8 @@ export class Studio {
   grid = true
   wireframe = false
   showBones = false
+  bloom = false
+  private bloomTouched = false
   version = 0
   /** Weapons and items of this character set. */
   props: Prop[] = []
@@ -248,6 +250,10 @@ export class Studio {
       if (this.character) vfx.syncAttachment(this.character)
       vfx.setTime(this.player.base ? this.player.time : this.vfxTime, this.viewport.camera)
       this.vfxEntries = [...this.vfxEntries, { path, name: vfx.data.name, socket, visible: true, vfx }]
+      if (!this.bloomTouched && !this.bloom) {
+        this.bloom = true
+        this.viewport.setBloom(true)
+      }
       this.changed()
     } catch (error) {
       this.problems = [...this.problems, { path, error: errorText(error) }]
@@ -347,6 +353,12 @@ export class Studio {
   setGrid(value: boolean) {
     this.grid = value
     this.viewport.setGrid(value)
+    this.changed()
+  }
+  setBloom(value: boolean) {
+    this.bloom = value
+    this.bloomTouched = true
+    this.viewport.setBloom(value)
     this.changed()
   }
   setWireframe(value: boolean) {

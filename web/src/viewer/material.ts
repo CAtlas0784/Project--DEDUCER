@@ -127,6 +127,15 @@ export async function buildMaterial(info: MaterialInfo, textures: TextureStore):
   const fr = info.fresnel ?? [0, 0, 1, 1, 1]
   const frontAlpha = info.frontHairOpacity ?? 0.62
 
+  const hasCharShader = Boolean(info.characterShader)
+  const isSkinProfile = profile === 'characterSkin' || profile === 'characterFace'
+  if (isSkinProfile && !orm) material.roughness = Math.max(material.roughness, 0.58)
+  const cs = info.characterShader
+  const divCol = cs?.dividingLineColor ?? [0.72, 0.49, 0.4, 1]
+  const divOff = cs?.dividingLineOffset ?? 0.65
+  const rimFrac = Math.min(0.12, Math.max(0, cs?.rimFraction ?? 0.04))
+  const rimExp = Math.max(1, cs?.rimExponent ?? 4)
+
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = timeUniform
     shader.uniforms.uEmissiveMask = { value: emissiveMask }
@@ -138,6 +147,9 @@ export async function buildMaterial(info: MaterialInfo, textures: TextureStore):
     shader.uniforms.uFresnel = { value: new THREE.Vector4(fr[0] ?? 0, fr[1] ?? 0, fr[2] ?? 1, fr[3] ?? 1) }
     shader.uniforms.uFresnelB = { value: fr[4] ?? 1 }
     shader.uniforms.uFrontHairOpacity = { value: frontAlpha }
+    shader.uniforms.uCharDivCol = { value: new THREE.Vector3(divCol[0] ?? 0.72, divCol[1] ?? 0.49, divCol[2] ?? 0.4) }
+    shader.uniforms.uCharDivOff = { value: divOff }
+    shader.uniforms.uCharRim = { value: new THREE.Vector2(rimExp, rimFrac) }
 
     const patch = (chunk: keyof typeof THREE.ShaderChunk, from: string, to: string) => {
       shader.fragmentShader = shader.fragmentShader.replace(`#include <${chunk}>`, THREE.ShaderChunk[chunk].replace(from, to))
@@ -175,7 +187,7 @@ export async function buildMaterial(info: MaterialInfo, textures: TextureStore):
     shader.fragmentShader =
       (emissiveMask ? `uniform sampler2D uEmissiveMask;\nuniform float uHasEmissiveMask;\n` : '') +
       (profile === 'emissiveFire' ? `uniform float uTime;\n` : '') +
-      `uniform vec4 uEmissiveCol;\nuniform vec4 uFresnel;\nuniform float uFresnelB;\nuniform float uFrontHairOpacity;\n` +
+      `uniform vec4 uEmissiveCol;\nuniform vec4 uFresnel;\nuniform float uFresnelB;\nuniform float uFrontHairOpacity;\nuniform vec3 uCharDivCol;\nuniform float uCharDivOff;\nuniform vec2 uCharRim;\n` +
       shader.fragmentShader
 
     if (profile === 'emissiveFire' && !opacity) {
@@ -187,7 +199,16 @@ export async function buildMaterial(info: MaterialInfo, textures: TextureStore):
       )
     }
 
-    if (emissiveMask || profile === 'emissiveFire' || fr[0] > 0) {
+    if (hasCharShader && isSkinProfile) {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <lights_fragment_end>',
+        `#include <lights_fragment_end>
+        float skinTerm = smoothstep(uCharDivOff - 0.25, uCharDivOff + 0.25, saturate(dot(normalize(vNormal), normalize(vec3(0.35, 0.75, 0.55))) * 0.5 + 0.5));
+        reflectedLight.indirectDiffuse *= mix(mix(vec3(1.0), uCharDivCol, 0.35), vec3(1.0), skinTerm);`,
+      )
+    }
+
+    if (emissiveMask || profile === 'emissiveFire' || fr[0] > 0 || (hasCharShader && !isSkinProfile)) {
       const firePulse = profile === 'emissiveFire' ? ' * (0.88 + 0.12 * sin(uTime * 6.0))' : ''
       const maskSnippet = emissiveMask
         ? `if (uHasEmissiveMask > 0.5) {
@@ -199,20 +220,528 @@ export async function buildMaterial(info: MaterialInfo, textures: TextureStore):
         : profile === 'emissiveFire'
           ? `totalEmissiveRadiance += uEmissiveCol.rgb * (uEmissiveCol.a * 0.35)${firePulse};`
           : ''
+      const fireFresnel = profile === 'emissiveFire'
+        ? `if (uFresnel.x > 0.0 && uFresnel.y > 0.0) {
+          float rim = pow(clamp(1.0 - abs(dot(normalize(vNormal), normalize(vViewPosition))), 0.0, 1.0), uFresnel.x) * min(1.0, uFresnel.y);
+          totalEmissiveRadiance += vec3(uFresnel.z, uFresnel.w, uFresnelB) * rim;
+        }`
+        : hasCharShader && !isSkinProfile
+          ? `float upFacing = saturate(dot(normalize(vNormal), normalize(vec3(0.3, 0.8, 0.5))) * 0.5 + 0.35);
+          float sdrRim = pow(clamp(1.0 - abs(dot(normalize(vNormal), normalize(vViewPosition))), 0.0, 1.0), uCharRim.x) * uCharRim.y * upFacing;
+          totalEmissiveRadiance += diffuseColor.rgb * min(0.12, sdrRim);`
+          : ''
       shader.fragmentShader = shader.fragmentShader.replace(
         '#include <emissivemap_fragment>',
         `#include <emissivemap_fragment>
         ${maskSnippet}
         #ifndef FLAT_SHADED
-        if (uFresnel.x > 0.0 && uFresnel.y > 0.0) {
-          float rim = pow(clamp(1.0 - abs(dot(normalize(vNormal), normalize(vViewPosition))), 0.0, 1.0), uFresnel.x) * uFresnel.y;
-          totalEmissiveRadiance += vec3(uFresnel.z, uFresnel.w, uFresnelB) * rim;
-        }
+        ${fireFresnel}
         #endif`,
       )
     }
   }
 
-  material.customProgramCacheKey = () => `deducer-${profile}-${JSON.stringify(layout)}-${hasAnimUv ? 1 : 0}-${emissiveMask ? 1 : 0}-${fr[0] > 0 ? 1 : 0}`
+  material.customProgramCacheKey = () => `deducer-${profile}-${JSON.stringify(layout)}-${hasAnimUv ? 1 : 0}-${emissiveMask ? 1 : 0}-${fr[0] > 0 ? 1 : 0}-${hasCharShader ? 1 : 0}`
   return material
+}
+
+export type ParticleMaterialOptions = {
+  rendererKind: 'sprite' | 'mesh' | 'ribbon'
+  instanced: boolean
+  subImageSize: [number, number]
+  subImageBlend?: boolean
+  defaultColor?: [number, number, number, number]
+  forceRadialFallback?: boolean
+}
+
+export type ParticleMaterialResult = {
+  material: THREE.ShaderMaterial
+  hasRealTexture: boolean
+  usedRadialFallback: boolean
+  usedMissingMaterialFallback: boolean
+  updateSubImageSize: (cols: number, rows: number) => void
+}
+
+/**
+ * Unlit HDR particle/ribbon/mesh-VFX material separate from PBR mesh `buildMaterial()`.
+ * Preserves HDR emissive values (> 1.0) for selective/thresholded bloom, supports per-instance
+ * `aParticleColor` (linear HDR RGBA) and `aSubImage` (flipbook frame), and uses radial falloff
+ * ONLY when a sprite genuinely has no source texture.
+ */
+export async function buildParticleMaterial(
+  info: MaterialInfo | null | undefined,
+  options: ParticleMaterialOptions,
+  textures: TextureStore,
+): Promise<ParticleMaterialResult> {
+  const load = (path: string | null | undefined, srgb: boolean) => (path ? textures.load(path, srgb) : Promise.resolve(null))
+  const usedMissingMaterialFallback = !info
+
+  const fx = info?.fxBaseNew ?? null
+  const [map, opacityMap, emissiveMap, emissiveMaskMap, addColorMap, distortionMap, maskMap, dissolveMap] = info
+    ? await Promise.all([
+        load(info.baseColor, true),
+        load(info.opacity && info.opacity !== info.baseColor ? info.opacity : null, false),
+        load(info.emissive, true),
+        load(info.emissiveMask, false),
+        load(fx?.addColorTexture, true),
+        load(fx?.distortionTexture, false),
+        load(fx?.maskTexture, false),
+        load(fx?.dissolveTexture, false),
+      ])
+    : [null, null, null, null, null, null, null, null]
+
+  const hasRealTexture = Boolean(map || opacityMap || emissiveMap || emissiveMaskMap || addColorMap || maskMap || dissolveMap)
+  const usedRadialFallback = Boolean(options.forceRadialFallback || (options.rendererKind === 'sprite' && !hasRealTexture))
+
+  const blend = (info?.blend ?? (usedMissingMaterialFallback ? 'translucent' : 'translucent')).toLowerCase()
+  const isAdditive = blend.includes('add')
+  const isModulate = blend === 'modulate' || info?.shaderProfile === 'eyeModulate'
+  const isMasked = blend.includes('mask')
+  const isOpaque = blend === 'opaque'
+
+  // Unmistakable magenta debug tint when source material could not be resolved.
+  const baseTint = info?.color ?? options.defaultColor ?? (usedMissingMaterialFallback ? [1.0, 0.2, 0.85, 0.85] : [1, 1, 1, 1])
+  const emCol = info?.emissiveColor ?? [1, 1, 1, 1]
+  // Do NOT clamp emissive intensity to 2.5 for particles — let HDR (> 1.0) reach bloom!
+  const emIntensity = info?.emissiveColor ? Math.max(0, info.emissiveColor[3] ?? 1) : 1
+  const emissiveMul = info?.emissiveColor
+    ? [Math.max(0, emCol[0] ?? 1) * emIntensity, Math.max(0, emCol[1] ?? 1) * emIntensity, Math.max(0, emCol[2] ?? 1) * emIntensity]
+    : [1, 1, 1]
+
+  const uvTr = info?.uvTransform ?? [1, 1, 0, 0, 0, 0]
+  const fxHasPan = Boolean(
+    fx &&
+      ((fx.baseColorCtrl?.[2] ?? 0) !== 0 ||
+        (fx.baseColorCtrl?.[3] ?? 0) !== 0 ||
+        (fx.addColorCtrl?.[2] ?? 0) !== 0 ||
+        (fx.addColorCtrl?.[3] ?? 0) !== 0 ||
+        (fx.distortionCtrl?.[2] ?? 0) !== 0 ||
+        (fx.distortionCtrl?.[3] ?? 0) !== 0 ||
+        (fx.maskCtrl?.[2] ?? 0) !== 0 ||
+        (fx.maskCtrl?.[3] ?? 0) !== 0 ||
+        (fx.dissolveCtrl?.[2] ?? 0) !== 0 ||
+        (fx.dissolveCtrl?.[3] ?? 0) !== 0),
+  )
+  const timeUniform = { value: 0 }
+  const hasPan = (uvTr[4] ?? 0) !== 0 || (uvTr[5] ?? 0) !== 0 || fxHasPan
+  if (hasPan) animatedTimeUniforms.add(timeUniform)
+
+  const fbCols = options.subImageSize[0] <= 1 && options.subImageSize[1] <= 1 && info?.flipbook && info.flipbook[1] > 1 ? info.flipbook[1] : options.subImageSize[0]
+  const fbRows = options.subImageSize[0] <= 1 && options.subImageSize[1] <= 1 && info?.flipbook && info.flipbook[0] > 1 ? info.flipbook[0] : options.subImageSize[1]
+  const cols = Math.max(1, fbCols || 1)
+  const rows = Math.max(1, fbRows || 1)
+  const subUniform = { value: new THREE.Vector2(cols, rows) }
+
+  const v4 = (arr: number[] | null | undefined, d0: number, d1: number, d2: number, d3: number) =>
+    new THREE.Vector4(arr?.[0] ?? d0, arr?.[1] ?? d1, arr?.[2] ?? d2, arr?.[3] ?? d3)
+  const v2 = (arr: number[] | null | undefined, d0: number, d1: number) =>
+    new THREE.Vector2(arr?.[0] ?? d0, arr?.[1] ?? d1)
+  const edgeColRaw = fx?.dissolveEdgeColor ?? [1, 0.6, 0.2, 1]
+  // Keep dissolve edge HDR bounded (<= 8.0) so HalfFloat bloom never saturates the whole screen white.
+  const edgeMax = Math.max(1, edgeColRaw[0] ?? 1, edgeColRaw[1] ?? 1, edgeColRaw[2] ?? 1)
+  const edgeScale = edgeMax > 8 ? 8 / edgeMax : 1
+
+  const uniforms: Record<string, THREE.IUniform> = {
+    uMap: { value: map },
+    uHasMap: { value: map ? 1 : 0 },
+    uOpacityMap: { value: opacityMap },
+    uHasOpacityMap: { value: opacityMap ? 1 : 0 },
+    uEmissiveMap: { value: emissiveMap },
+    uHasEmissiveMap: { value: emissiveMap ? 1 : 0 },
+    uEmissiveMask: { value: emissiveMaskMap },
+    uHasEmissiveMask: { value: emissiveMaskMap ? 1 : 0 },
+    uBaseTint: { value: new THREE.Vector4(baseTint[0] ?? 1, baseTint[1] ?? 1, baseTint[2] ?? 1, baseTint[3] ?? 1) },
+    uEmissiveMul: { value: new THREE.Vector3(emissiveMul[0], emissiveMul[1], emissiveMul[2]) },
+    uParticleColor: { value: new THREE.Vector4(1, 1, 1, 1) },
+    uSubImage: { value: 0 },
+    uSubImageSize: subUniform,
+    uSubImageBlend: { value: options.subImageBlend ? 1 : 0 },
+    uUvScaleOffset: { value: new THREE.Vector4(uvTr[0] ?? 1, uvTr[1] ?? 1, uvTr[2] ?? 0, uvTr[3] ?? 0) },
+    uUvPan: { value: new THREE.Vector2(uvTr[4] ?? 0, uvTr[5] ?? 0) },
+    uTime: timeUniform,
+    uAlphaCutoff: { value: info?.alphaCutoff ?? 0.333 },
+    uUseRadialFallback: { value: usedRadialFallback ? 1 : 0 },
+    uIsAdditive: { value: isAdditive ? 1 : 0 },
+    uIsModulate: { value: isModulate ? 1 : 0 },
+    uIsMasked: { value: isMasked ? 1 : 0 },
+    uIsOpaque: { value: isOpaque ? 1 : 0 },
+    uFlipSpriteV: { value: options.rendererKind === 'sprite' ? 1 : 0 },
+    uHasFxBaseNew: { value: fx ? 1 : 0 },
+    uBaseCtrl: { value: v4(fx?.baseColorCtrl, 1, 1, 0, 0) },
+    uBaseOffset: { value: v2(fx?.baseOffset, 0, 0) },
+    uBaseRadial: { value: fx?.baseRadialUv ? 1 : 0 },
+    uBaseDistortion: { value: fx?.baseDistortion ?? 0 },
+    uBaseDesat: { value: fx?.baseDesaturation ?? 0 },
+    uAddColorMap: { value: addColorMap },
+    uHasAddColorMap: { value: addColorMap ? 1 : 0 },
+    uAddCtrl: { value: v4(fx?.addColorCtrl, 1, 1, 0, 0) },
+    uAddOffset: { value: v2(fx?.addOffset, 0, 0) },
+    uAddChannel: { value: v4(fx?.addChannelSelect, 1, 0, 0, 0) },
+    uAddRadial: { value: fx?.addRadialUv ? 1 : 0 },
+    uAddDistortion: { value: fx?.addDistortion ?? 0 },
+    uAddAlphaMode: { value: fx?.addAlphaAddOrMulti ?? 1 },
+    uAddColorMode: { value: fx?.addColorAddOrMulti ?? 1 },
+    uDistortionMap: { value: distortionMap },
+    uHasDistortionMap: { value: distortionMap ? 1 : 0 },
+    uDistCtrl: { value: v4(fx?.distortionCtrl, 1, 1, 0, 0) },
+    uDistRadial: { value: fx?.distortionRadialUv ? 1 : 0 },
+    uDistIntensity: { value: v2(fx?.distortionIntensity, 0, 0) },
+    uDistChannel: { value: v4(fx?.distortionChannelMask, 0, 1, 0, 0) },
+    uMaskMap: { value: maskMap },
+    uHasMaskMap: { value: maskMap ? 1 : 0 },
+    uMaskCtrl: { value: v4(fx?.maskCtrl, 1, 1, 0, 0) },
+    uMaskOffset: { value: v2(fx?.maskOffset, 0, 0) },
+    uMaskChannel: { value: v4(fx?.maskChannelSelect, 1, 0, 0, 0) },
+    uDissolveMap: { value: dissolveMap },
+    uHasDissolveMap: { value: dissolveMap ? 1 : 0 },
+    uDissolveCtrl: { value: v4(fx?.dissolveCtrl, 1, 1, 0, 0) },
+    uDissolveRadial: { value: fx?.dissolveRadialUv ? 1 : 0 },
+    uDissolveDistortion: { value: fx?.dissolveDistortion ?? 0 },
+    uDissolveChannel: { value: v4(fx?.dissolveChannelSelect, 1, 0, 0, 0) },
+    uDissolveControl: { value: fx?.dissolveControl ?? 0 },
+    uDissolveEdgeSharpness: { value: Math.max(0.5, fx?.dissolveEdgeSharpness ?? 5) },
+    uDissolveEdgeColor: { value: new THREE.Vector3((edgeColRaw[0] ?? 1) * edgeScale, (edgeColRaw[1] ?? 0.6) * edgeScale, (edgeColRaw[2] ?? 0.2) * edgeScale) },
+    uFxFresnelFade: { value: fx?.fresnelFade ? 1 : 0 },
+    uFxFresnelPower: { value: Math.max(0.2, fx?.fresnelPower ?? 2.5) },
+    // One-hot selectors: which DynamicParameter channel the base material feeds into AddColor UV offset.
+    uDynAddU: { value: dynChannel(fx?.dynamicParameterNames, 'AddColorOffsetU') },
+    uDynAddV: { value: dynChannel(fx?.dynamicParameterNames, 'AddColorOffsetV') },
+  }
+
+  const vertexShader = /* glsl */ `
+    uniform vec4 uParticleColor;
+    uniform float uSubImage;
+    uniform vec2 uSubImageSize;
+    uniform float uSubImageBlend;
+    uniform vec4 uUvScaleOffset;
+    uniform vec2 uUvPan;
+    uniform float uTime;
+    uniform float uFlipSpriteV;
+
+    #ifdef USE_INSTANCING
+      attribute vec4 aParticleColor;
+      attribute float aSubImage;
+      attribute vec4 aDynamicParam;
+    #endif
+    #ifdef USE_VERTEX_ALPHA
+      attribute vec4 color;
+    #endif
+
+    varying vec2 vUv;
+    varying vec2 vUvNext;
+    varying vec2 vRawUv;
+    varying float vSubBlend;
+    varying vec4 vColor;
+    varying vec3 vViewNormal;
+    varying vec3 vViewDir;
+    varying vec4 vDyn;
+
+    vec2 subUvAt(vec2 baseUv, float frameIdx, vec2 grid) {
+      float total = max(1.0, grid.x * grid.y);
+      float idx = mod(max(0.0, floor(frameIdx)), total);
+      float col = mod(idx, grid.x);
+      float row = floor(idx / grid.x);
+      return vec2((baseUv.x + col) / grid.x, (baseUv.y + row) / grid.y);
+    }
+
+    void main() {
+      vRawUv = uv;
+      vec2 baseUv = vec2(uv.x, uFlipSpriteV > 0.5 ? (1.0 - uv.y) : uv.y);
+      vec2 animUv = baseUv * uUvScaleOffset.xy + uUvScaleOffset.zw + uUvPan * uTime;
+
+      #ifdef USE_INSTANCING
+        float frame = aSubImage;
+        vColor = aParticleColor;
+        vDyn = aDynamicParam;
+        vec4 worldPos = instanceMatrix * vec4(position, 1.0);
+        vec3 instN = mat3(instanceMatrix) * normal;
+        vViewNormal = normalize(normalMatrix * instN);
+      #else
+        float frame = uSubImage;
+        vDyn = vec4(0.0);
+        #ifdef USE_VERTEX_ALPHA
+          vColor = uParticleColor * color;
+        #else
+          vColor = uParticleColor;
+        #endif
+        vec4 worldPos = vec4(position, 1.0);
+        vViewNormal = normalize(normalMatrix * normal);
+      #endif
+
+      vec4 mvPos = modelViewMatrix * worldPos;
+      vViewDir = normalize(-mvPos.xyz);
+
+      if (uSubImageSize.x > 1.0 || uSubImageSize.y > 1.0) {
+        float f0 = floor(frame);
+        vSubBlend = uSubImageBlend > 0.5 ? fract(frame) : 0.0;
+        vUv = subUvAt(animUv, f0, uSubImageSize);
+        vUvNext = subUvAt(animUv, f0 + 1.0, uSubImageSize);
+      } else {
+        vSubBlend = 0.0;
+        vUv = animUv;
+        vUvNext = animUv;
+      }
+
+      gl_Position = projectionMatrix * mvPos;
+    }
+  `
+
+  const fragmentShader = /* glsl */ `
+    uniform sampler2D uMap;
+    uniform float uHasMap;
+    uniform sampler2D uOpacityMap;
+    uniform float uHasOpacityMap;
+    uniform sampler2D uEmissiveMap;
+    uniform float uHasEmissiveMap;
+    uniform sampler2D uEmissiveMask;
+    uniform float uHasEmissiveMask;
+    uniform vec4 uBaseTint;
+    uniform vec3 uEmissiveMul;
+    uniform float uAlphaCutoff;
+    uniform float uUseRadialFallback;
+    uniform float uIsAdditive;
+    uniform float uIsModulate;
+    uniform float uIsMasked;
+    uniform float uIsOpaque;
+    uniform float uTime;
+
+    uniform float uHasFxBaseNew;
+    uniform vec4 uBaseCtrl;
+    uniform vec2 uBaseOffset;
+    uniform float uBaseRadial;
+    uniform float uBaseDistortion;
+    uniform float uBaseDesat;
+    uniform sampler2D uAddColorMap;
+    uniform float uHasAddColorMap;
+    uniform vec4 uAddCtrl;
+    uniform vec2 uAddOffset;
+    uniform vec4 uDynAddU;
+    uniform vec4 uDynAddV;
+    varying vec4 vDyn;
+    uniform vec4 uAddChannel;
+    uniform float uAddRadial;
+    uniform float uAddDistortion;
+    uniform float uAddAlphaMode;
+    uniform float uAddColorMode;
+    uniform sampler2D uDistortionMap;
+    uniform float uHasDistortionMap;
+    uniform vec4 uDistCtrl;
+    uniform float uDistRadial;
+    uniform vec2 uDistIntensity;
+    uniform vec4 uDistChannel;
+    uniform sampler2D uMaskMap;
+    uniform float uHasMaskMap;
+    uniform vec4 uMaskCtrl;
+    uniform vec2 uMaskOffset;
+    uniform vec4 uMaskChannel;
+    uniform sampler2D uDissolveMap;
+    uniform float uHasDissolveMap;
+    uniform vec4 uDissolveCtrl;
+    uniform float uDissolveRadial;
+    uniform float uDissolveDistortion;
+    uniform vec4 uDissolveChannel;
+    uniform float uDissolveControl;
+    uniform float uDissolveEdgeSharpness;
+    uniform vec3 uDissolveEdgeColor;
+    uniform float uFxFresnelFade;
+    uniform float uFxFresnelPower;
+
+    varying vec2 vUv;
+    varying vec2 vUvNext;
+    varying vec2 vRawUv;
+    varying float vSubBlend;
+    varying vec4 vColor;
+    varying vec3 vViewNormal;
+    varying vec3 vViewDir;
+
+    vec4 sampleCrossfade(sampler2D tex, vec2 uvA, vec2 uvB, float blendT) {
+      vec4 a = texture2D(tex, uvA);
+      if (blendT <= 0.001) return a;
+      return mix(a, texture2D(tex, uvB), blendT);
+    }
+
+    vec2 toRadialUv(vec2 uv) {
+      vec2 d = uv - vec2(0.5);
+      float r = length(d) * 2.0;
+      float ang = atan(d.y, d.x) / 6.2831853 + 0.5;
+      return vec2(ang, r);
+    }
+
+    vec2 fxUv(vec2 uv, vec4 ctrl, vec2 offset, float radial, vec2 distOffset) {
+      vec2 base = radial > 0.5 ? toRadialUv(uv) : uv;
+      return base * ctrl.xy + offset + ctrl.zw * uTime + distOffset;
+    }
+
+    float pickCh(vec4 s, vec4 mask) {
+      float sum = mask.x + mask.y + mask.z + mask.w;
+      if (sum <= 0.001) return s.r;
+      return dot(s, mask) / sum;
+    }
+
+    void main() {
+      vec3 rgb;
+      float alpha;
+
+      if (uHasFxBaseNew > 0.5) {
+        vec2 distOffset = vec2(0.0);
+        if (uHasDistortionMap > 0.5) {
+          vec2 dUv = fxUv(vUv, uDistCtrl, vec2(0.0), uDistRadial, vec2(0.0));
+          vec4 dTex = texture2D(uDistortionMap, dUv);
+          float dv = pickCh(dTex, uDistChannel) - 0.5;
+          distOffset = vec2(dv * uDistIntensity.x, (dTex.g - 0.5) * uDistIntensity.y) * 0.15;
+        }
+
+        vec2 bUv = fxUv(vUv, uBaseCtrl, uBaseOffset, uBaseRadial, distOffset * uBaseDistortion);
+        vec4 tex = uHasMap > 0.5 ? texture2D(uMap, bUv) : vec4(1.0);
+        float lum = dot(tex.rgb, vec3(0.2126, 0.7152, 0.0722));
+        tex.rgb = mix(tex.rgb, vec3(lum), clamp(uBaseDesat, 0.0, 1.0));
+
+        rgb = tex.rgb * uBaseTint.rgb;
+        alpha = tex.a * uBaseTint.a;
+
+        if (uHasAddColorMap > 0.5) {
+          vec2 aUv = fxUv(vUv, uAddCtrl, uAddOffset + vec2(dot(vDyn, uDynAddU), dot(vDyn, uDynAddV)), uAddRadial, distOffset * uAddDistortion);
+          vec4 addSample = texture2D(uAddColorMap, aUv);
+          float addVal = (uAddChannel.x + uAddChannel.y + uAddChannel.z + uAddChannel.w) > 0.01 ? pickCh(addSample, uAddChannel) : 1.0;
+          vec3 addRgb = addSample.rgb * addVal;
+          if (uAddColorMode > 0.5) rgb += addRgb * 0.35;
+          else rgb *= mix(vec3(1.0), addRgb, 0.75);
+          if (uAddAlphaMode > 0.5) alpha = clamp(alpha + addVal * 0.35, 0.0, 1.0);
+          else alpha *= addVal;
+        }
+
+        if (uHasMaskMap > 0.5) {
+          vec2 mUv = fxUv(vUv, uMaskCtrl, uMaskOffset, 0.0, vec2(0.0));
+          vec4 mSample = texture2D(uMaskMap, mUv);
+          alpha *= clamp(pickCh(mSample, uMaskChannel), 0.0, 1.0);
+        } else if (uHasOpacityMap > 0.5) {
+          alpha *= texture2D(uOpacityMap, bUv).r;
+        }
+
+        if (uHasDissolveMap > 0.5) {
+          vec2 sUv = fxUv(vUv, uDissolveCtrl, vec2(0.0), uDissolveRadial, distOffset * uDissolveDistortion);
+          vec4 sSample = texture2D(uDissolveMap, sUv);
+          float dissTex = pickCh(sSample, uDissolveChannel);
+          float thresh = clamp(uDissolveControl, 0.0, 0.95);
+          float width = 1.0 / max(1.0, uDissolveEdgeSharpness);
+          float dissMask = smoothstep(thresh - width, thresh + width, dissTex);
+          float edgeBand = smoothstep(thresh - width, thresh, dissTex) * (1.0 - smoothstep(thresh, thresh + width, dissTex));
+          rgb += uDissolveEdgeColor * edgeBand * 0.65;
+          alpha *= dissMask;
+        }
+
+        if (uFxFresnelFade > 0.5) {
+          float ndv = abs(dot(normalize(vViewNormal), normalize(vViewDir)));
+          alpha *= pow(clamp(ndv, 0.0, 1.0), uFxFresnelPower);
+        }
+
+        if (uHasMap > 0.5 && uHasOpacityMap < 0.5 && uHasMaskMap < 0.5 && uHasDissolveMap < 0.5 && uIsOpaque < 0.5 && uIsMasked < 0.5 && alpha > 0.98) {
+          float maxC = max(tex.r, max(tex.g, tex.b));
+          alpha *= smoothstep(0.03, 0.24, maxC);
+        }
+
+        rgb *= vColor.rgb * uEmissiveMul;
+        alpha *= vColor.a;
+      } else {
+        vec4 tex = uHasMap > 0.5 ? sampleCrossfade(uMap, vUv, vUvNext, vSubBlend) : vec4(1.0);
+        float op = uHasOpacityMap > 0.5 ? sampleCrossfade(uOpacityMap, vUv, vUvNext, vSubBlend).r : tex.a;
+        if (uHasMap > 0.5 && uHasOpacityMap < 0.5 && uIsOpaque < 0.5 && uIsMasked < 0.5 && tex.a > 0.98) {
+          float maxC = max(tex.r, max(tex.g, tex.b));
+          op *= smoothstep(0.03, 0.25, maxC);
+        }
+
+        vec3 emTex = vec3(0.0);
+        if (uHasEmissiveMap > 0.5) {
+          emTex = sampleCrossfade(uEmissiveMap, vUv, vUvNext, vSubBlend).rgb;
+        } else if (uHasEmissiveMask > 0.5) {
+          float m = sampleCrossfade(uEmissiveMask, vUv, vUvNext, vSubBlend).r;
+          emTex = tex.rgb * m;
+        }
+
+        rgb = (uHasMap > 0.5 ? tex.rgb * uBaseTint.rgb : uBaseTint.rgb) * vColor.rgb;
+        if (uHasEmissiveMap > 0.5 || uHasEmissiveMask > 0.5) {
+          rgb += emTex * uEmissiveMul * vColor.rgb;
+        } else {
+          rgb *= uEmissiveMul;
+        }
+
+        alpha = op * uBaseTint.a * vColor.a;
+      }
+
+      if (uUseRadialFallback > 0.5) {
+        float d = length(vRawUv - vec2(0.5)) * 2.0;
+        alpha *= smoothstep(1.0, 0.1, d);
+        if (alpha < 0.01) discard;
+      }
+
+      if (uIsMasked > 0.5 && alpha < uAlphaCutoff) {
+        discard;
+      }
+
+      if (uIsModulate > 0.5) {
+        rgb = mix(vec3(1.0), rgb, clamp(alpha, 0.0, 1.0));
+        alpha = 1.0;
+      } else if (uIsAdditive > 0.5) {
+        rgb *= alpha;
+        alpha = 1.0;
+      } else if (uIsOpaque > 0.5) {
+        alpha = 1.0;
+      }
+
+      gl_FragColor = vec4(rgb, alpha);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+    }
+  `
+
+  const material = new THREE.ShaderMaterial({
+    name: info?.name ?? 'VFX_Fallback',
+    uniforms,
+    vertexShader,
+    fragmentShader,
+    transparent: !isOpaque && !isMasked,
+    depthWrite: isOpaque || isMasked,
+    depthTest: true,
+    side: THREE.DoubleSide,
+    toneMapped: true,
+    defines: {
+      ...(options.instanced ? { USE_INSTANCING: '' } : {}),
+      ...(options.rendererKind === 'ribbon' ? { USE_VERTEX_ALPHA: '' } : {}),
+    },
+  })
+
+  if (isModulate) {
+    material.blending = THREE.CustomBlending
+    material.blendEquation = THREE.AddEquation
+    material.blendSrc = THREE.DstColorFactor
+    material.blendDst = THREE.ZeroFactor
+  } else if (isAdditive) {
+    material.blending = THREE.AdditiveBlending
+  } else {
+    material.blending = THREE.NormalBlending
+  }
+
+  const origDispose = material.dispose.bind(material)
+  material.dispose = () => {
+    if (hasPan) animatedTimeUniforms.delete(timeUniform)
+    origDispose()
+  }
+
+  return {
+    material,
+    hasRealTexture,
+    usedRadialFallback,
+    usedMissingMaterialFallback,
+    updateSubImageSize: (c, r) => {
+      subUniform.value.set(Math.max(1, c || 1), Math.max(1, r || 1))
+    },
+  }
+}
+
+/** One-hot vec4 for the DynamicParameter channel (X..W) whose authored name matches, or zero. */
+function dynChannel(names: string[] | null | undefined, target: string): THREE.Vector4 {
+  const i = (names ?? []).slice(0, 4).findIndex((n) => n.toLowerCase() === target.toLowerCase())
+  const v = new THREE.Vector4(0, 0, 0, 0)
+  if (i >= 0) v.setComponent(i, 1)
+  return v
 }

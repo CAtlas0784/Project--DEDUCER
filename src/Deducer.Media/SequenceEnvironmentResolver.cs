@@ -90,26 +90,119 @@ public sealed class SequenceEnvironmentResolver(
             }
         }
 
-        // 3. If a sequence has sub-sequences (MAINSEQ -> shots), inspect up to 6 sub-sequences for additional maps
+        // 3. Recurse up to depth 3 (MAINSEQ -> SHOTSEQ -> ANISEQ/LGTSEQ/FXSEQ) and inspect Missing map references
         if (parsedSequence != null)
         {
-            var subSeqs = parsedSequence.Tracks
-                .Where(t => t.Type == "shot")
-                .SelectMany(t => t.Sections)
-                .Select(s => s.Sequence)
-                .Where(s => !string.IsNullOrWhiteSpace(s))
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .Take(6);
+            var inspectedSeqs = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { sequencePath };
+            void WalkSubSequences(SequenceInfo cur, string scopeName, int depth)
+            {
+                // Check Missing references like "Dun_Airship_AmbientLight02:PersistentLevel.SpotLight_0"
+                if (cur.Missing != null)
+                {
+                    foreach (var m in cur.Missing)
+                    {
+                        var text = m.Path ?? "";
+                        var colon = text.IndexOf(":PersistentLevel", StringComparison.OrdinalIgnoreCase);
+                        if (colon <= 0) colon = text.IndexOf(".PersistentLevel", StringComparison.OrdinalIgnoreCase);
+                        if (colon > 0)
+                        {
+                            var mapStem = text[..colon].Trim();
+                            var dot = mapStem.LastIndexOf('.');
+                            if (dot >= 0) mapStem = mapStem[(dot + 1)..];
+                            var matchedMap = allMaps.FirstOrDefault(mp =>
+                                Path.GetFileNameWithoutExtension(mp).Equals(mapStem, StringComparison.OrdinalIgnoreCase));
+                            if (matchedMap != null)
+                                AddCandidate(matchedMap, "persistent_ref", "missing_persistent_level", $"[{scopeName}] Missing PersistentLevel ref -> {mapStem}");
+                        }
+                    }
+                }
 
-            foreach (var sub in subSeqs)
-                InspectSequencePackage(sub!, "subsequence", AddCandidate, seenMaps);
+                if (depth >= 3) return;
+                var subSeqs = cur.Tracks
+                    .Where(t => t.Type == "shot")
+                    .SelectMany(t => t.Sections)
+                    .Select(s => s.Sequence)
+                    .Where(s => !string.IsNullOrWhiteSpace(s))
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .Take(depth == 0 ? 8 : 6);
+
+                foreach (var sub in subSeqs)
+                {
+                    if (!inspectedSeqs.Add(sub!)) continue;
+                    InspectSequencePackage(sub!, $"{scopeName}/sub", AddCandidate, seenMaps);
+                    if (readSequence != null)
+                    {
+                        try
+                        {
+                            var child = readSequence(sub!);
+                            if (child != null) WalkSubSequences(child, Path.GetFileNameWithoutExtension(sub!), depth + 1);
+                        }
+                        catch { }
+                    }
+                }
+            }
+
+            WalkSubSequences(parsedSequence, "primary", 0);
+        }
+
+        // 3b. Promote dungeon/environment sublevels (e.g. Dun_Airship_AmbientLight02, CharatorCreation_VFX) to parent/sibling geometry maps
+        static bool IsAuxSublevel(string name) =>
+            name.EndsWith("_VFX", StringComparison.OrdinalIgnoreCase) ||
+            name.EndsWith("_FX", StringComparison.OrdinalIgnoreCase) ||
+            name.EndsWith("_Light", StringComparison.OrdinalIgnoreCase) ||
+            name.EndsWith("_Audio", StringComparison.OrdinalIgnoreCase) ||
+            name.EndsWith("_Sound", StringComparison.OrdinalIgnoreCase) ||
+            name.Contains("_AmbientLight", StringComparison.OrdinalIgnoreCase) ||
+            name.Contains("_VFX_", StringComparison.OrdinalIgnoreCase);
+
+        foreach (var cand in candidates.ToList())
+        {
+            var name = cand.Name;
+            if (name.EndsWith("_P", StringComparison.OrdinalIgnoreCase)) continue;
+            var parts = name.Split('_', StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length >= 2)
+            {
+                var parentPrefix = $"{parts[0]}_{parts[1]}";
+                var parentMap = allMaps.FirstOrDefault(mp =>
+                {
+                    var fn = Path.GetFileNameWithoutExtension(mp);
+                    return fn.Equals($"{parentPrefix}_P", StringComparison.OrdinalIgnoreCase) ||
+                           fn.Equals($"{parentPrefix}01_P", StringComparison.OrdinalIgnoreCase);
+                });
+                if (parentMap != null)
+                    AddCandidate(parentMap, "persistent_world", "persistent_world_parent", $"Resolved parent Persistent World for {name} -> {Path.GetFileNameWithoutExtension(parentMap)}");
+            }
+            if (parts.Length >= 1 && IsAuxSublevel(name))
+            {
+                var rootPrefix = parts[0];
+                var candDir = Path.GetDirectoryName(cand.MapPath)?.Replace('\\', '/');
+                var envMap = allMaps.FirstOrDefault(mp =>
+                {
+                    var fn = Path.GetFileNameWithoutExtension(mp);
+                    if (IsAuxSublevel(fn)) return false;
+                    return fn.Equals($"{rootPrefix}_P", StringComparison.OrdinalIgnoreCase) ||
+                           fn.Equals($"{rootPrefix}_Main", StringComparison.OrdinalIgnoreCase) ||
+                           fn.Equals(rootPrefix, StringComparison.OrdinalIgnoreCase) ||
+                           fn.Equals($"{rootPrefix}_Art", StringComparison.OrdinalIgnoreCase) ||
+                           fn.Equals($"{rootPrefix}_Assets", StringComparison.OrdinalIgnoreCase);
+                }) ?? (candDir != null ? allMaps.FirstOrDefault(mp =>
+                    (Path.GetDirectoryName(mp)?.Replace('\\', '/').Equals(candDir, StringComparison.OrdinalIgnoreCase) ?? false) &&
+                    !IsAuxSublevel(Path.GetFileNameWithoutExtension(mp))) : null);
+                if (envMap != null)
+                    AddCandidate(envMap, "persistent_world", "persistent_world_parent", $"Promoted aux sublevel {name} -> {Path.GetFileNameWithoutExtension(envMap)}");
+            }
         }
 
         // 4. Compute 3D stage bounds from sequence transform tracks (recursing into child shots if root has none)
         var bounds = ComputeStageBounds(parsedSequence, readSequence);
 
-        // Pick primary map (prefer explicit BindingReferences/World over sibling shot map if WP world, or shot ANIMap if direct)
-        var primary = candidates.FirstOrDefault(c => c.Source == "binding_references")
+        // Pick primary map (prefer non-auxiliary geometry maps: parent Persistent World -> BindingReferences -> AssetUserData -> sibling)
+        var primary = candidates.Where(c => !IsAuxSublevel(c.Name)).FirstOrDefault(c => c.Source == "persistent_world_parent")
+                   ?? candidates.Where(c => !IsAuxSublevel(c.Name)).FirstOrDefault(c => c.Source == "binding_references")
+                   ?? candidates.Where(c => !IsAuxSublevel(c.Name)).FirstOrDefault(c => c.Source == "asset_user_data")
+                   ?? candidates.FirstOrDefault(c => !IsAuxSublevel(c.Name))
+                   ?? candidates.FirstOrDefault(c => c.Source == "persistent_world_parent")
+                   ?? candidates.FirstOrDefault(c => c.Source == "binding_references")
                    ?? candidates.FirstOrDefault(c => c.Source == "asset_user_data")
                    ?? candidates.FirstOrDefault();
 
@@ -170,7 +263,7 @@ public sealed class SequenceEnvironmentResolver(
 
         var status = primary == null
             ? "none"
-            : candidates.Any(c => c.Source is "binding_references" or "asset_user_data" or "sibling_shot_map")
+            : candidates.Any(c => c.Source is "persistent_world_parent" or "binding_references" or "asset_user_data" or "sibling_shot_map" or "missing_persistent_level")
                 ? "auto"
                 : "partial";
 
@@ -317,26 +410,29 @@ public sealed class SequenceEnvironmentResolver(
             }
         }
 
-        CollectFrom(seq);
-        if (count == 0 && readSequence != null)
+        void WalkBounds(SequenceInfo cur, int depth)
         {
-            var shotPaths = seq.Tracks
+            CollectFrom(cur);
+            if (depth >= 2 || readSequence == null) return;
+            var shotPaths = cur.Tracks
                 .Where(t => t.Type == "shot")
                 .SelectMany(t => t.Sections)
                 .Select(s => s.Sequence)
                 .Where(s => !string.IsNullOrWhiteSpace(s))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
-                .Take(4);
+                .Take(6);
             foreach (var sp in shotPaths)
             {
                 try
                 {
                     var child = readSequence(sp!);
-                    if (child != null) CollectFrom(child);
+                    if (child != null) WalkBounds(child, depth + 1);
                 }
                 catch { }
             }
         }
+
+        WalkBounds(seq, 0);
 
         if (count == 0) return null;
         var cx = (minX + maxX) * 0.5;

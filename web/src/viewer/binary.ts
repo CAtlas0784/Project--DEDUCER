@@ -40,6 +40,27 @@ export class Container<T> {
   }
 }
 
+export type FxBaseNewParams = {
+  baseColorCtrl?: number[] | null; baseOffset?: number[] | null; baseRadialUv?: boolean; baseDistortion?: number; baseDesaturation?: number
+  addColorTexture?: string | null; addColorCtrl?: number[] | null; addOffset?: number[] | null; addChannelSelect?: number[] | null
+  addRadialUv?: boolean; addDistortion?: number; addAlphaAddOrMulti?: number; addColorAddOrMulti?: number
+  distortionTexture?: string | null; distortionCtrl?: number[] | null; distortionRadialUv?: boolean
+  distortionIntensity?: number[] | null; distortionChannelMask?: number[] | null
+  maskTexture?: string | null; maskCtrl?: number[] | null; maskOffset?: number[] | null; maskChannelSelect?: number[] | null
+  dissolveTexture?: string | null; dissolveCtrl?: number[] | null; dissolveRadialUv?: boolean; dissolveDistortion?: number
+  dissolveChannelSelect?: number[] | null; dissolveControl?: number; dissolveEdgeSharpness?: number; dissolveEdgeColor?: number[] | null
+  fresnelFade?: boolean; fresnelPower?: number
+  /** Base material DynamicParameter channel names (X,Y,Z,W), e.g. AddColorOffsetU. */
+  dynamicParameterNames?: string[] | null
+}
+
+export type CharacterShaderParams = {
+  lightingBlendMask?: string | null; dividingLineOffset?: number | null; dividingLineColor?: number[] | null
+  fresnelLightStrength?: number | null; fresnelLightColor?: number[] | null
+  fresnelShadeStrength?: number | null; fresnelShadeColor?: number[] | null
+  rimFraction?: number | null; rimExponent?: number | null
+}
+
 export type MaterialInfo = {
   name: string; baseColor: string | null; normal: string | null; orm: string | null; ormLayout: string | null
   emissive: string | null; opacity: string | null; color: [number, number, number, number] | null
@@ -47,6 +68,7 @@ export type MaterialInfo = {
   shadingModel?: string | null; shaderProfile?: string | null; parentPath?: string | null
   emissiveMask?: string | null; emissiveColor?: number[] | null; frontHairOpacity?: number | null
   uvTransform?: number[] | null; flipbook?: number[] | null; fresnel?: number[] | null; warnings?: string[] | null
+  fxBaseNew?: FxBaseNewParams | null; characterShader?: CharacterShaderParams | null
 }
 export type Lod = {
   vertexCount: number; position: ArrayRef; normal?: ArrayRef | null; tangent?: ArrayRef | null; uvs?: ArrayRef[]; color?: ArrayRef | null

@@ -106,7 +106,7 @@ public class Phase11LightingVfxSceneTests
         var vfxScene = await adapter.BuildNormalizedSceneAsync(new AssetAdapterQuery(vfxPath, "vfx", BundleExportDir: vfxBundle));
         Assert.NotEmpty(vfxScene.VfxSystems);
         Assert.All(vfxScene.VfxSystems.SelectMany(v => v.Renderers), r =>
-            Assert.Contains("approximated", r.SimulationStatus, StringComparison.OrdinalIgnoreCase));
+            Assert.Contains(r.SimulationStatus, new[] { "moduleResolved", "partial", "approximated" }, StringComparer.OrdinalIgnoreCase));
         Assert.True(SceneValidationService.ValidateSceneBundle(vfxScene, vfxBundle).Passed);
 
         var vfxPng = Path.Combine(outDir, "08_niagara_vfx_p11.png");

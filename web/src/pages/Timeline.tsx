@@ -1,9 +1,9 @@
 import { memo, useEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { AudioLines, Eye, EyeOff, Globe, Loader2, Lock, Mic, Music, Maximize2, Minimize2, Pause, Play, Redo2, SkipBack, Undo2, Video, Volume2, VolumeX } from 'lucide-react'
+import { AudioLines, Eye, EyeOff, Globe, Loader2, Lock, Mic, Music, Maximize2, Minimize2, Pause, Play, Redo2, SkipBack, Sparkles, Undo2, Video, Volume2, VolumeX } from 'lucide-react'
 import { Vector3 } from 'three'
 import type { PageProps } from '@/App'
-import { get, type CueSheet, type Section, type Sequence, type SequenceEnvironmentInfo } from '@/lib/api'
+import { get, send, url, type CueSheet, type Section, type Sequence, type SequenceEnvironmentInfo } from '@/lib/api'
 import { go, useDebounced, usePaged } from '@/lib/hooks'
 import { useLang } from '@/lib/lang'
 import { baseName, clock, cn, errorText, stem } from '@/lib/util'
@@ -90,6 +90,7 @@ export default function Timeline({ params }: PageProps) {
   /** Only the picture and the transport. */
   const [wide, setWide] = useState(false)
   const [recording, setRecording] = useState(false)
+  const [bloom, setBloom] = useState(false)
   const [lock, setLock] = useState('none')
   const history = useRef<{ past: Snapshot[]; future: Snapshot[] }>({ past: [], future: [] })
   const audio = useRef<CuePlayer>(null)
@@ -97,6 +98,11 @@ export default function Timeline({ params }: PageProps) {
   const [soundError, setSoundError] = useState('')
   const [voice, setVoice] = useState(() => localStorage.getItem(voiceKey) ?? 'English')
   const [showEnv, setShowEnv] = useState(false)
+  const [previewMode, setPreviewMode] = useState<'preview' | 'unreal'>('preview')
+  const [ueBusy, setUeBusy] = useState(false)
+  const [ueStatus, setUeStatus] = useState<string>('')
+  const [ueError, setUeError] = useState<string | null>(null)
+  const [ueImage, setUeImage] = useState<{ path: string; ts: number } | null>(null)
   const [envInfo, setEnvInfo] = useState<SequenceEnvironmentInfo | null>(null)
   const [manualMapPath, setManualMapPath] = useState('')
   const [envLayers, setEnvLayers] = useState<TimelineEnvLayers>({ terrain: true, buildings: true, props: true, vegetation: true, other: true, atmosphere: true })
@@ -105,6 +111,10 @@ export default function Timeline({ params }: PageProps) {
   const envStreamerRef = useRef<WorldSceneStreamer | null>(null)
   const envTexturesRef = useRef<TextureStore | null>(null)
   const envLoadedMapRef = useRef('')
+
+  useEffect(() => {
+    viewport.current?.setBloom(bloom && !!player && player.activeVfx().length > 0 && vfxFilter.show)
+  }, [bloom, player, vfxFilter.show])
 
   useEffect(() => {
     const player = (audio.current = new CuePlayer())
@@ -153,7 +163,12 @@ export default function Timeline({ params }: PageProps) {
     if (!path) return
     const abort = new AbortController()
     get<SequenceEnvironmentInfo>('sequence/environment', { path }, abort.signal)
-      .then((info) => { if (!abort.signal.aborted) setEnvInfo(info) })
+      .then((info) => {
+        if (!abort.signal.aborted) {
+          setEnvInfo(info)
+          if (info.primaryMapPath) setShowEnv(true)
+        }
+      })
       .catch(() => {})
     return () => abort.abort()
   }, [path])
@@ -188,8 +203,9 @@ export default function Timeline({ params }: PageProps) {
       void streamer.loadMap(effectiveEnvMap, {
         stageCenter,
         recommendedCells: envInfo?.selectedCells ?? null,
-        maxInitialDetailCells: 16,
+        maxInitialDetailCells: 160,
         maxSublevels: 24,
+        rangeScale: 0.5,
       })
     }
   }, [showEnv, effectiveEnvMap, envLayers, envInfo])
@@ -391,6 +407,34 @@ export default function Timeline({ params }: PageProps) {
   }, [])
   const takeOver = useRef(() => {})
   takeOver.current = () => { if (player && c.gameCamera) { free(); refresh() } }
+  const runUe54 = async (openInEditor: boolean) => {
+    if (!path || ueBusy) return
+    setUeBusy(true)
+    setUeError(null)
+    setUeStatus(openInEditor ? t('กำลังสร้างฉากและเปิด UE 5.4...', 'Building scene & launching UE 5.4...') : t('กำลังเรนเดอร์ผ่าน UE 5.4...', 'Rendering in UE 5.4...'))
+    try {
+      const res = await send<{ success: boolean; summary?: string; error?: string; outputImagePath?: string }>('POST', 'engine/native-render', {
+        assetPath: path,
+        kind: 'sequence',
+        backendId: 'unreal-native',
+        timeSec: clockRef.current.time,
+        requireLiveRender: true,
+        openInEditor,
+      })
+      if (res.success) {
+        if (res.outputImagePath) setUeImage({ path: res.outputImagePath, ts: Date.now() })
+        setUeStatus(res.outputImagePath ? `UE 5.4 OK: ${res.outputImagePath}` : (res.summary ?? 'UE 5.4 OK'))
+      } else {
+        setUeStatus('')
+        setUeError(res.error ?? 'UE 5.4 Failed')
+      }
+    } catch (e) {
+      setUeStatus('')
+      setUeError(errorText(e))
+    } finally {
+      setUeBusy(false)
+    }
+  }
   const play = () => {
     audio.current?.resume()
     if (root && !c.playing && c.time >= root.sequence.end) c.time = root.sequence.start
@@ -408,6 +452,21 @@ export default function Timeline({ params }: PageProps) {
           {!path && <div className="pointer-events-none absolute inset-0"><Note>{t('เลือกไทม์ไลน์ทางซ้าย', 'Pick a timeline on the left')}</Note></div>}
           {state.progress && <div className="absolute inset-0 flex flex-col items-center justify-center bg-card/80"><div className="h-8"><Spinner /></div><span className="pt-8 font-mono text-neutral-500">{state.progress.join(' / ')}</span></div>}
           {state.error && <div className="absolute inset-0"><Note error>{state.error}</Note></div>}
+          {ueImage && (
+            <div className="absolute inset-3 z-20 flex flex-col overflow-hidden rounded-xl border border-emerald-400/40 bg-neutral-950/95 shadow-2xl">
+              <div className="flex items-center justify-between border-b border-white/10 px-3 py-1.5 text-xs">
+                <span className="truncate font-mono text-emerald-300" title={ueImage.path}>UE 5.4 Render · {ueImage.path}</span>
+                <div className="flex items-center gap-1.5">
+                  <Button onClick={() => void send('POST', 'reveal', { path: ueImage.path })}>{t('เปิดโฟลเดอร์', 'Open Folder')}</Button>
+                  <Button variant="primary" disabled={ueBusy} onClick={() => void runUe54(true)}>{t('เปิดฉากใน UE 5.4', 'Open in UE 5.4')}</Button>
+                  <Button onClick={() => setUeImage(null)}>{t('ปิด', 'Close')}</Button>
+                </div>
+              </div>
+              <div className="flex min-h-0 flex-1 items-center justify-center bg-black p-2">
+                <img src={url('engine/render-image', { path: ueImage.path, t: ueImage.ts })} alt="UE 5.4 Render" className="max-h-full max-w-full object-contain" />
+              </div>
+            </div>
+          )}
         </div>
         {player && root && (
           <>
@@ -422,6 +481,19 @@ export default function Timeline({ params }: PageProps) {
               <Button title={t('ทำซ้ำ (Ctrl+Y)', 'Redo (Ctrl+Y)')} icon={<Redo2 />} disabled={!history.current.future.length} onClick={redo} />
               <Button active={c.gameCamera} icon={<Video />} onClick={() => { if (c.gameCamera) free(); else c.gameCamera = true; refresh() }}>{c.gameCamera ? t('กล้องเกม', 'Game camera') : t('กล้องอิสระ', 'Free camera')}</Button>
               <Button active={showEnv} icon={<Globe />} onClick={() => setShowEnv((v) => !v)}>{t('ฉากเกมจริง', 'Game Environment')}</Button>
+              <Button active={bloom} title={t('Bloom (HDR VFX)', 'Bloom (HDR VFX)')} icon={<Sparkles />} onClick={() => setBloom((b) => !b)}>{t('Bloom', 'Bloom')}</Button>
+              <div className="flex items-center rounded border border-white/[.12] bg-neutral-900/80 p-0.5 text-[11px]">
+                <button type="button" onClick={() => setPreviewMode('preview')} className={`rounded px-2 py-0.5 ${previewMode === 'preview' ? 'bg-sky-500/25 text-sky-200 font-medium' : 'text-neutral-400 hover:text-neutral-200'}`}>{t('Preview (No UE)', 'Preview (No UE)')}</button>
+                <button type="button" onClick={() => setPreviewMode('unreal')} className={`rounded px-2 py-0.5 ${previewMode === 'unreal' ? 'bg-emerald-500/25 text-emerald-200 font-medium' : 'text-neutral-400 hover:text-neutral-200'}`}>UE 5.4</button>
+              </div>
+              {previewMode === 'unreal' && (
+                <>
+                  <Button disabled={ueBusy} onClick={() => void runUe54(false)}>{ueBusy ? t('กำลังทำงาน...', 'Working...') : t('เรนเดอร์เฟรม UE 5.4', 'Render UE 5.4')}</Button>
+                  <Button variant="primary" disabled={ueBusy} onClick={() => void runUe54(true)}>{t('เปิดฉากใน UE 5.4', 'Open in UE 5.4')}</Button>
+                  {ueStatus && <span className="max-w-64 truncate text-[11px] text-emerald-300" title={ueStatus}>{ueStatus}</span>}
+                  {ueError && <span className="max-w-72 truncate text-[11px] text-rose-300" title={ueError}>{ueError}</span>}
+                </>
+              )}
               <Button active={wide} title={t('ขยายภาพ (X)', 'Large picture (X)')} icon={wide ? <Minimize2 /> : <Maximize2 />} onClick={() => setWide(!wide)}>{wide ? t('ย่อภาพ', 'Smaller') : t('ขยายภาพ', 'Larger')}</Button>
               {sheet && sheet.cues.length > 0 && (
                 <>
@@ -433,7 +505,18 @@ export default function Timeline({ params }: PageProps) {
                     onClick={() => { const a = audio.current; if (a) { a.resume(); a.volume = a.volume > 0 ? 0 : 1 } refresh() }} />
                 </>
               )}
-              {viewport.current && <ExportVideo path={path} viewport={viewport.current} player={player} clock={c} audio={audio.current} busy={setRecording} />}
+              {viewport.current && (
+                <ExportVideo
+                  path={path}
+                  viewport={viewport.current}
+                  player={player}
+                  clock={c}
+                  audio={audio.current}
+                  busy={setRecording}
+                  previewMode={previewMode}
+                  onUeVideo={(_vid, img) => { if (img) setUeImage({ path: img, ts: Date.now() }) }}
+                />
+              )}
               {wide && <input ref={wideRangeRef} type="range" aria-label={t('เวลา', 'Time')} className="min-w-40 flex-1" min={root.sequence.start} max={root.sequence.end} step={0.001} defaultValue={c.time} onPointerDown={remember} onChange={(e) => seek(+e.target.value)} />}
               {c.gameCamera && !player.camera && <span className="text-amber-300">{t('ช่วงนี้ไม่มีกล้องเกม', 'No game camera here')}</span>}
             </div>
