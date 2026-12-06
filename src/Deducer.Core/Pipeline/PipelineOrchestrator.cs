@@ -171,7 +171,7 @@ public sealed class PipelineOrchestrator : IDisposable
             _keyDiscoveryRefreshed = false;
             _keyDiscoveryReason = "";
             _blockers.Clear();
-            _activeTask = Task.Run(() => RunPipelineAsync(forceReExtract, retryFailedOnly, cts.Token), cts.Token);
+            _activeTask = Task.Run(() => RunPipelineAsync(forceReExtract, retryFailedOnly, cts.Token));
             return _activeTask;
         }
     }
@@ -598,6 +598,7 @@ public sealed class PipelineOrchestrator : IDisposable
     {
         try
         {
+            ct.ThrowIfCancellationRequested();
             // 1. PREFLIGHT
             SetStage(PipelineState.PREFLIGHT, "กำลังเตรียมความพร้อม", "Checking environment", "กำลังตรวจสอบการตั้งค่าและพื้นที่จัดเก็บ", "Checking configuration and storage...");
             _freeDiskBytes = GetFreeDiskBytes(_settings.OutputDir);
