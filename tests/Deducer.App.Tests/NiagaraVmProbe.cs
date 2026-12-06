@@ -1,0 +1,427 @@
+using System.Collections;
+using System.Reflection;
+using System.Text;
+using CUE4Parse.UE4.Assets;
+using CUE4Parse.UE4.Assets.Exports;
+using CUE4Parse.UE4.Assets.Objects;
+using CUE4Parse.UE4.Assets.Objects.Properties;
+using CUE4Parse.UE4.Objects.UObject;
+using Deducer.Core.Archives;
+using Deducer.Core.Config;
+using Deducer.Core.Diagnostics;
+using Deducer.Core.Security;
+using Deducer.Media;
+
+namespace Deducer.App.Tests;
+
+/// <summary>Temporary probe: dumps every NiagaraScript's VM data in a package. Run with DEDUCER_VM_PROBE=path;out.</summary>
+public class NiagaraVmProbe
+{
+    [Fact]
+    public void Dump()
+    {
+        var specFile = Path.Combine(Path.GetTempPath(), "deducer-vm-probe.txt");
+        var spec = File.Exists(specFile) ? File.ReadAllText(specFile).Trim() : null;
+        if (string.IsNullOrEmpty(spec)) return;
+        var (path, outFile) = (spec.Split(';')[0], spec.Split(';')[1]);
+        var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
+        var settings = DeducerSettings.Load(root);
+        var store = new SecureKeyStore();
+        var disc = KeyDiscoveryService.DiscoverAll(root, settings, store);
+        var scan = ContainerScanner.Scan(settings.GameDir!, disc);
+        using var lib = GameLibrary.Open(settings.GameDir!, scan.ValidatedKeys);
+        var pkgs = new Packages(lib.Provider);
+        var sb = new StringBuilder();
+        if (path == "census") { Census(pkgs, outFile); return; }
+        if (path == "layout") { Layout(pkgs, outFile); return; }
+        if (path.StartsWith("exptypes:"))
+        {
+            foreach (var f in pkgs.Provider.Files.Keys.Where(k => k.EndsWith(".uasset") && k.Contains(path[9..], StringComparison.OrdinalIgnoreCase)).Take(400))
+            {
+                var types = pkgs.Load(f[..^7]).GetExports().GroupBy(e => e.ExportType).Where(g => g.Key.Contains("Level", StringComparison.OrdinalIgnoreCase) || g.Key.Contains("Visib", StringComparison.OrdinalIgnoreCase) || g.Key.Contains("Event", StringComparison.OrdinalIgnoreCase));
+                foreach (var g in types) sb.AppendLine($"{f.Split('/').Last()} {g.Key} x{g.Count()}");
+            }
+            File.WriteAllText(outFile, sb.ToString());
+            return;
+        }
+        if (path.StartsWith("actors:"))
+        {
+            foreach (var e in pkgs.Load(path[7..]).GetExports().Where(x => x.Outer?.Name == "PersistentLevel"))
+            {
+                var mesh = e.GetExports_Components().Select(c => c.GetOrDefault<CUE4Parse.UE4.Objects.UObject.FPackageIndex>("StaticMesh")?.Name).FirstOrDefault(n => n != null);
+                sb.AppendLine($"{e.ExportType} {e.Name} {mesh}");
+            }
+            File.WriteAllText(outFile, sb.ToString());
+            return;
+        }
+        if (path.StartsWith("visstats:"))
+        {
+            foreach (var f in pkgs.Provider.Files.Keys.Where(k => k.EndsWith("SEQ.uasset") && k.Contains(path[9..], StringComparison.OrdinalIgnoreCase)))
+            {
+                var pk = pkgs.Load(f[..^7]);
+                // binding name per track: find the possessable/spawnable whose Tracks reference the visibility track
+                foreach (var sec in pk.GetExports().Where(e => e.ExportType == "MovieSceneVisibilitySection"))
+                {
+                    var curve = Get(sec, "BoolCurve");
+                    var def = Get(curve, "DefaultValue")?.ToString();
+                    var vals = Get(curve, "Values") as UScriptArray;
+                    var keys = vals == null ? "" : string.Join("", vals.Properties.Select(v => v.GenericValue?.ToString() == "True" ? "1" : "0"));
+                    sb.AppendLine($"{f.Split('/').Last()} {sec.Outer?.Name} def={def} has={Get(curve, "bHasDefaultValue")} keys={keys} fields={(curve is FStructFallback fb ? string.Join(",", fb.Properties.Select(x => x.Name.Text)) : curve?.GetType().Name)}");
+                }
+            }
+            File.WriteAllText(outFile, sb.ToString());
+            return;
+        }
+        if (path.StartsWith("allexp:"))
+        {
+            foreach (var e in pkgs.Load(path[7..]).GetExports()) sb.AppendLine($"{e.ExportType} {e.Name} outer={e.Outer?.Name}");
+            File.WriteAllText(outFile, sb.ToString());
+            return;
+        }
+        if (path.StartsWith("nameref:"))
+        {
+            var parts = path[8..].Split('|'); // needle|path-filter
+            var hits = new System.Collections.Concurrent.ConcurrentBag<string>();
+            Parallel.ForEach(pkgs.Provider.Files.Values.Where(f => (f.Extension is "uasset" or "umap") && f.Path.Contains(parts[1], StringComparison.OrdinalIgnoreCase)), new ParallelOptions { MaxDegreeOfParallelism = 8 }, f =>
+            {
+                try
+                {
+                    var pk = pkgs.Provider.LoadPackage(f);
+                    var names = pk.NameMap.Select(n => n.Name ?? "").Where(n => n.Contains(parts[0], StringComparison.OrdinalIgnoreCase)).ToArray();
+                    if (names.Length > 0) hits.Add($"{f.Path} :: {string.Join(", ", names.Take(6))}");
+                }
+                catch { }
+            });
+            File.WriteAllLines(outFile, hits.OrderBy(x => x));
+            return;
+        }
+        if (path.StartsWith("rawref:"))
+        {
+            var parts = path[7..].Split('|'); // needle|exclude-regex
+            var needleA = System.Text.Encoding.ASCII.GetBytes(parts[0]);
+            var needleW = System.Text.Encoding.Unicode.GetBytes(parts[0]);
+            var exclude = new System.Text.RegularExpressions.Regex(parts[1], System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            var hits = new System.Collections.Concurrent.ConcurrentBag<string>();
+            var files = pkgs.Provider.Files.Values.Where(f => !exclude.IsMatch(f.Path) && f.Extension is not ("ubulk" or "uptnl" or "wem" or "bnk" or "uexp")).ToArray();
+            int n = 0;
+            Parallel.ForEach(files, new ParallelOptions { MaxDegreeOfParallelism = 8 }, f =>
+            {
+                Interlocked.Increment(ref n);
+                try
+                {
+                    byte[] data = f.Read();
+                    if (f.Extension is "uasset" or "umap") { var exp = f.Path[..^f.Extension.Length] + "uexp"; if (pkgs.Provider.Files.TryGetValue(exp, out var ue)) data = data.Concat(ue.Read()).ToArray(); }
+                    var sp = data.AsSpan();
+                    if (sp.IndexOf(needleA) >= 0 || sp.IndexOf(needleW) >= 0) hits.Add(f.Path);
+                }
+                catch { }
+            });
+            File.WriteAllLines(outFile, new[] { $"scanned {n}" }.Concat(hits.OrderBy(x => x)));
+            return;
+        }
+        if (path.StartsWith("find:"))
+        {
+            File.WriteAllLines(outFile, pkgs.Provider.Files.Keys.Where(k => k.Contains(path[5..], StringComparison.OrdinalIgnoreCase)).Take(200));
+            return;
+        }
+        if (path.StartsWith("dumpexp:"))
+        {
+            var parts = path[8..].Split('|');
+            foreach (var e in pkgs.Load(parts[0]).GetExports().Where(x => x.ExportType == parts[1]))
+            {
+                sb.AppendLine($"=== {e.Name}");
+                foreach (var prop in e.Properties) Write(sb, prop.Name.Text, prop.Tag?.GenericValue, 1, 0);
+            }
+            File.WriteAllText(outFile, sb.ToString());
+            return;
+        }
+        if (path.StartsWith("mesh:"))
+        {
+            var md = new StaticMeshConverter(pkgs, new MaterialReader(pkgs)).Convert(path[5..]);
+            var lod = md.Lods[0];
+            sb.AppendLine($"verts={lod.VertexCount} uvs={lod.Uvs.Length} color={(lod.Color != null)} sections={string.Join(",", lod.Sections.Select(x => $"{x.Material}:{x.Count}"))} mats={string.Join(",", md.Materials.Select(m => m.Name))}");
+            for (var c = 0; c < lod.Uvs.Length; c++)
+            {
+                var u = lod.Uvs[c];
+                var us = Enumerable.Range(0, u.Length / 2).Select(i => u[2 * i]).ToArray();
+                var vs = Enumerable.Range(0, u.Length / 2).Select(i => u[2 * i + 1]).ToArray();
+                sb.AppendLine($"  uv{c} u[{us.Min():0.###},{us.Max():0.###}] v[{vs.Min():0.###},{vs.Max():0.###}] distinct floor(u)={string.Join(",", us.Select(x => (int)Math.Floor(x)).Distinct().OrderBy(x => x).Take(30))} distinct u={us.Distinct().Count()} sample={string.Join(" ", us.Take(8).Select(x => x.ToString("0.###")))}");
+            }
+            if (lod.Color != null)
+                for (var ch = 0; ch < 4; ch++)
+                    sb.AppendLine($"  color[{ch}] distinct={string.Join(",", Enumerable.Range(0, lod.VertexCount).Select(i => lod.Color[4 * i + ch]).Distinct().OrderBy(x => x).Take(40))}");
+            File.WriteAllText(outFile, sb.ToString());
+            return;
+        }
+        if (path.StartsWith("arr:"))
+        {
+            var a = pkgs.Load(path[4..]).GetExports().OfType<CUE4Parse.UE4.Assets.Exports.Texture.UTexture2DArray>().First();
+            var info = TextureArrayConverter.Inspect(a);
+            File.WriteAllText(outFile, System.Text.Json.JsonSerializer.Serialize(info));
+            for (var i = 0; i < (info?.SliceCount ?? 0); i++) File.WriteAllBytes($"{outFile}.{i}.png", TextureArrayConverter.ToPng(a, i, 256)!);
+            return;
+        }
+        if (path.StartsWith("tex:"))
+        {
+            var t = pkgs.Load(path[4..]).GetExports().OfType<CUE4Parse.UE4.Assets.Exports.Texture.UTexture>().First();
+            File.WriteAllText(outFile, $"{t.Name} format={t.Format} srgb={t.SRGB} compression={t.CompressionSettings}");
+            File.WriteAllBytes(outFile + ".png", TextureConverter.ToPng(t));
+            return;
+        }
+        if (path.StartsWith("mat:"))
+        {
+            foreach (var name in path[4..].Split(','))
+            {
+                var file = pkgs.Provider.Files.Values.FirstOrDefault(f => f.Extension == "uasset" && f.NameWithoutExtension.Equals(name, StringComparison.OrdinalIgnoreCase));
+                if (file == null) { sb.AppendLine($"=== {name}: not found"); continue; }
+                var mi = pkgs.Load(file.PathWithoutExtension).GetExports().OfType<CUE4Parse.UE4.Assets.Exports.Material.UMaterialInterface>().First();
+                var p = MaterialReader.Collect(mi);
+                sb.AppendLine($"=== {file.Path} blend={p.Blend} twoSided={p.TwoSided} clip={p.Clip} shading={p.ShadingModel} parents={string.Join(" > ", p.ParentNames)}");
+                for (var i = 0; i < p.Textures.Count; i++) sb.AppendLine($"  tex{(i < p.InstanceTextures ? "*" : " ")} {p.Textures[i].Name} = {p.Textures[i].Path}");
+                foreach (var (k, v) in p.Scalars) sb.AppendLine($"  scalar {k} = {v}");
+                foreach (var (k, v) in p.Vectors) sb.AppendLine($"  vector {k} = {v}");
+                sb.AppendLine("  pbr " + System.Text.Json.JsonSerializer.Serialize(new MaterialReader(pkgs).Read(mi)));
+            }
+            File.WriteAllText(outFile, sb.ToString());
+            return;
+        }
+        if (path.StartsWith("seqrefs:"))
+        {
+            var pk = pkgs.Load(path[8..]);
+            foreach (var e in pk.GetExports().Where(x => x.ExportType == "LevelSequence"))
+                if (Get(e, "BindingReferences") is FStructFallback br && Get(br, "SortedReferences") is UScriptArray refs)
+                    foreach (var r in refs.Properties.Select(x => Unwrap(x.GenericValue)))
+                    {
+                        var id = Get(r, "ID")?.ToString();
+                        var frags = Get(Get(r, "Locator"), "Fragments") as UScriptArray;
+                        foreach (var f in frags?.Properties ?? [])
+                        {
+                            var fs = Get(Unwrap(f.GenericValue), "FragmentStruct");
+                            var loc = Get(fs, "Path") ?? Get(fs, "RuntimePath");
+                            sb.AppendLine($"{id} {Get(loc, "AssetPathName")} : {Get(loc, "SubPathString")}");
+                        }
+                    }
+            File.WriteAllText(outFile, sb.ToString());
+            return;
+        }
+        if (path.StartsWith("vmjson:"))
+        {
+            var reader = new NiagaraVfxReader(pkgs, new MaterialReader(pkgs));
+            var prog = reader.ReadVmProgram(path[7..]);
+            File.WriteAllText(outFile, System.Text.Json.JsonSerializer.Serialize(prog, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)));
+            return;
+        }
+        if (path.StartsWith("disasm:"))
+        {
+            var pkg0 = pkgs.Load(path[7..]);
+            foreach (var e in pkg0.GetExports().Where(x => x.ExportType == "NiagaraScript"))
+            {
+                var vm = VmOf(e);
+                if (vm == null) continue;
+                var list = new List<NiagaraVm.Instr>();
+                string err = "ok";
+                try { NiagaraVm.Decode(vm.Value.Code, vm.Value.Ext, list); } catch (Exception ex) { err = ex.Message; }
+                sb.AppendLine($"=== {e.Name} ({e.Outer?.Name}) len={vm.Value.Code.Length} temps={vm.Value.Temps} ext=[{string.Join(",", vm.Value.Ext)}] -> {err}");
+                foreach (var i in list) sb.AppendLine(NiagaraVm.Format(i) + "   | " + Convert.ToHexString(vm.Value.Code, i.At, Math.Min(12, vm.Value.Code.Length - i.At)));
+            }
+            File.WriteAllText(outFile, sb.ToString());
+            return;
+        }
+        foreach (var p in path.Split(','))
+        {
+            var pkg = pkgs.Load(p);
+            sb.AppendLine($"##### {p}");
+            foreach (var e in pkg.GetExports())
+            {
+                if (e.ExportType != "NiagaraScript") continue;
+                sb.AppendLine($"=== Script {e.Name} (outer {e.Outer?.Name})");
+                foreach (var prop in e.Properties) Write(sb, prop.Name.Text, prop.Tag?.GenericValue, 1, 0);
+            }
+        }
+        File.WriteAllText(outFile, sb.ToString());
+    }
+
+    internal static (byte[] Code, int Temps, int[] Ext)? VmOf(UObject script)
+    {
+        var vm = Get(script, "CachedScriptVM") as FStructFallback;
+        if (vm == null || Get(Get(vm, "ByteCode"), "Data") is not UScriptArray data || data.Properties.Count == 0) return null;
+        var code = data.Properties.Select(x => (byte)x.GenericValue!).ToArray();
+        var temps = Get(vm, "NumTempRegisters") is int t ? t : 0;
+        var ext = new List<int>();
+        if (Get(vm, "CalledVMExternalFunctions") is UScriptArray fns)
+            foreach (var f in fns.Properties)
+            {
+                var fs = Unwrap(f.GenericValue);
+                var ins = Get(fs, "InputParamLocations") is UScriptArray a ? a.Properties.Count : 0;
+                var outs = Get(fs, "NumOutputs") is int n ? n : 0;
+                ext.Add(ins + outs);
+            }
+        return (code, temps, ext.ToArray());
+    }
+
+    private static FStructFallback? Unwrap(object? v) => v switch { FScriptStruct ss => ss.StructType as FStructFallback, FStructFallback f => f, _ => null };
+
+    private static object? Get(object? o, string name)
+    {
+        var props = o switch { UObject u => u.Properties, FStructFallback f => f.Properties, FScriptStruct ss => (ss.StructType as FStructFallback)?.Properties, _ => null };
+        var v = props?.FirstOrDefault(p => p.Name.Text == name)?.Tag?.GenericValue;
+        return v is FScriptStruct s2 ? s2.StructType : v;
+    }
+
+    private static IEnumerable<int> ConstOffsets(NiagaraVm.Instr i)
+    {
+        var info = NiagaraVm.Ops[i.Op];
+        switch (info.Shape)
+        {
+            case NiagaraVm.Shape.Math:
+                for (var k = 0; k < info.Inputs; k++) if ((i.Consts & (1 << k)) != 0) yield return i.Args[k];
+                break;
+            case NiagaraVm.Shape.Output: if ((i.Consts & 1) != 0) yield return i.Args[2]; break;
+            case NiagaraVm.Shape.AcquireIndex: if ((i.Consts & 1) != 0) yield return i.Args[1]; break;
+        }
+    }
+
+    private static void Layout(Packages pkgs, string outFile)
+    {
+        var files = pkgs.Provider.Files.Values.Where(f => f.Extension == "uasset" && f.Name.StartsWith("NS_", StringComparison.OrdinalIgnoreCase))
+            .DistinctBy(f => f.Path, StringComparer.OrdinalIgnoreCase).ToArray();
+        var hist = new System.Collections.Concurrent.ConcurrentDictionary<string, int>();
+        var minHist = new System.Collections.Concurrent.ConcurrentDictionary<string, int>();
+        Parallel.ForEach(files, f =>
+        {
+            IPackage pkg;
+            try { pkg = pkgs.Provider.LoadPackage(f); } catch { return; }
+            foreach (var e in pkg.GetExports())
+            {
+                if (e.ExportType != "NiagaraScript") continue;
+                try
+                {
+                    var vm = VmOf(e);
+                    if (vm == null) continue;
+                    var list = NiagaraVm.Decode(vm.Value.Code, vm.Value.Ext);
+                    var offs = list.SelectMany(ConstOffsets).ToArray();
+                    if (offs.Length == 0) continue;
+                    var usage = Get(e, "Usage")?.ToString()?.Split("::").Last() ?? "?";
+                    var store = Get(e, "ScriptExecutionParamStore");
+                    var psize = Get(store, "ParameterSize") is int ps ? ps : -1;
+                    var pdata = Get(store, "ParameterData") is UScriptArray pd ? pd.Properties.Count : 0;
+                    var lit = Get(Get(e, "CachedScriptVM"), "ScriptLiterals") is UScriptArray la ? la.Properties.Count : 0;
+                    var a = offs.Max() + 4 - pdata - lit;
+                    hist.AddOrUpdate($"{usage} psize==pdata:{psize == pdata} A={a}", 1, (_, c) => c + 1);
+                    minHist.AddOrUpdate($"{usage} minConst={offs.Min()}", 1, (_, c) => c + 1);
+                }
+                catch { }
+            }
+        });
+        var sb = new StringBuilder();
+        foreach (var (k, v) in hist.OrderBy(kv => kv.Key.Split(' ')[0]).ThenByDescending(kv => kv.Value).Take(80)) sb.AppendLine($"{v,7} {k}");
+        sb.AppendLine("--- min const");
+        foreach (var (k, v) in minHist.OrderBy(kv => kv.Key.Split(' ')[0]).ThenByDescending(kv => kv.Value).Take(40)) sb.AppendLine($"{v,7} {k}");
+        File.WriteAllText(outFile, sb.ToString());
+    }
+
+    private static void Census(Packages pkgs, string outFile)
+    {
+        var files = pkgs.Provider.Files.Values.Where(f => f.Extension == "uasset" && f.Name.StartsWith("NS_", StringComparison.OrdinalIgnoreCase))
+            .DistinctBy(f => f.Path, StringComparer.OrdinalIgnoreCase).ToArray();
+        var hist = new System.Collections.Concurrent.ConcurrentDictionary<string, int>();
+        var scriptsUsing = new System.Collections.Concurrent.ConcurrentDictionary<string, int>();
+        var fails = new System.Collections.Concurrent.ConcurrentBag<string>();
+        var extUse = new System.Collections.Concurrent.ConcurrentDictionary<string, int>();
+        int ok = 0, bad = 0, systems = 0, regBad = 0;
+        Parallel.ForEach(files, f =>
+        {
+            IPackage pkg;
+            try { pkg = pkgs.Provider.LoadPackage(f); } catch { return; }
+            Interlocked.Increment(ref systems);
+            foreach (var e in pkg.GetExports())
+            {
+                if (e.ExportType != "NiagaraScript") continue;
+                (byte[] Code, int Temps, int[] Ext)? vm;
+                try { vm = VmOf(e); } catch { continue; }
+                if (vm == null) continue;
+                try
+                {
+                    var list = NiagaraVm.Decode(vm.Value.Code, vm.Value.Ext);
+                    Interlocked.Increment(ref ok);
+                    foreach (var name in list.Select(i => i.Name).Distinct()) scriptsUsing.AddOrUpdate(name, 1, (_, c) => c + 1);
+                    foreach (var i in list) hist.AddOrUpdate(i.Name, 1, (_, c) => c + 1);
+                    if (list.Any(i => i.Name.StartsWith("inputdata") && i.Args[2] >= vm.Value.Temps)) Interlocked.Increment(ref regBad);
+                    var vmS = Get(e, "CachedScriptVM");
+                    var diType = new Dictionary<string, string>();
+                    if (Get(vmS, "DataInterfaceInfo") is UScriptArray dis)
+                        foreach (var d in dis.Properties)
+                        {
+                            var ds = Unwrap(d.GenericValue);
+                            var cls = Get(Get(ds, "Type"), "ClassStructOrEnum")?.ToString() ?? "?";
+                            diType[Get(ds, "Name")?.ToString() ?? ""] = cls.Split('.').Last().TrimEnd((char)39);
+                        }
+                    if (Get(vmS, "CalledVMExternalFunctions") is UScriptArray fns2)
+                        foreach (var fn in fns2.Properties.Select(x => Unwrap(x.GenericValue)).Select(fs => $"{diType.GetValueOrDefault(Get(fs, "OwnerName")?.ToString() ?? "", "?")}::{Get(fs, "Name")}").Distinct())
+                            extUse.AddOrUpdate(fn, 1, (_, c) => c + 1);
+                }
+                catch (Exception ex)
+                {
+                    Interlocked.Increment(ref bad);
+                    if (fails.Count < 40) fails.Add($"{f.Path} :: {e.Name} :: {ex.Message} :: ext=[{string.Join(",", vm.Value.Ext)}] len={vm.Value.Code.Length}");
+                }
+            }
+        });
+        var sb = new StringBuilder();
+        sb.AppendLine($"systems={systems} scriptsOk={ok} scriptsBad={bad} inputRegOutOfRange={regBad}");
+        foreach (var x in fails) sb.AppendLine("FAIL " + x);
+        foreach (var (k, v) in extUse.OrderByDescending(kv => kv.Value)) sb.AppendLine($"EXT {v,6} {k}");
+        foreach (var (k, v) in hist.OrderByDescending(kv => kv.Value)) sb.AppendLine($"{k,-22} ops={v,9} scripts={scriptsUsing.GetValueOrDefault(k)}");
+        File.WriteAllText(outFile, sb.ToString());
+    }
+
+    private static void Write(StringBuilder sb, string name, object? v, int indent, int depth)
+    {
+        var pad = new string(' ', indent * 2);
+        if (depth > 9) { sb.AppendLine($"{pad}{name}: …"); return; }
+        switch (v)
+        {
+            case null: sb.AppendLine($"{pad}{name}: null"); return;
+            case FScriptStruct ss: Write(sb, name, ss.StructType, indent, depth); return;
+            case FStructFallback fb:
+                sb.AppendLine($"{pad}{name}: struct");
+                foreach (var p in fb.Properties) Write(sb, p.Name.Text, p.Tag?.GenericValue, indent + 1, depth + 1);
+                return;
+            case UScriptArray arr:
+                if (arr.Properties.Count > 0 && arr.Properties[0].GenericValue is byte)
+                {
+                    sb.AppendLine($"{pad}{name}: bytes[{arr.Properties.Count}] = {string.Join(" ", arr.Properties.Select(x => ((byte)x.GenericValue!).ToString("x2")))}");
+                    return;
+                }
+                sb.AppendLine($"{pad}{name}: array[{arr.Properties.Count}]");
+                for (var i = 0; i < arr.Properties.Count; i++) Write(sb, $"[{i}]", arr.Properties[i].GenericValue, indent + 1, depth + 1);
+                return;
+            case string or FName or FPackageIndex or FSoftObjectPath or Enum or decimal:
+            case ValueType when v.GetType().IsPrimitive || v.GetType().Namespace == "System":
+                sb.AppendLine($"{pad}{name}: {v}");
+                return;
+        }
+        var t = v.GetType();
+        sb.AppendLine($"{pad}{name}: ({t.Name})");
+        foreach (var m in t.GetFields(BindingFlags.Public | BindingFlags.Instance).Cast<MemberInfo>()
+                     .Concat(t.GetProperties(BindingFlags.Public | BindingFlags.Instance).Where(pp => pp.GetIndexParameters().Length == 0)))
+        {
+            object? mv;
+            try { mv = m is FieldInfo f ? f.GetValue(v) : ((PropertyInfo)m).GetValue(v); } catch { continue; }
+            if (mv is IEnumerable en && mv is not string)
+            {
+                var items = en.Cast<object?>().Take(64).ToList();
+                if (items.Count > 0 && items[0] is byte) { sb.AppendLine($"{pad}  {m.Name}: bytes[{items.Count}] = {string.Join(" ", items.Select(x => ((byte)x!).ToString("x2")))}"); continue; }
+                sb.AppendLine($"{pad}  {m.Name}: list[{items.Count}]");
+                for (var i = 0; i < items.Count; i++) Write(sb, $"[{i}]", items[i], indent + 2, depth + 1);
+            }
+            else Write(sb, m.Name, mv, indent + 1, depth + 1);
+        }
+    }
+}
+
+static class ProbeExportExt
+{
+    public static IEnumerable<CUE4Parse.UE4.Assets.Exports.UObject> GetExports_Components(this CUE4Parse.UE4.Assets.Exports.UObject actor) =>
+        actor.Owner!.GetExports().Where(x => x.Outer?.Name == actor.Name);
+}
