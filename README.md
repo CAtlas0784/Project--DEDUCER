@@ -71,6 +71,7 @@
 | `key_from` | ใช้แทน `aes_key` ได้: ที่อยู่ไฟล์ JSON ที่มี `aes_keys.SilverPalace` |
 | `audio_decoder` | ที่อยู่ `vgmstream-cli.exe` ถ้าเว้นว่าง แอปยังเปิดได้ แค่ไม่มีเสียง |
 | `output_dir` | โฟลเดอร์สำหรับไฟล์ที่ส่งออก (ค่าเริ่มต้น `output`) |
+| `blender_path` | ไม่บังคับ: ที่อยู่ `blender.exe` (ถ้าเว้นว่าง แอปตรวจหาจาก Registry / Program Files / Steam / PATH ให้เอง) |
 | `preferred_renderer` | ไม่บังคับ: `blender-native-gpu` หรือ `unreal-native` ถ้าเว้นว่าง แอปเลือก renderer ที่พร้อมใช้งานให้เอง |
 | `unreal_engine_path` | ไม่บังคับ: โฟลเดอร์ UE 5.4 เช่น `C:\Program Files\Epic Games\UE_5.4` |
 | `unreal_project_path` | ไม่บังคับ: ไฟล์ `.uproject` ที่จะใช้ import ฉาก |
@@ -93,26 +94,21 @@
 DEDUCER **ไม่ได้รวม Blender หรือ Unreal มาให้** ต้องติดตั้งเอง
 
 ### Blender (แนะนำ)
-1. โหลด Blender **5.3** จาก [blender.org](https://www.blender.org/download/) แล้วติดตั้งตามปกติ (กด Next ไปเรื่อยๆ ไม่ต้องเปลี่ยนโฟลเดอร์)
-2. ปิดแล้วเปิด DEDUCER ใหม่ แอปจะหา Blender เองจากโฟลเดอร์เหล่านี้:
-   - `C:\Program Files\Blender Foundation\Blender 5.3\blender.exe`
-   - `C:\Program Files\Blender Foundation\Blender 5.0\blender.exe`
-   - `C:\Program Files\Blender Foundation\Blender 4.3\blender.exe`
-   - `C:\Program Files\Blender Foundation\Blender 4.2\blender.exe`
-3. ถ้าติดตั้งไว้ที่อื่น (เช่น ผ่าน Steam หรือไดรฟ์ D:) ให้ตั้งตัวแปรเครื่อง `DEDUCER_BLENDER_EXE` เป็นที่อยู่ไฟล์ `blender.exe` เช่น เปิด PowerShell แล้วพิมพ์
-   ```powershell
-   setx DEDUCER_BLENDER_EXE "D:\Blender\blender.exe"
-   ```
-   แล้วเปิด DEDUCER ใหม่
+1. กด **"ติดตั้งให้ (winget)"** ในหน้า **ตั้งค่าครั้งแรก** หรือ **ตั้งค่า → ตรวจความพร้อมเครื่องมือเสริม** (หรือโหลด Blender **5.3** จาก [blender.org](https://www.blender.org/download/) เอง — รองรับขั้นต่ำ **4.2+**)
+2. แอปตรวจหา Blender อัตโนมัติตามลำดับ: `blender_path` ใน settings → `DEDUCER_BLENDER_EXE` → Windows Registry → `Program Files\Blender Foundation\Blender *` (เลือกเวอร์ชันสูงสุด) → Steam → `%LocalAppData%\Programs` → `PATH`
+3. ถ้าหาไม่เจอ กด **"ฉันติดตั้งแล้ว เลือกไฟล์เอง"** ในหน้า **ตั้งค่า** เพื่อเลือก `blender.exe` ได้เลย ไม่ต้องแก้ env var เอง (หรือใช้ `setx DEDUCER_BLENDER_EXE "D:\Blender\blender.exe"` ก็ยังได้)
+
+> [!TIP]
+> สำหรับเสียง (`vgmstream-cli`): ในหน้า **ตั้งค่า → ตรวจความพร้อมเครื่องมือเสริม** สามารถโหลด `.zip` จาก vgmstream.org แล้วกด **"นำเข้าจากไฟล์ .zip"** แอปจะแตกไฟล์ไปที่ `tools/vgmstream/` และตั้งค่า `audio_decoder` ให้อัตโนมัติ
 
 ### Unreal Engine 5.4 (ผู้ใช้ขั้นสูง)
-- ติดตั้งผ่าน Epic Games Launcher (ใช้พื้นที่หลายสิบ GB) แล้วเปิด plugin **Python Editor Script Plugin**
+- ติดตั้งผ่าน Epic Games Launcher (ใช้พื้นที่ ~40–60 GB) แล้วเปิด plugin **Python Editor Script Plugin**
 - แอปหา UE 5.4 จาก `unreal_engine_path` ใน settings, ตัวแปรเครื่อง `DEDUCER_UE54_DIR`, `C:\Program Files\Epic Games\UE_5.4`, `D:\Epic Games\UE_5.4` และ registry ของ Epic
 - ถ้าไม่มี UE ระบบจะส่งออกเป็นชุดไฟล์ bundle (`UnrealSceneManifest.json`) ให้นำไปเปิดเองภายหลัง และจะแสดงสถานะ `BLOCKED` แทนการแสร้งว่าเรนเดอร์สำเร็จ
 
 > [!WARNING]
 > - การเรนเดอร์ผ่าน **Unreal Engine 5.4 ยังไม่เคยทดสอบบนเครื่องจริง** มีแค่สคริปต์ import และชุดไฟล์ bundle ที่เตรียมไว้
-> - ตัวติดตั้งจากหน้า Releases (MSI/ZIP) ตอนนี้ **ยังไม่ได้รวมโฟลเดอร์ `scripts/`** ที่ Blender ต้องใช้ จึงเรนเดอร์ผ่าน Blender ได้เฉพาะเวอร์ชันที่ build เองจาก repo ไปก่อน กำลังแก้ไขอยู่
+> - ตัวติดตั้งจากหน้า Releases (MSI/ZIP) รุ่นใหม่จะรวมโฟลเดอร์ `scripts/` ไปด้วยแล้ว (ถ้าใช้รุ่นเก่ากว่านั้น ให้คัดลอก `scripts/` จาก repo มาไว้ข้าง `Deducer.exe`)
 
 ### เช็กว่าพร้อมหรือยัง / แก้ปัญหา
 
@@ -177,7 +173,38 @@ src\Deducer.App\bin\Release\net10.0-windows\Deducer.exe --selftest <โฟลเ
 - หน้าจอ: React + TypeScript + Tailwind + three.js แสดงผ่าน WebView2 โดยไม่เปิดพอร์ต
 - Renderer ภายนอก: `BlenderNativeRendererBackend` / `UnrealRendererBackend` (ทั้งคู่ implement `IRendererBackend`) เรียก `blender.exe --background --python scripts/blender_native_renderer.py` หรือ `UnrealEditor-Cmd.exe -ExecutePythonScript=...` เป็นโปรเซสแยก ส่งต่อข้อมูลผ่าน `NormalizedSceneGraph` ที่ไม่ผูกกับ renderer ตัวไหน
 - เทสต์ใช้ไฟล์จำลองทั้งหมด ไม่ต้องมีเกมในเครื่อง
-- รายละเอียดโครงสร้างและ API อยู่ใน [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) และ [docs/LOCKED_AND_AUTO_PIPELINE.md](docs/LOCKED_AND_AUTO_PIPELINE.md)
+- รายละเอียดโครงสร้างและ API อยู่ใน [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/EXTENDING.md](docs/EXTENDING.md), [docs/ADR-001-MULTI-ENGINE-RENDERING.md](docs/ADR-001-MULTI-ENGINE-RENDERING.md) และ [docs/LOCKED_AND_AUTO_PIPELINE.md](docs/LOCKED_AND_AUTO_PIPELINE.md)
+
+## Roadmap & ร่วมพัฒนา (เปิดรับ PR)
+
+โปรเจกต์นี้เปิดรับ Pull Request ทั้งเรื่องฟีเจอร์ใหม่, ปรับ UX, เพิ่มเกมใหม่ และแก้บั๊ก ด้านล่างคือแผนพัฒนาที่วางไว้และจุดที่ช่วยได้ทันที:
+
+### แผนพัฒนาระยะใกล้ – ยาว
+
+| ระยะ | หัวข้อ | สถานะ / สิ่งที่ต้องทำต่อ |
+|---|---|---|
+| **ระยะใกล้** | ประสบการณ์ติดตั้งสำหรับผู้ใช้ทั่วไป (Setup Doctor) | เพิ่มตัวตรวจความพร้อม, winget install, นำเข้า `vgmstream` `.zip`, รวม `scripts/` ใน Release แล้ว — เหลืออัปเดตตัวติดตั้ง MSI bundle (ถ้าต้องการ) และทดสอบ E2E บนเครื่องเปล่า |
+| **ระยะใกล้** | เชื่อมปุ่ม Render Offline เข้าหน้า Models / World / Timeline | Backend `POST engine/native-render` พร้อมแล้ว แต่หน้าเว็บยังสั่งเรนเดอร์จาก UI โดยตรงไม่ครบทุกหน้า |
+| **ระยะกลาง** | ทดสอบ Unreal Engine 5.4 บนเครื่องจริง | `UnrealRendererBackend` และ `scripts/ue54_scene_importer.py` เตรียมไว้แล้ว แต่ยัง **BLOCKED** เพราะไม่มี UE 5.4 บนเครื่องพัฒนา — ใครมี UE 5.4 ช่วยรันทดสอบ + จับภาพผลลัพธ์จริงได้ |
+| **ระยะกลาง** | World Reconstruction & Landscape | `SP_OW_Main` ยังขาด Landscape/พื้นผิวบางส่วน และการขยาย World Partition แบบ Multi-Ring ยังต้องจูนเพิ่มเติม |
+| **ระยะกลาง** | ความเหมือนของ Shader & Niagara VFX | `FrontHair OpacityBrow` ยังเป็นการประมาณใน EEVEE Next (UE5 CustomStencil ไม่มีแบบ native) และ Niagara ใช้การจำลองจาก Material+Mesh+SubUV แทน VM จริง |
+| **ระยะยาว** | รองรับหลายเกม (`GameProfile`) และ Unity | ย้ายค่าเฉพาะ Silver Palace เข้า `GameProfile` กลาง และพัฒนา `UnityAssetAdapter` / `UnityRendererBackend` จากสถานะ `NotValidated` (ดู [docs/EXTENDING.md](docs/EXTENDING.md) และ [docs/ADR-001-MULTI-ENGINE-RENDERING.md](docs/ADR-001-MULTI-ENGINE-RENDERING.md)) |
+
+### จุดที่เริ่มต้นช่วยได้ง่าย (Good First Contributions)
+- **UX & การแปล (ไทย / อังกฤษ)**: ปรับข้อความหน้า Setup, Settings, คำแนะนำเครื่องมือเสริม ใน `web/src/`
+- **เพิ่มโปรไฟล์เกมใหม่**: ดูตารางจุดที่ผูกกับ Silver Palace ใน [docs/EXTENDING.md](docs/EXTENDING.md#4-สูตรเพิ่มเกมใหม่)
+- **ปรับ Material / Shader Profile ใน Blender**: แก้ไข [scripts/silver_palace_blender_profile.py](scripts/silver_palace_blender_profile.py)
+- **ทดสอบและส่งผลรัน UE 5.4 จริง**: ทดสอบ `scripts/ue54_scene_importer.py` กับ UE 5.4 และส่ง log / ภาพตัวอย่างกลับมา
+
+### กติกาการส่ง PR
+1. **ห้าม commit คีย์ AES, ไฟล์เกม, ภาพจากเกม หรือ `config/settings.json`**
+2. โฟลเดอร์เกมต้องถูกอ่านอย่างเดียวเสมอ (เขียนไฟล์ออกผ่าน `Exporter` / `output_dir` เท่านั้น)
+3. รันเช็กให้ผ่านก่อนเปิด PR:
+   ```powershell
+   dotnet test
+   cd web && npm run build && npm run test:mock
+   ```
+4. อ่านแนวทางเพิ่มฟีเจอร์และกฎสถาปัตยกรรมเพิ่มเติมได้ที่ [docs/EXTENDING.md](docs/EXTENDING.md)
 
 ## สัญญาอนุญาต
 

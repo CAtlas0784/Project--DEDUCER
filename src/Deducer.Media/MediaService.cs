@@ -336,7 +336,8 @@ public sealed class MediaService
                     () => settings?.RenderTimeoutSeconds ?? 240),
                 new Deducer.Media.Engine.BlenderNativeRendererBackend(
                     root,
-                    () => settings?.RenderTimeoutSeconds ?? 240),
+                    () => settings?.RenderTimeoutSeconds ?? 240,
+                    () => settings?.BlenderPath),
                 new Deducer.Media.Engine.WebGlViewportBackend(),
             ]);
         if (!string.IsNullOrWhiteSpace(settings?.PreferredRenderer) &&

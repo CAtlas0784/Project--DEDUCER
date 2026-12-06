@@ -5,6 +5,7 @@ import { useLoad } from '@/lib/hooks'
 import { useLang } from '@/lib/lang'
 import { bytes, errorText, num } from '@/lib/util'
 import { Badge, Button, Check, Note, Page, Panel, Spinner, Tabs, toast } from '@/ui'
+import { EnvironmentDoctor } from '@/ui/EnvironmentDoctor'
 
 type EngineCapability = { feature: string; status: string; note: string }
 type EngineProfile = {
@@ -143,6 +144,34 @@ export default function Settings() {
     } catch (error) { toast(errorText(error), true) }
   }
 
+  const pickBlender = async () => {
+    setBusy(true)
+    try {
+      const res = await send<{ path: string | null }>('POST', 'system/pick-file', {
+        title: t('เลือกไฟล์ blender.exe', 'Select blender.exe'),
+        filter: 'blender.exe|blender.exe|Executable (*.exe)|*.exe|All files (*.*)|*.*',
+      })
+      if (res.path) {
+        await send('PUT', 'settings', { blenderPath: res.path })
+        toast(t('อัปเดตพาธ Blender แล้ว', 'Updated Blender path'))
+        settings.reload()
+        engines.reload()
+      }
+    } catch (error) { toast(errorText(error), true) }
+    setBusy(false)
+  }
+
+  const clearBlender = async () => {
+    setBusy(true)
+    try {
+      await send('PUT', 'settings', { blenderPath: '' })
+      toast(t('ล้างพาธ Blender แล้ว (ใช้การตรวจหาอัตโนมัติ)', 'Cleared Blender path (using auto-detect)'))
+      settings.reload()
+      engines.reload()
+    } catch (error) { toast(errorText(error), true) }
+    setBusy(false)
+  }
+
   const pickUeFolder = async () => {
     setBusy(true)
     try {
@@ -219,6 +248,8 @@ export default function Settings() {
         {c && <Line label={t('ล็อก', 'Locked')}><span className="text-neutral-400">{num(c.lockedPaks)} pak · {num(c.lockedUtocs)} utoc</span></Line>}
       </Panel>
 
+      <EnvironmentDoctor onChanged={() => { settings.reload(); engines.reload() }} />
+
       {engines.data && (
         <Panel className="mt-4 h-fit w-full max-w-4xl !gap-4 !p-4">
           <div className="flex items-center gap-2 font-semibold text-neutral-100">
@@ -287,6 +318,11 @@ export default function Settings() {
           </div>
           {s && (
             <div className="mt-2 flex flex-col gap-2 border-t border-white/[.08] pt-3 text-xs">
+              <Line label={t('Blender (blender.exe)', 'Blender (blender.exe)')}>
+                <span className="break-all text-neutral-400">{s.blenderPath || t('ตรวจหาอัตโนมัติ (ยังไม่ได้กำหนด)', 'Auto-detect (not set)')}</span>
+                <Button icon={<FolderSearch />} loading={busy} onClick={() => void pickBlender()}>{t('เลือก…', 'Browse…')}</Button>
+                {s.blenderPath && <Button icon={<X />} loading={busy} onClick={() => void clearBlender()}>{t('ล้าง', 'Clear')}</Button>}
+              </Line>
               <Line label={t('โฟลเดอร์ UE 5.4', 'UE 5.4 folder')}>
                 <span className="break-all text-neutral-400">{s.unrealEnginePath || t('ตรวจหาอัตโนมัติ (ยังไม่ได้กำหนด)', 'Auto-detect (not set)')}</span>
                 <Button icon={<FolderSearch />} loading={busy} onClick={() => void pickUeFolder()}>{t('เลือก…', 'Browse…')}</Button>

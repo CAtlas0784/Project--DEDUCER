@@ -4,6 +4,7 @@ import { get, send } from '@/lib/api'
 import { useLang } from '@/lib/lang'
 import { errorText } from '@/lib/util'
 import { Button, Input } from '@/ui'
+import { EnvironmentDoctor } from '@/ui/EnvironmentDoctor'
 
 type SetupView = { gameDir: string; gameFound: boolean; keySet: boolean; keyFrom: string; audioDecoder: string; decoderFound: boolean }
 
@@ -58,6 +59,7 @@ export function Setup({ reason, done, skip }: { reason: string; done: () => void
         hint={t('ที่อยู่ vgmstream-cli.exe ถ้าเว้นว่าง แอปใช้ได้ทุกอย่าง แค่ไม่มีเสียง', 'Path of vgmstream-cli.exe. Without it everything works, only silent.')}>
         <Input {...field('audioDecoder')} placeholder="C:\...\vgmstream-cli.exe" spellCheck={false} />
       </Step>
+      <EnvironmentDoctor compact />
       {error && <p role="alert" className="rounded-lg bg-amber-500/10 px-3 py-2 text-amber-200">{error}</p>}
       {!error && reason && !view?.gameFound && !form.gameDir && <p className="text-[11px] text-neutral-500">{reason}</p>}
       <div className="flex justify-end gap-2">

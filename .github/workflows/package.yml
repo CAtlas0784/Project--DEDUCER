@@ -47,12 +47,18 @@ jobs:
       - name: Put the package together
         run: |
           rm -f package/DEDUCER/*.xml
-          mkdir -p package/DEDUCER/web package/DEDUCER/config
+          mkdir -p package/DEDUCER/web package/DEDUCER/config package/DEDUCER/scripts
           cp -r web/dist package/DEDUCER/web/
           cp config/settings.example.json package/DEDUCER/config/
+          cp scripts/blender_native_renderer.py package/DEDUCER/scripts/
+          cp scripts/silver_palace_blender_profile.py package/DEDUCER/scripts/
+          cp scripts/ue54_scene_importer.py package/DEDUCER/scripts/
           cp LICENSE package/DEDUCER/
           cp docs/INSTALL.txt package/DEDUCER/README.txt
           test ! -e package/DEDUCER/config/settings.json
+          test -f package/DEDUCER/scripts/blender_native_renderer.py
+          test -f package/Deducer/scripts/silver_palace_blender_profile.py
+          test -f package/Deducer/scripts/ue54_scene_importer.py
 
       - name: Zip and MSI
         run: |

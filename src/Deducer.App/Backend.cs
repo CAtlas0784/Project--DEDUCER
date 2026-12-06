@@ -33,7 +33,10 @@ internal sealed class Backend : IDisposable
         int? DefaultRenderWidth = null,
         int? DefaultRenderHeight = null,
         int? DefaultRenderSamples = null,
-        int? RenderTimeoutSeconds = null);
+        int? RenderTimeoutSeconds = null,
+        string? BlenderPath = null);
+    private sealed record EnvironmentIdRequest(string Id);
+    private sealed record EnvironmentImportZipRequest(string ZipPath);
     private sealed record RevealRequest(string? Path);
     private sealed record WorldMaterialsRequest(string[]? Paths);
     private sealed record EngineSelectRequest(string Id);
@@ -278,10 +281,95 @@ internal sealed class Backend : IDisposable
                 var sc = Body<SettingsChange>();
                 var updated = _orchestrator.UpdateSettings(new SettingsUpdate(
                     sc.Language, sc.OutputDir, sc.CacheDir, sc.GameDir, sc.AutoProcessOnLaunch, sc.AutoExtractAllOnLaunch, sc.MaxConcurrency, sc.AudioDecoder,
-                    sc.UnrealEnginePath, sc.UnrealProjectPath, sc.PreferredRenderer, sc.DefaultRenderWidth, sc.DefaultRenderHeight, sc.DefaultRenderSamples, sc.RenderTimeoutSeconds));
+                    sc.UnrealEnginePath, sc.UnrealProjectPath, sc.PreferredRenderer, sc.DefaultRenderWidth, sc.DefaultRenderHeight, sc.DefaultRenderSamples, sc.RenderTimeoutSeconds, sc.BlenderPath));
                 lock (_servicesGate) { _engineRegistry = null; }
                 reply = Reply.Json(updated);
                 return true;
+
+            case ("GET", "environment/check"):
+                reply = Reply.Json(Deducer.Core.Tooling.ToolLocator.CheckAll(_orchestrator.Settings, _root));
+                return true;
+
+            case ("POST", "environment/open-download"):
+            {
+                var dlReq = Body<EnvironmentIdRequest>();
+                var url = dlReq.Id switch
+                {
+                    "blender" => "https://www.blender.org/download/",
+                    "vgmstream" => "https://vgmstream.org/downloads/",
+                    "unreal" or "unreal54" => "https://www.unrealengine.com/en-US/download",
+                    "webview2" => "https://developer.microsoft.com/microsoft-edge/webview2/",
+                    _ => throw new ArgumentException($"Unsupported download target: {dlReq.Id}"),
+                };
+                Process.Start(new ProcessStartInfo(url) { UseShellExecute = true })?.Dispose();
+                reply = Reply.Json(new { opened = true, url });
+                return true;
+            }
+
+            case ("POST", "environment/install-winget"):
+            {
+                var wReq = Body<EnvironmentIdRequest>();
+                var wingetId = wReq.Id switch
+                {
+                    "blender" => "BlenderFoundation.Blender",
+                    _ => throw new ArgumentException($"Winget install is not supported for: {wReq.Id}"),
+                };
+                if (!Deducer.Core.Tooling.ToolLocator.HasWinget())
+                    throw new ArgumentException("winget is not available on this system; please use the download page instead.");
+
+                var psi = new ProcessStartInfo("winget", $"install --id {wingetId} -e --accept-source-agreements --accept-package-agreements")
+                {
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    CreateNoWindow = true,
+                };
+                using var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start winget.");
+                var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+                var stderrTask = proc.StandardError.ReadToEndAsync();
+                if (!proc.WaitForExit(300_000))
+                {
+                    try { proc.Kill(entireProcessTree: true); } catch { }
+                    throw new TimeoutException("winget install timed out.");
+                }
+                var output = string.Join("\n", new[] { stdoutTask.GetAwaiter().GetResult(), stderrTask.GetAwaiter().GetResult() }
+                    .Where(x => !string.IsNullOrWhiteSpace(x)));
+                lock (_servicesGate) { _engineRegistry = null; }
+                var report = Deducer.Core.Tooling.ToolLocator.CheckAll(_orchestrator.Settings, _root);
+                reply = Reply.Json(new { ok = proc.ExitCode == 0, exitCode = proc.ExitCode, output, report });
+                return true;
+            }
+
+            case ("POST", "environment/import-vgmstream-zip"):
+            {
+                var zReq = Body<EnvironmentImportZipRequest>();
+                var zipPath = (zReq.ZipPath ?? "").Trim().Trim('"');
+                if (string.IsNullOrWhiteSpace(zipPath) || !File.Exists(zipPath))
+                    throw new ArgumentException("Selected zip file was not found.");
+                var destRoot = Path.GetFullPath(Path.Combine(_root, "tools", "vgmstream"));
+                Directory.CreateDirectory(destRoot);
+                var destPrefix = Path.TrimEndingDirectorySeparator(destRoot) + Path.DirectorySeparatorChar;
+                using (var archive = System.IO.Compression.ZipFile.OpenRead(zipPath))
+                {
+                    foreach (var entry in archive.Entries)
+                    {
+                        if (string.IsNullOrEmpty(entry.Name)) continue;
+                        var targetPath = Path.GetFullPath(Path.Combine(destRoot, entry.FullName));
+                        if (!targetPath.StartsWith(destPrefix, StringComparison.OrdinalIgnoreCase))
+                            throw new ArgumentException($"Unsafe zip entry path: {entry.FullName}");
+                        Directory.CreateDirectory(Path.GetDirectoryName(targetPath)!);
+                        using var src = entry.Open();
+                        using var dst = File.Create(targetPath);
+                        src.CopyTo(dst);
+                    }
+                }
+                var exePath = Directory.EnumerateFiles(destRoot, "vgmstream-cli.exe", SearchOption.AllDirectories).FirstOrDefault()
+                    ?? throw new ArgumentException("vgmstream-cli.exe was not found inside the selected zip archive.");
+                _orchestrator.UpdateSettings(new SettingsUpdate(AudioDecoder: exePath));
+                var report = Deducer.Core.Tooling.ToolLocator.CheckAll(_orchestrator.Settings, _root);
+                reply = Reply.Json(new { ok = true, audioDecoder = exePath, report });
+                return true;
+            }
 
             case ("GET", "known-assets/meta"):
                 var idxMeta = _orchestrator.KnownIndex;

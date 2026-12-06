@@ -2,17 +2,21 @@ DEDUCER - standalone Windows package
 
 1. With the MSI: run it; it installs for you only, into %LocalAppData%\Programs\DEDUCER, and adds DEDUCER to Start.
    With the zip: unzip this folder anywhere you can write to (not Program Files, not inside the game folder).
-2. Open config/settings.json (made from settings.example.json on the first start) and fill in:
+2. Start Deducer.exe. On first run you can set the game folder, AES key, and optional tools directly in the UI (Setup Doctor), or fill config/settings.json:
    game_dir       the game folder
    aes_key        the game's AES key (or key_from)
-   audio_decoder  path of vgmstream-cli.exe, for sound (optional)
-3. Start Deducer.exe.
+   audio_decoder  path of vgmstream-cli.exe, for sound (optional; or import .zip in Settings)
+   blender_path   path of blender.exe, for offline rendering (optional; auto-detected or install via winget in Settings)
+3. Start Deducer.exe again if you edited settings.json manually.
 
 Needs Windows 10 or 11 with the Microsoft Edge WebView2 Runtime. .NET and Node.js are not needed.
 This package holds no game files and no key. Exports go to output/ and the cache to cache/ beside the program.
 
 ภาษาไทย
-1. แตกไฟล์ไว้ในโฟลเดอร์ที่เขียนไฟล์ได้ (ไม่ใช่ Program Files และไม่ใช่ในโฟลเดอร์เกม)
-2. เปิด Deducer.exe ครั้งแรก แอปจะสร้าง config/settings.json ให้ แล้วใส่ game_dir, aes_key และ audio_decoder (ถ้าจะฟังเสียง)
-3. เปิด Deducer.exe อีกครั้ง
+1. แตกไฟล์ไว้ในโฟลเดอร์ที่เขียนไฟล์ได้ (ไม่ใช่ Program Files และไม่ใช่ในโฟลเดอร์เกม) หรือติดตั้งผ่านไฟล์ MSI
+2. เปิด Deducer.exe — หน้าตั้งค่าครั้งแรกและหน้า "ตั้งค่า" มีตัวช่วยตรวจความพร้อม (Setup Doctor) สำหรับเลือกโฟลเดอร์เกม, คีย์, นำเข้า vgmstream (.zip) และติดตั้ง Blender ผ่าน winget (ไม่บังคับ) หรือจะแก้ config/settings.json เองก็ได้:
+   game_dir       โฟลเดอร์เกม
+   aes_key        คีย์ AES (หรือ key_from)
+   audio_decoder  ที่อยู่ vgmstream-cli.exe สำหรับฟังเสียง (ไม่บังคับ)
+   blender_path   ที่อยู่ blender.exe สำหรับเรนเดอร์ภาพ (ไม่บังคับ ตรวจหาให้อัตโนมัติ)
 ไม่ต้องลง .NET หรือ Node.js แต่ต้องมี WebView2 Runtime (Windows 11 มีอยู่แล้ว)

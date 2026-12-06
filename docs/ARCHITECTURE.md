@@ -62,7 +62,11 @@ How to add a feature or another game: [EXTENDING.md](EXTENDING.md) (Thai).
 | GET `audio/events?q=`, `audio/voices?q=` | pages of Wwise events with their media / voice lines with a file per language |
 | GET `audio/wav?path=` | WAV of a `.wem`, decoded by vgmstream into `cache/audio`; 422 when no decoder is set |
 | GET `audio/cues?path=&voice=` or `?video=&voice=` | `{scenario, candidates, voice, voices, timing, cues:[{time,duration,kind,label,text?,path,readable,approximate,how}]}` |
-| GET `settings`, PUT `settings` | `{language, outputDir, cacheDir, cacheBytes}` (never the key) |
+| GET `settings`, PUT `settings` | `{language, outputDir, cacheDir, cacheBytes, blenderPath, unrealEnginePath, ...}` (never the key) |
+| GET `environment/check` | `{wingetAvailable, items}` — probes Blender, vgmstream, UE 5.4, and render scripts |
+| POST `environment/open-download` | Opens an allowlisted external tool download URL in the system browser |
+| POST `environment/install-winget` | Runs `winget install` for an allowlisted tool (`blender`) and returns output + updated report |
+| POST `environment/import-vgmstream-zip` | Safely extracts a user-selected vgmstream `.zip` to `tools/vgmstream/` and sets `audio_decoder` |
 | POST `cache/clear` | `{freedBytes}` |
 | GET/PUT/DELETE `poses?model=&name=` | pose JSON stored under `output/poses` |
 

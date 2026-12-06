@@ -27,12 +27,25 @@ A Windows app for browsing the files of your own detective game install: tables,
 
 ## Setup
 
+### Quick Summary: What You Need
+
+| Software | Required? | What happens if omitted | Download |
+|---|---|---|---|
+| Windows 10/11 + WebView2 Runtime | **Required** | App cannot open (included in Windows 11) | [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/) |
+| Silver Palace | **Required** | No game files to open | - |
+| Game AES key | **Required** | Cannot decrypt encrypted packs (not included here) | - |
+| [vgmstream](https://vgmstream.org) | Optional | App works normally, only silent | vgmstream.org |
+| [Blender](https://www.blender.org/download/) 5.3 (recommended; 4.2+) | Optional | In-app 3D viewer works; offline **high-quality rendering** disabled | blender.org |
+| Unreal Engine 5.4 | Optional (advanced) | Exports reconstruction bundles (`BLOCKED` for live UE render) | Epic Games Launcher |
+| .NET 10 SDK + Node.js | Build from source only | Not needed for GitHub Releases | [.NET](https://dotnet.microsoft.com/download) · [Node.js](https://nodejs.org) |
+
 **You need**
 - Windows 10 or 11 with the WebView2 Runtime (included in Windows 11)
-- The [.NET 10 SDK](https://dotnet.microsoft.com/download) and [Node.js](https://nodejs.org)
+- The [.NET 10 SDK](https://dotnet.microsoft.com/download) and [Node.js](https://nodejs.org) (only if building from source)
 - An installed copy of Silver Palace
 - The game's AES key (not included here)
-- For sound: [vgmstream](https://vgmstream.org) (`vgmstream-cli.exe`)
+- For sound: [vgmstream](https://vgmstream.org) (`vgmstream-cli.exe`, can also be imported from `.zip` in Settings)
+- For offline rendering: Blender 4.2+ / 5.3 (can be installed via winget in Setup Doctor)
 
 **Without building:** download from the GitHub Releases page. .NET and Node.js are not needed.
 - `DEDUCER-x.y.z-win-x64.msi` installs for the current user into `%LocalAppData%\Programs\DEDUCER`, with no administrator rights, shows install screens, and adds Start menu and desktop shortcuts. On first start the program asks for the game folder and the key.
@@ -54,10 +67,27 @@ It builds itself the first time and opens at once after that. After changing cod
 | `key_from` | Instead of `aes_key`: path of a JSON file with `aes_keys.SilverPalace` |
 | `audio_decoder` | Path of `vgmstream-cli.exe`. Without it the app still opens, only silent |
 | `output_dir` | Where exports go (default `output`) |
+| `blender_path` | Optional: path to `blender.exe` (auto-detected if empty) |
+| `preferred_renderer` | Optional: `blender-native-gpu` or `unreal-native` |
+| `unreal_engine_path` | Optional: UE 5.4 folder (e.g. `C:\Program Files\Epic Games\UE_5.4`) |
+| `unreal_project_path` | Optional: `.uproject` file used for UE scene import |
+| `default_render_width` / `default_render_height` / `default_render_samples` | Optional: render resolution & samples (default 1280×720, 24 samples) |
+| `render_timeout_seconds` | Optional: timeout per render in seconds (30–1800, default 240) |
 
 Git ignores `config/settings.json`, `output/` and `cache/`, so your key and anything taken from the game stay on your machine.
 If `game_dir` or keys are not configured yet, the app still opens Home so you can pick the game folder once or import authorized keys securely (stored encrypted per-user via Windows DPAPI in `%LOCALAPPDATA%\Deducer\`).
 The app refuses an output or cache folder inside the game folder.
+
+## Rendering Backends (Blender / Unreal, Optional)
+
+The built-in 3D viewer (three.js) works out of the box. For **offline high-quality renders** with Silver Palace toon/face-SDF/hair shaders, DEDUCER invokes an external renderer in a headless child process:
+1. DEDUCER reads game assets into a renderer-independent `NormalizedSceneGraph` (`.glb`, `.png`, `scene_*.json`).
+2. Launches `blender.exe --background` (or `UnrealEditor-Cmd.exe`) to render a PNG, then exits cleanly.
+
+DEDUCER **does not bundle Blender or Unreal**; install them separately (Setup Doctor in **First-time setup** and **Settings** can detect them, install Blender via `winget`, or import a `vgmstream` `.zip`).
+
+- **Blender (Recommended, 5.3 / min 4.2):** Auto-detected from `blender_path`, `DEDUCER_BLENDER_EXE`, Windows Registry, `Program Files\Blender Foundation\Blender *`, Steam, `%LocalAppData%\Programs`, and `PATH`.
+- **Unreal Engine 5.4 (Advanced):** Auto-detected from `unreal_engine_path`, `DEDUCER_UE54_DIR`, `C:\Program Files\Epic Games\UE_5.4`, `D:\Epic Games\UE_5.4`, and Epic Registry. Requires **Python Editor Script Plugin**. Without UE 5.4 installed, DEDUCER exports `UnrealSceneManifest.json` bundles and reports live rendering as `BLOCKED` (live UE 5.4 execution has not yet been tested on a host with UE 5.4 installed).
 
 ## Shortcuts
 
@@ -112,7 +142,18 @@ src\Deducer.App\bin\Release\net10.0-windows\Deducer.exe --selftest <picture fold
 - Backend: C# (.NET 10) with [CUE4Parse](https://github.com/FabianFG/CUE4Parse) for Unreal files.
 - Frontend: React, TypeScript, Tailwind and three.js inside WebView2, with no local port.
 - Tests use synthetic files only; no game is needed.
-- Structure and API: [ARCHITECTURE.md](ARCHITECTURE.md) and [LOCKED_AND_AUTO_PIPELINE.md](LOCKED_AND_AUTO_PIPELINE.md).
+- Structure and API: [ARCHITECTURE.md](ARCHITECTURE.md), [EXTENDING.md](EXTENDING.md), [ADR-001-MULTI-ENGINE-RENDERING.md](ADR-001-MULTI-ENGINE-RENDERING.md), and [LOCKED_AND_AUTO_PIPELINE.md](LOCKED_AND_AUTO_PIPELINE.md).
+
+## Roadmap & Contributing (PRs Welcome)
+
+| Horizon | Area | Status / Next Work |
+|---|---|---|
+| **Near-term** | Setup Doctor & UX | Tool discovery (`ToolLocator`), winget Blender install, `vgmstream` `.zip` import, and `scripts/` release bundling implemented; UI wiring for offline render triggers and clean-machine MSI testing remain. |
+| **Mid-term** | Live UE 5.4 Validation | `UnrealRendererBackend` and `scripts/ue54_scene_importer.py` are ready, currently `BLOCKED` pending a host with UE 5.4 installed. |
+| **Mid-term** | World & Shader Fidelity | Multi-ring World Partition / Landscape recovery, `FrontHair OpacityBrow` EEVEE approximations, and Niagara VFX fidelity. |
+| **Long-term** | Multi-Game `GameProfile` & Unity | Decouple Silver Palace specifics into a `GameProfile` abstraction and build/validate `UnityAssetAdapter` + `UnityRendererBackend` (`NotValidated`). |
+
+**PR Rules:** Never commit AES keys, game assets, screenshots, or `config/settings.json`; keep game folders strictly read-only; run `dotnet test` and `cd web && npm run build && npm run test:mock` before submitting. See [EXTENDING.md](EXTENDING.md).
 
 ## License
 

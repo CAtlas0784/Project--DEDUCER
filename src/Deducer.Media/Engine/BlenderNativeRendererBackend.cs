@@ -1,11 +1,12 @@
 using System.Text;
 using System.Text.Json;
 using Deducer.Core.Engine;
+using Deducer.Core.Tooling;
 
 namespace Deducer.Media.Engine;
 
 /// <summary>
-/// Out-of-process Native GPU Renderer using local Blender 5.3 (EEVEE Next / Cycles + OpenColorIO ACES).
+/// Out-of-process Native GPU Renderer using local Blender 4.2+ / 5.3 (EEVEE Next / Cycles + OpenColorIO ACES).
 /// Runs strictly in an isolated child process supervised by NativeRendererProcessHost.
 /// </summary>
 public sealed class BlenderNativeRendererBackend : IRendererBackend
@@ -14,25 +15,27 @@ public sealed class BlenderNativeRendererBackend : IRendererBackend
     private readonly NativeRendererProcessHost _host = new("blender-native-gpu");
     private readonly string _root;
     private readonly Func<int>? _timeoutSecondsProvider;
+    private readonly Func<string?>? _blenderPathProvider;
 
-    public BlenderNativeRendererBackend(string root, Func<int>? timeoutSecondsProvider = null)
+    public BlenderNativeRendererBackend(string root, Func<int>? timeoutSecondsProvider = null, Func<string?>? blenderPathProvider = null)
     {
         _root = root;
         _timeoutSecondsProvider = timeoutSecondsProvider;
+        _blenderPathProvider = blenderPathProvider;
     }
 
     public RendererBackendDescriptor Descriptor => ProbeRuntime();
 
     public RendererBackendDescriptor ProbeRuntime()
     {
-        var exe = FindBlenderExe();
+        var probe = ToolLocator.ProbeBlender(_blenderPathProvider?.Invoke());
         var script = FindRendererScript();
-        var ok = exe != null && script != null;
+        var ok = probe.Status == "found" && script != null;
         var detail = ok
-            ? $"Blender 5.3 native GPU renderer ready ({exe})."
-            : exe == null
-                ? "Blender 5.3 executable not found."
-                : $"Renderer script missing at {Path.Combine(_root, "scripts", "blender_native_renderer.py")}.";
+            ? probe.Detail
+            : script == null
+                ? $"Renderer script missing at {Path.Combine(_root, "scripts", "blender_native_renderer.py")}."
+                : probe.Detail;
 
         return new RendererBackendDescriptor(
             Id: "blender-native-gpu",
@@ -40,7 +43,7 @@ public sealed class BlenderNativeRendererBackend : IRendererBackend
             Engine: GameEngineKind.Unreal,
             ProcessIsolated: true,
             Availability: ok ? RendererAvailability.Available : RendererAvailability.MissingRuntime,
-            RuntimePath: exe,
+            RuntimePath: probe.Path,
             Detail: detail,
             Capabilities:
             [
@@ -54,7 +57,8 @@ public sealed class BlenderNativeRendererBackend : IRendererBackend
 
     public async Task<RenderResult> RenderSceneAsync(RenderRequest request, CancellationToken ct = default)
     {
-        var exe = FindBlenderExe() ?? throw new FileNotFoundException("Blender executable not found.");
+        var exe = ToolLocator.FindBlender(_blenderPathProvider?.Invoke()).Path
+            ?? throw new FileNotFoundException("Blender executable not found.");
         var script = FindRendererScript() ?? throw new FileNotFoundException("scripts/blender_native_renderer.py not found.");
 
         Directory.CreateDirectory(request.OutputDirectory);
@@ -129,24 +133,6 @@ public sealed class BlenderNativeRendererBackend : IRendererBackend
         if (File.Exists(p1)) return p1;
         var p2 = Path.Combine(AppContext.BaseDirectory, "scripts", "blender_native_renderer.py");
         return File.Exists(p2) ? p2 : null;
-    }
-
-    private static string? FindBlenderExe()
-    {
-        var env = Environment.GetEnvironmentVariable("DEDUCER_BLENDER_EXE");
-        if (!string.IsNullOrWhiteSpace(env) && File.Exists(env)) return env;
-
-        foreach (var p in new[]
-        {
-            @"C:\Program Files\Blender Foundation\Blender 5.3\blender.exe",
-            @"C:\Program Files\Blender Foundation\Blender 5.0\blender.exe",
-            @"C:\Program Files\Blender Foundation\Blender 4.3\blender.exe",
-            @"C:\Program Files\Blender Foundation\Blender 4.2\blender.exe",
-        })
-        {
-            if (File.Exists(p)) return p;
-        }
-        return null;
     }
 
     private static string Sanitize(string s)

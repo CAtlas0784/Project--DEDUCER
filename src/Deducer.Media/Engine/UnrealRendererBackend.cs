@@ -195,36 +195,8 @@ public sealed class UnrealRendererBackend : IRendererBackend
     public RenderProcessMetrics GetProcessMetrics() => _host.GetMetrics();
     public Task ShutdownAsync() => _host.ShutdownAsync();
 
-    public static string? FindUnreal54Directory(string? configuredPath = null)
-    {
-        var candidates = new List<string?>
-        {
-            configuredPath,
-            Environment.GetEnvironmentVariable("DEDUCER_UE54_DIR"),
-            @"C:\Program Files\Epic Games\UE_5.4",
-            @"D:\Epic Games\UE_5.4",
-        };
-
-        if (OperatingSystem.IsWindows())
-        {
-            try
-            {
-                using var key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\EpicGames\Unreal Engine\5.4");
-                candidates.Add(key?.GetValue("InstalledDirectory") as string);
-            }
-            catch { }
-        }
-
-        foreach (var path in candidates)
-        {
-            if (string.IsNullOrWhiteSpace(path) || !Directory.Exists(path)) continue;
-            var cmdExe = Path.Combine(path, "Engine", "Binaries", "Win64", "UnrealEditor-Cmd.exe");
-            var edExe = Path.Combine(path, "Engine", "Binaries", "Win64", "UnrealEditor.exe");
-            if (File.Exists(cmdExe) || File.Exists(edExe))
-                return path;
-        }
-        return null;
-    }
+    public static string? FindUnreal54Directory(string? configuredPath = null) =>
+        Deducer.Core.Tooling.ToolLocator.FindUnreal54(configuredPath).Path;
 
     public static string? FindUprojectPath(string? repoRoot, string? configuredProjectPath = null)
     {

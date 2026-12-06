@@ -53,7 +53,8 @@ public sealed record SettingsView(
     int DefaultRenderWidth = 1280,
     int DefaultRenderHeight = 720,
     int DefaultRenderSamples = 24,
-    int RenderTimeoutSeconds = 240);
+    int RenderTimeoutSeconds = 240,
+    string BlenderPath = "");
 
 public sealed record SettingsUpdate(
     string? Language = null,
@@ -70,7 +71,8 @@ public sealed record SettingsUpdate(
     int? DefaultRenderWidth = null,
     int? DefaultRenderHeight = null,
     int? DefaultRenderSamples = null,
-    int? RenderTimeoutSeconds = null);
+    int? RenderTimeoutSeconds = null,
+    string? BlenderPath = null);
 
 /// <summary>What the first-run screen shows. The key itself is never sent back, only whether one is set.</summary>
 public sealed record SetupView(string GameDir, bool GameFound, bool KeySet, string KeyFrom, string AudioDecoder, bool DecoderFound);
@@ -107,6 +109,7 @@ public sealed class DeducerSettings
     public string? AudioDecoder { get; private set; }
     public string UnrealEnginePath { get; private set; } = "";
     public string UnrealProjectPath { get; private set; } = "";
+    public string BlenderPath { get; private set; } = "";
     public string PreferredRenderer { get; private set; } = "";
     public int DefaultRenderWidth { get; private set; } = 1280;
     public int DefaultRenderHeight { get; private set; } = 720;
@@ -165,9 +168,10 @@ public sealed class DeducerSettings
             }
         }
         if (keyText != null) s.KeyOrNull = ArchiveKey.Parse(keyText);
-        s.AudioDecoder = FindDecoder(Text(json, "audio_decoder"), keyFrom);
+        s.AudioDecoder = FindDecoder(Text(json, "audio_decoder"), keyFrom, s._root);
         s.UnrealEnginePath = Text(json, "unreal_engine_path") ?? "";
         s.UnrealProjectPath = Text(json, "unreal_project_path") ?? "";
+        s.BlenderPath = Text(json, "blender_path") ?? "";
         s.PreferredRenderer = Text(json, "preferred_renderer") ?? "";
         s.DefaultRenderWidth = Math.Clamp(Int(json, "default_render_width", 1280), 320, 3840);
         s.DefaultRenderHeight = Math.Clamp(Int(json, "default_render_height", 720), 240, 2160);
@@ -214,7 +218,8 @@ public sealed class DeducerSettings
         Language, OutputDir, CacheDir, FolderSize(CacheDir), GameDir,
         AutoProcessOnLaunch, AutoExtractAllOnLaunch, MaxConcurrency, AudioDecoder ?? "",
         UnrealEnginePath, UnrealProjectPath, PreferredRenderer,
-        DefaultRenderWidth, DefaultRenderHeight, DefaultRenderSamples, RenderTimeoutSeconds);
+        DefaultRenderWidth, DefaultRenderHeight, DefaultRenderSamples, RenderTimeoutSeconds,
+        BlenderPath);
 
     /// <summary>Changes the user-facing settings and keeps every other value in the file as it is.</summary>
     public SettingsView Update(SettingsUpdate change)
@@ -254,8 +259,17 @@ public sealed class DeducerSettings
             var decoder = change.AudioDecoder.Trim().Trim('"');
             if (decoder != "" && !File.Exists(decoder))
                 throw new ConfigException("vgmstream-cli.exe was not found at that path");
-            AudioDecoder = FindDecoder(NonEmpty(decoder), Text(json, "key_from"));
+            AudioDecoder = FindDecoder(NonEmpty(decoder), Text(json, "key_from"), _root);
             json["audio_decoder"] = decoder;
+        }
+
+        if (change.BlenderPath != null)
+        {
+            var bp = change.BlenderPath.Trim().Trim('"');
+            if (bp != "" && !File.Exists(bp))
+                throw new ConfigException("blender.exe was not found at that path");
+            BlenderPath = bp;
+            json["blender_path"] = bp;
         }
 
         if (change.UnrealEnginePath != null) UnrealEnginePath = change.UnrealEnginePath.Trim().Trim('"');
@@ -320,9 +334,14 @@ public sealed class DeducerSettings
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { throw new ConfigException("key_from cannot be read"); }
     }
 
-    private static string? FindDecoder(string? configured, string? keyFrom)
+    private static string? FindDecoder(string? configured, string? keyFrom, string? root = null)
     {
         if (configured != null) return File.Exists(configured) ? Path.GetFullPath(configured) : null;
+        if (!string.IsNullOrEmpty(root))
+        {
+            var localExe = Path.Combine(root, "tools", "vgmstream", "vgmstream-cli.exe");
+            if (File.Exists(localExe)) return localExe;
+        }
         if (keyFrom == null) return null;
         try
         {

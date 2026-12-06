@@ -1076,8 +1076,22 @@ export type VideoItem = { path: string; name?: string; size?: number; encrypted?
 export type Settings = {
   language: 'th' | 'en'; outputDir: string; cacheDir: string; cacheBytes: number
   gameDir?: string; autoProcessOnLaunch?: boolean; autoExtractAllOnLaunch?: boolean; maxConcurrency?: number; audioDecoder?: string
-  unrealEnginePath?: string; unrealProjectPath?: string; preferredRenderer?: string
+  unrealEnginePath?: string; unrealProjectPath?: string; blenderPath?: string; preferredRenderer?: string
   defaultRenderWidth?: number; defaultRenderHeight?: number; defaultRenderSamples?: number; renderTimeoutSeconds?: number
+}
+export type EnvironmentToolFix = {
+  kind: 'winget' | 'download' | 'browse' | 'guide' | 'builtin'
+  url?: string | null; wingetId?: string | null; hintTh?: string | null; hintEn?: string | null
+}
+export type EnvironmentToolItem = {
+  id: string; name: string; status: 'found' | 'missing' | 'outdated' | 'misconfigured'
+  required: boolean; foundPath?: string | null; source?: string | null
+  version?: string | null; recommendedVersion?: string | null
+  unlocksTh: string; unlocksEn: string; detail: string; fix: EnvironmentToolFix
+}
+export type EnvironmentCheckReport = {
+  wingetAvailable: boolean
+  items: EnvironmentToolItem[]
 }
 export type Key = { t: number; v: number | boolean; interp?: string }
 export type Section = {

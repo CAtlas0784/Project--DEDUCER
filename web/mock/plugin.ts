@@ -52,6 +52,7 @@ const poses = new Map<string, { model: string; name: string; saved: string; pose
 let settings = {
   language: 'th', outputDir: 'D:/out', cacheDir: 'D:/cache', cacheBytes: 123456789,
   gameDir: 'D:/Mock', autoProcessOnLaunch: true, autoExtractAllOnLaunch: false, maxConcurrency: 4, audioDecoder: 'C:/Tools/vgmstream-cli.exe',
+  blenderPath: '', unrealEnginePath: '', unrealProjectPath: '',
 }
 let pipelineState: string = 'PARTIAL_COMPLETED'
 const mockKnown = [
@@ -203,6 +204,50 @@ const routes: Record<string, Handler> = {
     return new Binary(readFileSync(file), 'video/webm')
   },
   settings: (_, body, method) => (method === 'PUT' ? (settings = { ...settings, ...body }) : settings),
+  'environment/check': () => ({
+    wingetAvailable: true,
+    items: [
+      {
+        id: 'blender', name: 'Blender', status: settings.blenderPath ? 'found' : 'missing', required: false,
+        foundPath: settings.blenderPath || null, source: settings.blenderPath ? 'Settings (blender_path)' : null,
+        version: settings.blenderPath ? '5.3.0' : null, recommendedVersion: '5.3',
+        unlocksTh: 'เรนเดอร์ภาพนิ่งคุณภาพสูง', unlocksEn: 'High-quality offline rendering',
+        detail: settings.blenderPath ? `Blender 5.3.0 ready (${settings.blenderPath}).` : 'Blender 4.2+ (recommended 5.3) executable not found.',
+        fix: { kind: 'winget', url: 'https://www.blender.org/download/', wingetId: 'BlenderFoundation.Blender', hintTh: 'แนะนำ Blender 5.3', hintEn: 'Recommended Blender 5.3' },
+      },
+      {
+        id: 'vgmstream', name: 'vgmstream-cli', status: settings.audioDecoder ? 'found' : 'missing', required: false,
+        foundPath: settings.audioDecoder || null, source: settings.audioDecoder ? 'Settings (audio_decoder)' : null,
+        version: null, recommendedVersion: null,
+        unlocksTh: 'เปิดฟังเสียงพูด เพลง และเสียงประกอบ', unlocksEn: 'Audio playback for voice, music, and SFX',
+        detail: settings.audioDecoder ? `vgmstream-cli ready (${settings.audioDecoder}).` : 'vgmstream-cli.exe not found.',
+        fix: { kind: 'download', url: 'https://vgmstream.org/downloads/', hintTh: 'ดาวน์โหลดไฟล์ zip แล้วนำเข้า', hintEn: 'Download zip and import' },
+      },
+      {
+        id: 'unreal54', name: 'Unreal Engine 5.4', status: 'missing', required: false,
+        foundPath: null, source: null, version: null, recommendedVersion: '5.4',
+        unlocksTh: 'สำหรับผู้ใช้ขั้นสูง: เปิดฉากใน UE 5.4', unlocksEn: 'Advanced: open scenes in UE 5.4',
+        detail: 'Unreal Engine 5.4 not installed.',
+        fix: { kind: 'guide', url: 'https://www.unrealengine.com/en-US/download', hintTh: 'ติดตั้งผ่าน Epic Games Launcher', hintEn: 'Install via Epic Games Launcher' },
+      },
+      {
+        id: 'renderScripts', name: 'DEDUCER Render Scripts', status: 'found', required: false,
+        foundPath: 'D:/Mock/scripts', source: 'AppDirectory', version: null, recommendedVersion: null,
+        unlocksTh: 'สคริปต์ Python ที่ Blender ต้องใช้', unlocksEn: 'Python scripts used by Blender',
+        detail: 'Renderer scripts found.',
+        fix: { kind: 'builtin' },
+      },
+    ],
+  }),
+  'environment/open-download': (_, body) => ({ opened: true, url: `https://example.invalid/${(body as { id?: string } | undefined)?.id ?? 'tool'}` }),
+  'environment/install-winget': () => {
+    settings.blenderPath = 'C:/Program Files/Blender Foundation/Blender 5.3/blender.exe'
+    return { ok: true, exitCode: 0, output: 'Successfully installed BlenderFoundation.Blender', report: null }
+  },
+  'environment/import-vgmstream-zip': () => {
+    settings.audioDecoder = 'D:/Mock/tools/vgmstream/vgmstream-cli.exe'
+    return { ok: true, audioDecoder: settings.audioDecoder, report: null }
+  },
   'cache/clear': () => {
     const freedBytes = settings.cacheBytes
     settings.cacheBytes = 0
