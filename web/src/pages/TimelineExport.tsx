@@ -155,8 +155,8 @@ export function ExportVideo({ path, viewport, player, clock, audio, busy, previe
                   'The whole timeline as MP4 into output/videos, through the chosen camera, with the sound that is on.')}
           </p>
           {previewMode === 'unreal' && (
-            <span className="inline-flex w-fit items-center rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
-              UE 5.4 Native Render
+            <span className="inline-flex w-fit items-center rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+              UE 5.4 Native Render · {t('ทดลอง', 'Experimental')}
             </span>
           )}
           <div className="flex gap-1.5">

@@ -505,8 +505,8 @@ export default function Timeline({ params }: PageProps) {
               <Button active={showEnv} icon={<Globe />} onClick={() => setShowEnv((v) => !v)}>{t('ฉากเกมจริง', 'Game Environment')}</Button>
               <Button active={bloom} title={t('Bloom (HDR VFX)', 'Bloom (HDR VFX)')} icon={<Sparkles />} onClick={() => setBloom((b) => !b)}>{t('Bloom', 'Bloom')}</Button>
               <div className="flex items-center rounded border border-white/[.12] bg-neutral-900/80 p-0.5 text-[11px]">
-                <button type="button" onClick={() => setPreviewMode('preview')} className={`rounded px-2 py-0.5 ${previewMode === 'preview' ? 'bg-sky-500/25 text-sky-200 font-medium' : 'text-neutral-400 hover:text-neutral-200'}`}>{t('Preview (No UE)', 'Preview (No UE)')}</button>
-                <button type="button" onClick={() => setPreviewMode('unreal')} className={`rounded px-2 py-0.5 ${previewMode === 'unreal' ? 'bg-emerald-500/25 text-emerald-200 font-medium' : 'text-neutral-400 hover:text-neutral-200'}`}>UE 5.4</button>
+                <button type="button" onClick={() => setPreviewMode('preview')} className={`rounded px-2 py-0.5 ${previewMode === 'preview' ? 'bg-sky-500/25 text-sky-200 font-medium' : 'text-neutral-400 hover:text-neutral-200'}`}>{t('พรีวิว', 'Preview')}</button>
+                <button type="button" onClick={() => setPreviewMode('unreal')} title={t('ทดลอง: เรนเดอร์ผ่าน Unreal Engine 5.4 ยังไม่ครบเท่าตัวพรีวิว', 'Experimental: rendering through Unreal Engine 5.4 is not yet as complete as the preview')} className={`rounded px-2 py-0.5 ${previewMode === 'unreal' ? 'bg-amber-500/25 text-amber-200 font-medium' : 'text-neutral-400 hover:text-neutral-200'}`}>UE 5.4 <span className="text-[9px] uppercase tracking-wide text-amber-300/80">{t('ทดลอง', 'Experimental')}</span></button>
               </div>
               {previewMode === 'unreal' && (
                 <>

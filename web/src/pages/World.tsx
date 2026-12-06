@@ -603,7 +603,7 @@ export default function World({ params }: PageProps) {
                   className="flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[11px] text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-50"
                   title={t('ส่งแมพหลาย cell ไปเปิดใน Unreal Engine 5.4 จริง', 'Export multi-cell map and open in Unreal Engine 5.4')}
                 >
-                  <Layers className="size-3" /> {ueBusy ? t('กำลังทำงาน...', 'Working...') : t('เปิดใน UE 5.4', 'Open in UE 5.4')}
+                  <Layers className="size-3" /> {ueBusy ? t('กำลังทำงาน...', 'Working...') : t('เปิดใน UE 5.4 (ทดลอง)', 'Open in UE 5.4 (Experimental)')}
                 </button>
               )}
               {ueMsg && (
