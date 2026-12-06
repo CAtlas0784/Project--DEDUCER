@@ -205,3 +205,23 @@
 | 2026-12-06 | DynamicMaterialParameters (Claude) | `M_FX_BaseNew` เก็บ `CachedExpressionData.DynamicParameterNames` = `AddColorOffsetU, AddColorOffsetV, PositionUMove, PositionVMove` (Parameter0 X/Y/Z/W) ไว้หลัง cook เพิ่ม: Reader ดึง curve/constant ต่อช่องเป็น `DynamicParam{i}.{X..W}`, `FxBaseNewParams.DynamicParameterNames`, `vfxSim` ส่ง d0..d3 ต่อ particle, `aDynamicParam` → shader บวกเข้า AddColor UV offset ตามชื่อช่อง (ไม่ hard-code index) test `NiagaraVfxReader_extracts_dynamic_material_parameters_and_channel_names` ผ่าน | ภาพ A/B ใน `docs/vfx-proof-dynamic-param-before-after.png`: Dash ต่างกันจริงแต่น้อย (t=0.15s เปลี่ยน 3% ของพิกเซล, หลัง 0.35s effect จางหมดแล้ว) **ยังไม่ทำ**: Z/W `PositionUMove/VMove` ส่งค่าไปแล้วแต่ยังไม่ใช้ เพราะไม่รู้ว่าขยับ texture หรือ vertex ต้องเทียบกับคลิปก่อน, Parameter1..3 ยังไม่ส่งเข้า shader |
 | 2026-12-06 | เป้าหมายผู้ใช้ | ต้องการ 2 โหมด: **Fast preview** ใน DEDUCER (เร็ว แต่ภาพใกล้เกม) และ **UE mode** (render ใน UE จริง) การ import เข้า UE Editor ไม่ได้ Niagara จริง (graph ถูก strip) UE mode ที่ถูกต้องคือ cooked runtime UE 5.4 ที่ mount pak ของเกม | Fast preview ทำต่อใน doc นี้ ส่วน UE mode ควรแยกเป็นงานต่างหาก |
 | | อ้างอิงภาพ | คลิป CBT2 ที่ผู้ใช้อัดไว้: https://youtu.be/PaCddpc61io ใช้เทียบ render และการโหลดฉาก | ใช้เป็น ground truth สำหรับขั้น 0 |
+
+---
+
+## สถานะตามรายการของ GPT (วัดจากข้อมูลจริง 2026-12-06)
+
+สุ่ม NS 917 ตัวจากทั้งหมด 12,827 ตัว (ได้ NiagaraSystem 912 ตัว) แล้วนับว่าแต่ละหัวข้อมีผลกับ effect กี่ %:
+
+| หัวข้อ (GPT) | ระบบที่เกี่ยวข้อง | สถานะ | ข้อสรุป |
+|---|---|---|---|
+| CPUSim VectorVM | **84.1%** (classic CPU emitter 2,477 ตัว และ**ทุกตัวมี ByteCode**) | ยังไม่ execute | **ช่องว่างใหญ่ที่สุด** effect ส่วนใหญ่ของเกมยังเป็นการประมาณ ต้องทำ VectorVM interpreter |
+| GPUComputeSim | 22.0% (317 emitter) | ประมาณค่า | ไม่มี bytecode (เป็น HLSL) ใช้ได้แค่ข้อมูลที่อ่านได้ (curve/material) หรือ UE mode |
+| Stateless (ข้อมูลครบ) | 27.9% (757 emitter) | รองรับแล้ว | อ่านค่าได้ครบ |
+| Niagara Fluids / Grid | **0%** (ไม่พบ Grid2D/3D/Rasterization DI เลย) | N/A | เกมนี้ไม่ได้ใช้ ไม่ต้องทำ |
+| Event Receivers | **0.4%** (4 ระบบ / 8 emitter) | ยังไม่รองรับ | ผลกระทบต่ำมาก เลื่อนไปทีหลัง |
+| Custom HLSL | วัดตรงไม่ได้ | — | ใน CPU emitter custom HLSL ถูก compile ลง bytecode อยู่แล้ว → แก้พร้อม VectorVM, ส่วน GPU อยู่ในหัวข้อ GPU |
+| Collision / Mesh sampling | 2.3% / 3.2% | ยังไม่รองรับ | ผลกระทบต่ำ |
+| UE 5.4 Live | — | BLOCKED | เป็นงานแยก (cooked runtime mount pak) |
+| In-game Visual Comparison | — | ทำได้แล้ว | ใช้ `Deducer.exe --selftest` + คลิป CBT2 (เช่น Cut012 "Bow." ที่ 4:30–5:58) |
+
+Data interface ที่ใช้มากที่สุด: Curve ×9,063, ColorCurve ×1,648, SpriteRendererInfo ×550, **VectorField ×468**, Vector2DCurve ×301, VectorCurve ×218, Camera ×129
