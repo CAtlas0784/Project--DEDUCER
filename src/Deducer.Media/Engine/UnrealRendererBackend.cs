@@ -178,11 +178,13 @@ public sealed class UnrealRendererBackend : IRendererBackend
         }
 
         var cmdExe = Path.Combine(ueDir, "Engine", "Binaries", "Win64", "UnrealEditor-Cmd.exe");
-        var timeoutSec = Math.Clamp(_timeoutSecondsProvider?.Invoke() ?? 240, 30, 1800);
+        var timeoutSec = Math.Clamp(_timeoutSecondsProvider?.Invoke() ?? 240, 30, 3600);
+        var pyPath = scriptPath.Replace('\\', '/');
+        var manifestSlash = manifestPath.Replace('\\', '/');
         var args = new[]
         {
             uproject,
-            $"-ExecutePythonScript={scriptPath.Replace('\\', '/')}",
+            $"-ExecCmds=py import os; os.environ['DEDUCER_UE54_MANIFEST']='{manifestSlash}'; os.environ['DEDUCER_UE54_DEFER_CAPTURE']='1'; os.environ['DEDUCER_UE54_IMPORT_BATCH_LIMIT']='55'; __file__='{pyPath}'; exec(open('{pyPath}').read())",
             "-unattended",
             "-nop4",
             "-nosplash",
@@ -192,68 +194,108 @@ public sealed class UnrealRendererBackend : IRendererBackend
         string? framesDir = null;
         var framesRendered = 0;
         var videoFps = 0f;
+        var masterMaterialsRebuilt = false;
+        var importBatchIncomplete = false;
         var reportWarnings = new List<string>();
-        foreach (var repPath in new[] { Path.Combine(request.OutputDirectory, "ue54_capture_report.json"), Path.Combine(bundleDir, "ue54_capture_report.json") })
+
+        void ReadCaptureReport()
         {
-            if (!File.Exists(repPath)) continue;
-            try
+            savedLevelPath = null;
+            framesDir = null;
+            framesRendered = 0;
+            videoFps = 0f;
+            masterMaterialsRebuilt = false;
+            importBatchIncomplete = false;
+            reportWarnings.Clear();
+            foreach (var repPath in new[] { Path.Combine(request.OutputDirectory, "ue54_capture_report.json"), Path.Combine(bundleDir, "ue54_capture_report.json") })
             {
-                using var doc = JsonDocument.Parse(File.ReadAllText(repPath));
-                if (doc.RootElement.TryGetProperty("savedLevelPath", out var sl))
-                    savedLevelPath = sl.GetString();
-                if (doc.RootElement.TryGetProperty("capture", out var cap))
+                if (!File.Exists(repPath)) continue;
+                try
                 {
-                    if (cap.TryGetProperty("framesDir", out var fd)) framesDir = fd.GetString();
-                    if (cap.TryGetProperty("framesRendered", out var fr) && fr.TryGetInt32(out var frVal)) framesRendered = frVal;
-                    if (cap.TryGetProperty("fps", out var fp) && fp.TryGetSingle(out var fpVal)) videoFps = fpVal;
-                    if (cap.TryGetProperty("warnings", out var ws))
-                        foreach (var w in ws.EnumerateArray())
-                            if (w.GetString() is { Length: > 0 } wStr) reportWarnings.Add(wStr);
+                    using var doc = JsonDocument.Parse(File.ReadAllText(repPath));
+                    if (doc.RootElement.TryGetProperty("savedLevelPath", out var sl))
+                        savedLevelPath = sl.GetString();
+                    if (doc.RootElement.TryGetProperty("masterMaterialsRebuilt", out var mmr) && mmr.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                        masterMaterialsRebuilt = mmr.GetBoolean();
+                    if (doc.RootElement.TryGetProperty("importBatchIncomplete", out var ibi) && ibi.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                        importBatchIncomplete = ibi.GetBoolean();
+                    if (doc.RootElement.TryGetProperty("capture", out var cap))
+                    {
+                        if (cap.TryGetProperty("framesDir", out var fd)) framesDir = fd.GetString();
+                        if (cap.TryGetProperty("framesRendered", out var fr) && fr.TryGetInt32(out var frVal)) framesRendered = frVal;
+                        if (cap.TryGetProperty("fps", out var fp) && fp.TryGetSingle(out var fpVal)) videoFps = fpVal;
+                        if (cap.TryGetProperty("warnings", out var ws))
+                            foreach (var w in ws.EnumerateArray())
+                                if (w.GetString() is { Length: > 0 } wStr) reportWarnings.Add(wStr);
+                    }
+                    break;
                 }
-                break;
+                catch { }
             }
-            catch { }
+        }
+
+        ReadCaptureReport();
+        var batchPass = 0;
+        while (run.ExitCode == 0 && !run.TimedOut && importBatchIncomplete && batchPass < 15)
+        {
+            batchPass++;
+            run = await _host.RunAsync(cmdExe, args, bundleDir, TimeSpan.FromSeconds(timeoutSec), ct);
+            ReadCaptureReport();
+        }
+        if (run.ExitCode == 0 && !run.TimedOut && masterMaterialsRebuilt && framesRendered == 0 && !renderVideo)
+        {
+            // First pass compiled newly created Master Materials into DDC on exit; re-run once so renders use warm shaders.
+            run = await _host.RunAsync(cmdExe, args, bundleDir, TimeSpan.FromSeconds(timeoutSec), ct);
+            ReadCaptureReport();
         }
 
         string? finalVideoPath = null;
         if (renderVideo && framesRendered > 0 && !string.IsNullOrWhiteSpace(framesDir) && Directory.Exists(framesDir))
         {
-            var encodePy = Path.Combine(bundleDir, "encode_mp4.py");
-            File.WriteAllText(encodePy, $$"""
-                import cv2, glob, os, sys
-                frames_dir = sys.argv[1]
-                out_mp4 = sys.argv[2]
-                fps = float(sys.argv[3])
-                files = sorted(glob.glob(os.path.join(frames_dir, "frame_*.png")))
-                if not files:
-                    sys.exit(2)
-                img0 = cv2.imread(files[0])
-                h, w = img0.shape[:2]
-                vw = None
-                for codec in ("avc1", "mp4v"):
-                    cand = cv2.VideoWriter(out_mp4, cv2.VideoWriter_fourcc(*codec), fps, (w, h))
-                    if cand.isOpened():
-                        vw = cand
-                        break
-                    cand.release()
-                if vw is None:
-                    sys.exit(3)
-                for f in files:
-                    im = cv2.imread(f)
-                    if im is not None:
-                        vw.write(im)
-                vw.release()
-                """, new UTF8Encoding(false));
-            var encRun = await _host.RunAsync(
-                "python",
-                [encodePy, framesDir, outputVideoPath, (videoFps > 0 ? videoFps : 30f).ToString(System.Globalization.CultureInfo.InvariantCulture)],
-                bundleDir,
-                TimeSpan.FromSeconds(120),
-                ct);
-            if (encRun.ExitCode == 0 && File.Exists(outputVideoPath) && new FileInfo(outputVideoPath).Length > 1024)
-                finalVideoPath = outputVideoPath;
+            var pythonExe = FindPythonExecutable();
+            if (pythonExe == null)
+            {
+                reportWarnings.Add("python.exe not found on PATH; skipped MP4 muxing.");
+            }
             else
-                reportWarnings.Add($"MP4 encode warning (exit={encRun.ExitCode}): {encRun.Stderr}".Trim());
+            {
+                var encodePy = Path.Combine(bundleDir, "encode_mp4.py");
+                File.WriteAllText(encodePy, $$"""
+                    import cv2, glob, os, sys
+                    frames_dir = sys.argv[1]
+                    out_mp4 = sys.argv[2]
+                    fps = float(sys.argv[3])
+                    files = sorted(glob.glob(os.path.join(frames_dir, "frame_*.png")) + glob.glob(os.path.join(frames_dir, "frame_*.jpg")), key=lambda p: os.path.basename(p))
+                    if not files:
+                        sys.exit(2)
+                    img0 = cv2.imread(files[0])
+                    h, w = img0.shape[:2]
+                    vw = None
+                    for codec in ("avc1", "mp4v"):
+                        cand = cv2.VideoWriter(out_mp4, cv2.VideoWriter_fourcc(*codec), fps, (w, h))
+                        if cand.isOpened():
+                            vw = cand
+                            break
+                        cand.release()
+                    if vw is None:
+                        sys.exit(3)
+                    for f in files:
+                        im = cv2.imread(f)
+                        if im is not None:
+                            vw.write(im)
+                    vw.release()
+                    """, new UTF8Encoding(false));
+                var encRun = await _host.RunAsync(
+                    pythonExe,
+                    [encodePy, framesDir, outputVideoPath, (videoFps > 0 ? videoFps : 30f).ToString(System.Globalization.CultureInfo.InvariantCulture)],
+                    bundleDir,
+                    TimeSpan.FromSeconds(600),
+                    ct);
+                if (encRun.ExitCode == 0 && File.Exists(outputVideoPath) && new FileInfo(outputVideoPath).Length > 1024)
+                    finalVideoPath = outputVideoPath;
+                else
+                    reportWarnings.Add($"MP4 encode warning (exit={encRun.ExitCode}): {encRun.Stderr}".Trim());
+            }
         }
 
         var imageExists = File.Exists(request.OutputImagePath) && new FileInfo(request.OutputImagePath).Length > 1024;
@@ -319,6 +361,27 @@ public sealed class UnrealRendererBackend : IRendererBackend
         {
             var p = Path.Combine(repoRoot, "unreal_poc", "DeducerUe54Poc", "DeducerUe54Poc.uproject");
             if (File.Exists(p)) return p;
+        }
+        return null;
+    }
+
+    private static string? FindPythonExecutable()
+    {
+        var pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
+        foreach (var dir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+        {
+            var cand = Path.Combine(dir.Trim().Trim('"'), "python.exe");
+            if (File.Exists(cand)) return cand;
+        }
+        foreach (var fallback in new[]
+        {
+            @"C:\Python314\python.exe",
+            @"C:\Python313\python.exe",
+            @"C:\Python312\python.exe",
+            @"C:\Python311\python.exe",
+        })
+        {
+            if (File.Exists(fallback)) return fallback;
         }
         return null;
     }

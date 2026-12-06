@@ -1042,7 +1042,10 @@ public sealed class WorldSceneReader(Packages packages, MaterialReader materials
         return meshPath.StartsWith("/Engine/BasicShapes/", StringComparison.OrdinalIgnoreCase) ||
                meshPath.Contains("/Trigger/", StringComparison.OrdinalIgnoreCase) ||
                meshPath.Contains("_Trigger_", StringComparison.OrdinalIgnoreCase) ||
-               meshPath.Contains("/Collision/", StringComparison.OrdinalIgnoreCase);
+               meshPath.Contains("/Collision/", StringComparison.OrdinalIgnoreCase) ||
+               meshPath.Contains("/BlockMeshes/", StringComparison.OrdinalIgnoreCase) ||
+               meshPath.Contains("/OpenWorld_Test/", StringComparison.OrdinalIgnoreCase) ||
+               meshPath.Contains("SM_Ring01", StringComparison.OrdinalIgnoreCase);
     }
 
     private static string ContainerNameOf(GameFile gf)
@@ -1187,10 +1190,20 @@ public sealed class WorldSceneReader(Packages packages, MaterialReader materials
         ReadTag(obj, propName, tplCache)?.Tag?.GenericValue as FPackageIndex;
 
     private static FVector? ReadVector(UObject obj, string propName, Dictionary<string, UObject?> tplCache) =>
-        ReadTag(obj, propName, tplCache)?.Tag?.GenericValue is FVector v ? v : null;
+        ReadTag(obj, propName, tplCache)?.Tag?.GenericValue switch
+        {
+            FVector v => v,
+            FScriptStruct { StructType: FVector sv } => sv,
+            _ => null,
+        };
 
     private static FRotator? ReadRotator(UObject obj, string propName, Dictionary<string, UObject?> tplCache) =>
-        ReadTag(obj, propName, tplCache)?.Tag?.GenericValue is FRotator r ? r : null;
+        ReadTag(obj, propName, tplCache)?.Tag?.GenericValue switch
+        {
+            FRotator r => r,
+            FScriptStruct { StructType: FRotator sr } => sr,
+            _ => null,
+        };
 
     private static FPropertyTag? ReadTag(UObject obj, string propName, Dictionary<string, UObject?> tplCache)
     {

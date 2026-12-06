@@ -29,3 +29,8 @@ smoke/
 # Python bytecode caches
 __pycache__/
 *.pyc
+
+# Unreal project: imported game assets and engine build/run output
+unreal_poc/DeducerUe54Poc/Content/
+unreal_poc/DeducerUe54Poc/Intermediate/
+unreal_poc/DeducerUe54Poc/Saved/
