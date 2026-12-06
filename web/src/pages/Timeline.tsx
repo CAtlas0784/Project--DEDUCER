@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { AudioLines, Eye, EyeOff, Globe, Loader2, Lock, Mic, Music, Maximize2, Minimize2, Pause, Play, Redo2, SkipBack, Sparkles, Undo2, Video, Volume2, VolumeX } from 'lucide-react'
-import { Vector3 } from 'three'
+import { Vector3, type Camera } from 'three'
 import type { PageProps } from '@/App'
 import { get, send, url, type CueSheet, type Section, type Sequence, type SequenceEnvironmentInfo } from '@/lib/api'
 import { go, useDebounced, usePaged } from '@/lib/hooks'
@@ -20,6 +20,7 @@ import { Viewport } from '@/viewer/viewport'
 import { levelKey, WorldSceneStreamer, type WorldStreamStats } from '@/viewer/world'
 import { levelStateAt, type StoryLevels } from '@/viewer/storyLevels'
 import { MapLightRig } from '@/viewer/mapLights'
+import { warmUp, warmUpTimes, type WarmUpProgress } from '@/viewer/warmup'
 
 type Snapshot = { time: number; hidden: string[] }
 type TimelineSound = { voice: number; sound: number; music: number; locked: number }
@@ -115,6 +116,13 @@ export default function Timeline({ params }: PageProps) {
   /** The map's own lights; `mapLit` once a map with lights has loaded them. */
   const mapLightsRef = useRef<MapLightRig | null>(null)
   const [mapLit, setMapLit] = useState(false)
+  /** The map's lights have been read (or there are none): the scene's light set is final. */
+  const [lightsReady, setLightsReady] = useState(false)
+  /** Puts the scene in its state at a time and returns the camera; set once the player is ready. */
+  const applyTimeRef = useRef<((time: number) => Camera) | null>(null)
+  /** Shader warm-up before playing; null when done or not started. */
+  const [warming, setWarming] = useState<WarmUpProgress | null>(null)
+  const warmingRef = useRef(false)
   /** Per level (`levelKey`), the first time the sequence shows one of its possessed actors there. */
   const possessedLevelsRef = useRef<Map<string, number>>(new Map())
   const envTexturesRef = useRef<TextureStore | null>(null)
@@ -248,13 +256,54 @@ export default function Timeline({ params }: PageProps) {
     if (!showEnv || !effectiveEnvMap || !overview || envLoading) return
     const abort = new AbortController()
     const rig = (mapLightsRef.current ??= new MapLightRig())
-    void rig.load(effectiveEnvMap, overview, abort.signal).then(() => {
+    setLightsReady(false)
+    void rig.load(effectiveEnvMap, overview, abort.signal).finally(() => {
       if (abort.signal.aborted) return
       setMapLit(rig.count > 0)
+      setLightsReady(true)
       evalDirty.current = true
     })
     return () => abort.abort()
   }, [showEnv, effectiveEnvMap, envLoading])
+
+  // Shader warm-up: once the sequence, the map and its lights are in, visit every shot off screen.
+  // Wait for the final light set: a program compiled under other lights is a different program.
+  const warmReady = !!player && (!showEnv || (!envLoading && lightsReady))
+  const warmKey = warmReady ? `${path}|${showEnv ? effectiveEnvMap : ''}|${mapLit}` : ''
+  useEffect(() => {
+    const v = viewport.current
+    if (!warmKey || !player || !v || !applyTimeRef.current) return
+    const c = clockRef.current
+    const root = player.root
+    if (!root) return
+    const abort = new AbortController()
+    const resume = c.time, wasPlaying = c.playing
+    c.playing = false
+    warmingRef.current = true
+    setWarming({ done: 0, total: 1 })
+    const sections = [...root.shots.map((s) => s.section), ...root.cuts]
+    const times = warmUpTimes(sections, root.sequence.start, root.sequence.end)
+    const canvas = v.renderer.domElement
+    canvas.style.visibility = 'hidden'
+    void warmUp(v.renderer, v.scene, times, (t) => {
+      const camera = applyTimeRef.current!(t)
+      v.activeCamera = c.gameCamera ? player.camera : null
+      return camera
+    }, () => v.renderNow(), setWarming, abort.signal)
+      .catch(() => {})
+      .finally(() => {
+        canvas.style.visibility = ''
+        warmingRef.current = false
+        setWarming(null)
+        if (abort.signal.aborted) return
+        c.time = resume
+        c.playing = wasPlaying
+        evalDirty.current = true
+      })
+    return () => abort.abort()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [warmKey])
+
 
   useEffect(() => {
     const streamer = envStreamerRef.current
@@ -324,6 +373,18 @@ export default function Timeline({ params }: PageProps) {
         let lastTime = c.time
         let lastCam = Boolean(p.camera)
         evalDirty.current = false
+        const applyTime = (time: number) => {
+          // The last section ends at `end`, so stay just inside it.
+          const levels = storyLevelsRef.current ? levelStateAt(storyLevelsRef.current, possessedLevelsRef.current, time) : null
+          p.storyHiddenLevels = new Set(levels ? [...levels].filter(([, shown]) => !shown).map(([key]) => key) : [])
+          p.evaluate(Math.min(time, sequence.end - 1e-4), v.activeCamera ?? v.camera)
+          const camera = (c.gameCamera && p.camera) || v.camera
+          if (levels) envStreamerRef.current?.setLevelShown(levels)
+          if (mapLightsRef.current?.group.parent) mapLightsRef.current.update(camera, envStreamerRef.current?.hiddenLevels ?? new Set(), p.mapActorShown)
+          envStreamerRef.current?.driveActorVisibility(p.mapActorShown)
+          return camera
+        }
+        applyTimeRef.current = applyTime
         v.onFrame = (delta) => {
           let stopped = false
           if (c.playing) {
@@ -335,13 +396,7 @@ export default function Timeline({ params }: PageProps) {
             }
           }
           if (c.playing || stopped || evalDirty.current || c.time !== lastTime) {
-            // The last section ends at `end`, so stay just inside it.
-            const levels = storyLevelsRef.current ? levelStateAt(storyLevelsRef.current, possessedLevelsRef.current, c.time) : null
-            p.storyHiddenLevels = new Set(levels ? [...levels].filter(([, shown]) => !shown).map(([key]) => key) : [])
-            p.evaluate(Math.min(c.time, sequence.end - 1e-4), v.activeCamera ?? v.camera)
-            if (levels) envStreamerRef.current?.setLevelShown(levels)
-            if (mapLightsRef.current?.group.parent) mapLightsRef.current.update(v.activeCamera ?? v.camera, envStreamerRef.current?.hiddenLevels ?? new Set(), p.mapActorShown)
-            envStreamerRef.current?.driveActorVisibility(p.mapActorShown)
+            applyTime(c.time)
             lastTime = c.time
             evalDirty.current = false
             if (clockTextRef.current) clockTextRef.current.textContent = `${clock(c.time)} / ${clock(sequence.end)} · ${Math.round(c.time * sequence.fps)}`
@@ -511,6 +566,7 @@ export default function Timeline({ params }: PageProps) {
     }
   }
   const play = () => {
+    if (warmingRef.current) return
     audio.current?.resume()
     if (root && !c.playing && c.time >= root.sequence.end) c.time = root.sequence.start
     c.playing = !c.playing
@@ -523,6 +579,11 @@ export default function Timeline({ params }: PageProps) {
         <div className="relative min-h-0 flex-[3] overflow-hidden rounded-xl bg-card">
           <div ref={host} className="absolute inset-0" />
           {player && <Subtitle audio={audio.current} clock={c} listeners={clockListeners.current} />}
+          {warming && (
+            <div className="pointer-events-none absolute left-1/2 top-3 -translate-x-1/2 rounded-md bg-black/70 px-3 py-1.5 text-xs text-neutral-200">
+              {t('กำลังเตรียมเชดเดอร์', 'Preparing shaders')} {Math.round((warming.done / Math.max(1, warming.total)) * 100)}%
+            </div>
+          )}
           {player && viewport.current && <CameraBar nav={viewport.current.nav} lock={lock} options={options} onLock={lockTo} onFocus={focus} first={first} />}
           {!path && <div className="pointer-events-none absolute inset-0"><Note>{t('เลือกไทม์ไลน์ทางซ้าย', 'Pick a timeline on the left')}</Note></div>}
           {state.progress && <div className="absolute inset-0 flex flex-col items-center justify-center bg-card/80"><div className="h-8"><Spinner /></div><span className="pt-8 font-mono text-neutral-500">{state.progress.join(' / ')}</span></div>}

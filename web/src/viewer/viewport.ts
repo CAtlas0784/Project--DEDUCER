@@ -215,6 +215,9 @@ export class Viewport {
     this.syncComposerSize(w, h)
   }
 
+  /** Draws one frame now through the same path as the render loop (canvas or bloom composer). */
+  renderNow() { this.render() }
+
   private render() {
     if (!this.activeCamera) this.orbit.update()
     this.updateSkeleton()
