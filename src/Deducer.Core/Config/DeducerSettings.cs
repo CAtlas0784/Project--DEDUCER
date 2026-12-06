@@ -46,7 +46,14 @@ public sealed record SettingsView(
     bool AutoProcessOnLaunch = true,
     bool AutoExtractAllOnLaunch = false,
     int MaxConcurrency = 0,
-    string AudioDecoder = "");
+    string AudioDecoder = "",
+    string UnrealEnginePath = "",
+    string UnrealProjectPath = "",
+    string PreferredRenderer = "",
+    int DefaultRenderWidth = 1280,
+    int DefaultRenderHeight = 720,
+    int DefaultRenderSamples = 24,
+    int RenderTimeoutSeconds = 240);
 
 public sealed record SettingsUpdate(
     string? Language = null,
@@ -56,7 +63,14 @@ public sealed record SettingsUpdate(
     bool? AutoProcessOnLaunch = null,
     bool? AutoExtractAllOnLaunch = null,
     int? MaxConcurrency = null,
-    string? AudioDecoder = null);
+    string? AudioDecoder = null,
+    string? UnrealEnginePath = null,
+    string? UnrealProjectPath = null,
+    string? PreferredRenderer = null,
+    int? DefaultRenderWidth = null,
+    int? DefaultRenderHeight = null,
+    int? DefaultRenderSamples = null,
+    int? RenderTimeoutSeconds = null);
 
 /// <summary>What the first-run screen shows. The key itself is never sent back, only whether one is set.</summary>
 public sealed record SetupView(string GameDir, bool GameFound, bool KeySet, string KeyFrom, string AudioDecoder, bool DecoderFound);
@@ -91,6 +105,13 @@ public sealed class DeducerSettings
     public int MaxConcurrency { get; private set; }
     /// <summary>vgmstream-cli, for game audio. Null when none is set up; only sound stops working then.</summary>
     public string? AudioDecoder { get; private set; }
+    public string UnrealEnginePath { get; private set; } = "";
+    public string UnrealProjectPath { get; private set; } = "";
+    public string PreferredRenderer { get; private set; } = "";
+    public int DefaultRenderWidth { get; private set; } = 1280;
+    public int DefaultRenderHeight { get; private set; } = 720;
+    public int DefaultRenderSamples { get; private set; } = 24;
+    public int RenderTimeoutSeconds { get; private set; } = 240;
     public string? KeyFromPath { get; private set; }
     internal ArchiveKey? KeyOrNull { get; private set; }
     internal ArchiveKey Key => KeyOrNull!;
@@ -145,6 +166,13 @@ public sealed class DeducerSettings
         }
         if (keyText != null) s.KeyOrNull = ArchiveKey.Parse(keyText);
         s.AudioDecoder = FindDecoder(Text(json, "audio_decoder"), keyFrom);
+        s.UnrealEnginePath = Text(json, "unreal_engine_path") ?? "";
+        s.UnrealProjectPath = Text(json, "unreal_project_path") ?? "";
+        s.PreferredRenderer = Text(json, "preferred_renderer") ?? "";
+        s.DefaultRenderWidth = Math.Clamp(Int(json, "default_render_width", 1280), 320, 3840);
+        s.DefaultRenderHeight = Math.Clamp(Int(json, "default_render_height", 720), 240, 2160);
+        s.DefaultRenderSamples = Math.Clamp(Int(json, "default_render_samples", 24), 4, 256);
+        s.RenderTimeoutSeconds = Math.Clamp(Int(json, "render_timeout_seconds", 240), 30, 1800);
         return s;
     }
 
@@ -182,7 +210,11 @@ public sealed class DeducerSettings
         File.WriteAllText(settings._file, json.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
     }
 
-    public SettingsView View() => new(Language, OutputDir, CacheDir, FolderSize(CacheDir), GameDir, AutoProcessOnLaunch, AutoExtractAllOnLaunch, MaxConcurrency, AudioDecoder ?? "");
+    public SettingsView View() => new(
+        Language, OutputDir, CacheDir, FolderSize(CacheDir), GameDir,
+        AutoProcessOnLaunch, AutoExtractAllOnLaunch, MaxConcurrency, AudioDecoder ?? "",
+        UnrealEnginePath, UnrealProjectPath, PreferredRenderer,
+        DefaultRenderWidth, DefaultRenderHeight, DefaultRenderSamples, RenderTimeoutSeconds);
 
     /// <summary>Changes the user-facing settings and keeps every other value in the file as it is.</summary>
     public SettingsView Update(SettingsUpdate change)
@@ -226,6 +258,14 @@ public sealed class DeducerSettings
             json["audio_decoder"] = decoder;
         }
 
+        if (change.UnrealEnginePath != null) UnrealEnginePath = change.UnrealEnginePath.Trim().Trim('"');
+        if (change.UnrealProjectPath != null) UnrealProjectPath = change.UnrealProjectPath.Trim().Trim('"');
+        if (change.PreferredRenderer != null) PreferredRenderer = change.PreferredRenderer.Trim();
+        if (change.DefaultRenderWidth.HasValue) DefaultRenderWidth = Math.Clamp(change.DefaultRenderWidth.Value, 320, 3840);
+        if (change.DefaultRenderHeight.HasValue) DefaultRenderHeight = Math.Clamp(change.DefaultRenderHeight.Value, 240, 2160);
+        if (change.DefaultRenderSamples.HasValue) DefaultRenderSamples = Math.Clamp(change.DefaultRenderSamples.Value, 4, 256);
+        if (change.RenderTimeoutSeconds.HasValue) RenderTimeoutSeconds = Math.Clamp(change.RenderTimeoutSeconds.Value, 30, 1800);
+
         if (change.Language != null) json["language"] = Language;
         if (change.OutputDir != null) json["output_dir"] = change.OutputDir;
         if (change.CacheDir != null) json["cache_dir"] = change.CacheDir;
@@ -233,6 +273,13 @@ public sealed class DeducerSettings
         if (change.AutoProcessOnLaunch.HasValue) json["auto_process_on_launch"] = AutoProcessOnLaunch;
         if (change.AutoExtractAllOnLaunch.HasValue) json["auto_extract_all_on_launch"] = AutoExtractAllOnLaunch;
         if (change.MaxConcurrency.HasValue) json["max_concurrency"] = MaxConcurrency;
+        if (change.UnrealEnginePath != null) json["unreal_engine_path"] = UnrealEnginePath;
+        if (change.UnrealProjectPath != null) json["unreal_project_path"] = UnrealProjectPath;
+        if (change.PreferredRenderer != null) json["preferred_renderer"] = PreferredRenderer;
+        if (change.DefaultRenderWidth.HasValue) json["default_render_width"] = DefaultRenderWidth;
+        if (change.DefaultRenderHeight.HasValue) json["default_render_height"] = DefaultRenderHeight;
+        if (change.DefaultRenderSamples.HasValue) json["default_render_samples"] = DefaultRenderSamples;
+        if (change.RenderTimeoutSeconds.HasValue) json["render_timeout_seconds"] = RenderTimeoutSeconds;
 
         Directory.CreateDirectory(Path.GetDirectoryName(_file)!);
         var tmp = $"{_file}.{Guid.NewGuid():N}.tmp";

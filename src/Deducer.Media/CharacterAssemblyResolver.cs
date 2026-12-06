@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using CUE4Parse.UE4.Assets.Exports;
+using CUE4Parse.UE4.Assets.Exports.Animation;
 using CUE4Parse.UE4.Assets.Exports.Material;
 using CUE4Parse.UE4.Assets.Exports.SkeletalMesh;
 using CUE4Parse.UE4.Assets.Exports.StaticMesh;
@@ -99,10 +100,11 @@ public static partial class CharacterAssemblyResolver
             cleanSkeletal.Add(m);
         }
 
-        // Base skeleton & bone set
+        // Base skeleton & bone set + socket set
         USkeletalMesh? rootSkelMesh = null;
         string? skeletonPath = null;
         var baseBones = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var baseSockets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         try
         {
             rootSkelMesh = packages.First<USkeletalMesh>(rootPath);
@@ -111,6 +113,33 @@ public static partial class CharacterAssemblyResolver
             {
                 foreach (var b in bones)
                     if (!string.IsNullOrEmpty(b.Name.Text)) baseBones.Add(b.Name.Text);
+            }
+            if (rootSkelMesh?.Sockets != null)
+            {
+                foreach (var s in rootSkelMesh.Sockets)
+                {
+                    var sock = s?.Load<USkeletalMeshSocket>();
+                    if (sock != null && !string.IsNullOrEmpty(sock.SocketName.Text))
+                    {
+                        baseSockets.Add(sock.SocketName.Text);
+                        if (sock.SocketName.Text.StartsWith("soc_", StringComparison.OrdinalIgnoreCase))
+                            baseSockets.Add(sock.SocketName.Text[4..]);
+                    }
+                }
+            }
+            var skelObj = rootSkelMesh?.Skeleton.Load<USkeleton>();
+            if (skelObj?.Sockets != null)
+            {
+                foreach (var s in skelObj.Sockets)
+                {
+                    var sock = s?.Load<USkeletalMeshSocket>();
+                    if (sock != null && !string.IsNullOrEmpty(sock.SocketName.Text))
+                    {
+                        baseSockets.Add(sock.SocketName.Text);
+                        if (sock.SocketName.Text.StartsWith("soc_", StringComparison.OrdinalIgnoreCase))
+                            baseSockets.Add(sock.SocketName.Text[4..]);
+                    }
+                }
             }
         }
         catch (Exception ex)
@@ -146,13 +175,16 @@ public static partial class CharacterAssemblyResolver
                     else if (fn.Contains("Pet", StringComparison.OrdinalIgnoreCase) || fn.Contains("Summon", StringComparison.OrdinalIgnoreCase)) role = "other";
                 }
                 if (discovered.ContainsKey(m)) continue;
-                if (role != "body" && (Folder(m).Equals(rootFolder, StringComparison.OrdinalIgnoreCase) || m.Contains("/Pet/", StringComparison.OrdinalIgnoreCase) || m.Contains("/Weapon/", StringComparison.OrdinalIgnoreCase)))
+                if (role != "body" && (Folder(m).Equals(rootFolder, StringComparison.OrdinalIgnoreCase) || m.Contains("/Pet/", StringComparison.OrdinalIgnoreCase) || m.Contains("/Weapon/", StringComparison.OrdinalIgnoreCase) || m.Contains("/Prop/", StringComparison.OrdinalIgnoreCase)))
                 {
                     var fn = Path.GetFileNameWithoutExtension(m);
-                    // Secondary hair (Hair02) starts inactive when Hat01 is active, and weapons/props in Weapon/ start inactive in rest pose.
-                    var isWeapon = m.Contains("/Weapon/", StringComparison.OrdinalIgnoreCase) || fn.Contains("Sword", StringComparison.OrdinalIgnoreCase) || fn.Contains("Revolver", StringComparison.OrdinalIgnoreCase);
+                    // Secondary hair (Hair02) starts inactive when Hat01 is active, and weapons/summons/props start inactive in rest pose.
+                    var isWeaponOrProp = m.Contains("/Weapon/", StringComparison.OrdinalIgnoreCase)
+                        || m.Contains("/Pet/", StringComparison.OrdinalIgnoreCase)
+                        || m.Contains("/Prop/", StringComparison.OrdinalIgnoreCase)
+                        || IsKnownPropOrWeaponName(fn);
                     var isSecondaryHair = role == "hair" && discovered.Values.Any(v => v.Role == "hair" && v.DefaultActive) && discovered.Values.Any(v => v.Role == "hat" && v.DefaultActive);
-                    discovered[m] = (role, "folder", !isWeapon && !isSecondaryHair && fn.StartsWith(charStem, StringComparison.OrdinalIgnoreCase), null);
+                    discovered[m] = (role, "folder", !isWeaponOrProp && !isSecondaryHair && fn.StartsWith(charStem, StringComparison.OrdinalIgnoreCase), null);
                 }
             }
         }
@@ -205,6 +237,40 @@ public static partial class CharacterAssemblyResolver
         // 3. Inspect Character Blueprints (BP_*_CharShow, BP_*) for additional meshes, sockets, visibility, and Niagara VFX
         InspectCharacterBlueprints(packages, charRoot, rootPath, blueprintsInspected, discovered, attachedVfx, warnings);
 
+        // Ensure at most one body, one face, one hat, and one hair (preferring Hair01 when Hat01 is present)
+        // are DefaultActive for hero/boss characters, preventing cross-variant or hat-clipping overlaps.
+        if (baseRole == "body")
+        {
+            foreach (var kv in discovered.Where(kv => kv.Value.Role == "body" && kv.Value.DefaultActive && !kv.Key.Equals(rootPath, StringComparison.OrdinalIgnoreCase)).ToArray())
+            {
+                var v = kv.Value;
+                discovered[kv.Key] = (v.Role, v.Source, false, v.Socket);
+            }
+
+            void KeepSingleActive(string role, Func<string, int>? scoreFn = null)
+            {
+                var active = discovered
+                    .Where(kv => kv.Value.Role == role && kv.Value.DefaultActive)
+                    .OrderByDescending(kv => scoreFn != null ? scoreFn(kv.Key) : 0)
+                    .ThenByDescending(kv => Folder(kv.Key).Equals(rootFolder, StringComparison.OrdinalIgnoreCase))
+                    .ThenBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
+                for (var i = 1; i < active.Length; i++)
+                {
+                    var k = active[i].Key;
+                    var v = active[i].Value;
+                    discovered[k] = (v.Role, v.Source, false, v.Socket);
+                }
+            }
+
+            KeepSingleActive("face");
+            KeepSingleActive("hat");
+            var hasActiveHat = discovered.Any(kv => kv.Value.Role == "hat" && kv.Value.DefaultActive);
+            KeepSingleActive("hair", k =>
+                (Path.GetFileNameWithoutExtension(k).Contains("Hair01", StringComparison.OrdinalIgnoreCase) ? 10 : 0) +
+                (hasActiveHat && Path.GetFileNameWithoutExtension(k).Contains("Hair02", StringComparison.OrdinalIgnoreCase) ? -10 : 0));
+        }
+
         // Also surface EffectRes/Char/<CharName> NiagaraSystems if present
         var charFolderName = ExtractHeroOrBossName(charRoot);
         if (!string.IsNullOrEmpty(charFolderName))
@@ -238,7 +304,7 @@ public static partial class CharacterAssemblyResolver
 
         foreach (var (compPath, meta) in discovered)
         {
-            if (meta.DefaultActive) renderedDefault++;
+            var effectiveActive = meta.DefaultActive;
             var state = packages.FilePath(compPath) != null ? "readable"
                 : packages.State(compPath) == PackageState.Locked ? "locked" : "notFound";
             var compWarnings = new List<string>();
@@ -265,8 +331,23 @@ public static partial class CharacterAssemblyResolver
                         {
                             boneCount = compBones.Length;
                             matchedBones = compBones.Count(b => baseBones.Contains(b.Name.Text));
+                            var hasValidSocket = !string.IsNullOrWhiteSpace(meta.Socket) &&
+                                (baseBones.Contains(meta.Socket) || baseSockets.Contains(meta.Socket));
                             if (baseBones.Count > 0 && matchedBones == 0 && meta.Socket == null)
                                 compWarnings.Add("No bone names matched root skeleton and no attach socket specified.");
+
+                            // Deactivate non-garment props/weapons (e.g. Warhead01, Donut01, Toast01, Stick01) that lack a valid socket
+                            // or are not full-body skinned garments when DefaultActive was true.
+                            if (effectiveActive && baseRole == "body" && meta.Role == "other")
+                            {
+                                var compFn = Path.GetFileNameWithoutExtension(compPath);
+                                var isFullSkinnedGarment = boneCount > 8 && matchedBones >= boneCount * 0.8f && !IsKnownPropOrWeaponName(compFn);
+                                if (!hasValidSocket && !isFullSkinnedGarment)
+                                {
+                                    effectiveActive = false;
+                                    compWarnings.Add("Deactivated by default: no valid AttachSocket on root skeleton.");
+                                }
+                            }
                         }
                         if (sk.Materials != null)
                         {
@@ -306,12 +387,13 @@ public static partial class CharacterAssemblyResolver
                 }
             }
 
+            if (effectiveActive) renderedDefault++;
             components.Add(new CharacterComponentDiag(
                 compPath,
                 Path.GetFileNameWithoutExtension(compPath),
                 meta.Role,
                 meta.Source,
-                meta.DefaultActive,
+                effectiveActive,
                 state,
                 meta.Socket,
                 lodCount,
@@ -385,15 +467,24 @@ public static partial class CharacterAssemblyResolver
         List<string> warnings)
     {
         var heroName = ExtractHeroOrBossName(charRoot);
+        var rootFn = Path.GetFileNameWithoutExtension(rootPath);
+        var variantStem = rootFn.StartsWith("SK_", StringComparison.OrdinalIgnoreCase) ? rootFn[3..] : rootFn;
+        var cutIdx = variantStem.IndexOf("_C_", StringComparison.OrdinalIgnoreCase);
+        if (cutIdx < 0) cutIdx = variantStem.IndexOf("_U_", StringComparison.OrdinalIgnoreCase);
+        if (cutIdx > 0) variantStem = variantStem[..cutIdx];
+
         var bpCandidates = packages.Provider.Files.Values
             .Where(f => f.Extension.Equals("uasset", StringComparison.OrdinalIgnoreCase) &&
                         f.NameWithoutExtension.StartsWith("BP_", StringComparison.OrdinalIgnoreCase) &&
+                        !f.NameWithoutExtension.Contains("Hair02", StringComparison.OrdinalIgnoreCase) &&
                         (f.Path.StartsWith(charRoot, StringComparison.OrdinalIgnoreCase) ||
-                         (!string.IsNullOrEmpty(heroName) &&
-                          f.Path.Contains("/Templete_BP_Res/Char/", StringComparison.OrdinalIgnoreCase) &&
-                          f.NameWithoutExtension.Contains(heroName, StringComparison.OrdinalIgnoreCase))))
+                         (!string.IsNullOrEmpty(variantStem) &&
+                          (f.NameWithoutExtension.Equals($"BP_{variantStem}", StringComparison.OrdinalIgnoreCase) ||
+                           f.NameWithoutExtension.StartsWith($"BP_{variantStem}_", StringComparison.OrdinalIgnoreCase)) &&
+                          f.Path.Contains("/Templete_BP_Res/Char/", StringComparison.OrdinalIgnoreCase))))
             .OrderByDescending(f => f.NameWithoutExtension.Contains("CharShow", StringComparison.OrdinalIgnoreCase))
-            .Take(4)
+            .ThenBy(f => f.NameWithoutExtension.Length)
+            .Take(3)
             .ToArray();
 
         foreach (var bp in bpCandidates)
@@ -452,9 +543,14 @@ public static partial class CharacterAssemblyResolver
                     else
                     {
                         var role = CharacterRules.Role(meshFile);
-                        if (role == "other" && meshFile.Contains("Hair", StringComparison.OrdinalIgnoreCase)) role = "hair";
-                        // Never auto-activate a second Body mesh (e.g. State01_Body01) alongside the selected root Body.
-                        var active = isActive && (role != "body" || meshFile.Equals(rootPath, StringComparison.OrdinalIgnoreCase));
+                        var fnMesh = Path.GetFileNameWithoutExtension(meshFile);
+                        if (role == "other" && fnMesh.Contains("Hair", StringComparison.OrdinalIgnoreCase)) role = "hair";
+                        else if (role == "other" && fnMesh.Contains("Face", StringComparison.OrdinalIgnoreCase)) role = "face";
+                        else if (role == "other" && fnMesh.Contains("Hat", StringComparison.OrdinalIgnoreCase)) role = "hat";
+                        // Never auto-activate a second Body or Face mesh (e.g. State01_Body01 or U_Face01 alongside C_Face01).
+                        var hasActiveBody = role == "body" && !meshFile.Equals(rootPath, StringComparison.OrdinalIgnoreCase);
+                        var hasActiveFace = role == "face" && discovered.Values.Any(v => v.Role == "face" && v.DefaultActive);
+                        var active = isActive && !hasActiveBody && !hasActiveFace;
                         discovered[meshFile] = (role, "blueprint", active, socket);
                     }
                 }
@@ -512,6 +608,36 @@ public static partial class CharacterAssemblyResolver
         "hat" => "hat",
         _ => "other",
     };
+
+    private static bool IsKnownPropOrWeaponName(string fn) =>
+        fn.Contains("Sword", StringComparison.OrdinalIgnoreCase)
+        || fn.Contains("Revolver", StringComparison.OrdinalIgnoreCase)
+        || fn.Contains("Owl", StringComparison.OrdinalIgnoreCase)
+        || fn.Contains("Pet", StringComparison.OrdinalIgnoreCase)
+        || fn.Contains("Balloon", StringComparison.OrdinalIgnoreCase)
+        || fn.Contains("Summon", StringComparison.OrdinalIgnoreCase)
+        || fn.Contains("Hammer", StringComparison.OrdinalIgnoreCase)
+        || fn.Contains("Whip", StringComparison.OrdinalIgnoreCase)
+        || fn.Contains("BattleAxe", StringComparison.OrdinalIgnoreCase)
+        || fn.Contains("Suitcase", StringComparison.OrdinalIgnoreCase)
+        || fn.Contains("Warhead", StringComparison.OrdinalIgnoreCase)
+        || fn.Contains("Donut", StringComparison.OrdinalIgnoreCase)
+        || fn.Contains("Toast", StringComparison.OrdinalIgnoreCase)
+        || fn.Contains("Stick", StringComparison.OrdinalIgnoreCase)
+        || fn.Contains("Pistol", StringComparison.OrdinalIgnoreCase)
+        || fn.Contains("Rifle", StringComparison.OrdinalIgnoreCase)
+        || fn.Contains("Flamethrower", StringComparison.OrdinalIgnoreCase)
+        || fn.Contains("Bucket", StringComparison.OrdinalIgnoreCase)
+        || fn.Contains("Grenade", StringComparison.OrdinalIgnoreCase)
+        || fn.Contains("Bomb", StringComparison.OrdinalIgnoreCase)
+        || fn.Contains("Dagger", StringComparison.OrdinalIgnoreCase)
+        || fn.Contains("Staff", StringComparison.OrdinalIgnoreCase)
+        || fn.Contains("Spear", StringComparison.OrdinalIgnoreCase)
+        || fn.Contains("Shield", StringComparison.OrdinalIgnoreCase)
+        || fn.Contains("Umbrella", StringComparison.OrdinalIgnoreCase)
+        || fn.Contains("Cane", StringComparison.OrdinalIgnoreCase)
+        || fn.Contains("Cup", StringComparison.OrdinalIgnoreCase)
+        || fn.Contains("Book", StringComparison.OrdinalIgnoreCase);
 
     private static string? ExtractFirstDigits(string s)
     {

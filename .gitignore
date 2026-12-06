@@ -25,3 +25,7 @@ dist/
 package/
 out/
 smoke/
+
+# Python bytecode caches
+__pycache__/
+*.pyc

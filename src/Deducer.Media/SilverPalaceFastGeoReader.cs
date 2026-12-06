@@ -26,7 +26,8 @@ public sealed record FastGeoMeshComponentItem(
     bool Visible,
     FPackageIndex StaticMesh,
     FPackageIndex[] OverrideMaterials,
-    IReadOnlyList<FTransform> InstanceTransforms);
+    IReadOnlyList<FTransform> InstanceTransforms,
+    float[]? CustomPrimitiveData = null);
 
 public sealed record FastGeoReadResult(
     IReadOnlyList<FastGeoMeshComponentItem> Components,
@@ -153,6 +154,16 @@ public static class SilverPalaceFastGeoReader
                         warnings.Add($"ISM {baseComp.ComponentName} invalid custom data array.");
                         break;
                     }
+                    float[]? instCustomData = null;
+                    if (custElem == 4 && custCount > 0 && custCount <= 64)
+                    {
+                        var vals = new float[Math.Min(custCount, 16)];
+                        var pos0 = fgAr.Position;
+                        for (var ci2 = 0; ci2 < vals.Length; ci2++)
+                            vals[ci2] = fgAr.Read<float>();
+                        fgAr.Position = pos0;
+                        instCustomData = vals;
+                    }
                     fgAr.Position += (long)custElem * custCount;
 
                     var addSeedCount = fgAr.Read<int>();
@@ -163,7 +174,11 @@ public static class SilverPalaceFastGeoReader
                     }
                     fgAr.Position += (long)addSeedCount * 8 + IsmTailSkipBytes;
 
-                    items.Add(baseComp with { InstanceTransforms = instances });
+                    items.Add(baseComp with
+                    {
+                        InstanceTransforms = instances,
+                        CustomPrimitiveData = instCustomData ?? baseComp.CustomPrimitiveData,
+                    });
                 }
             }
             catch (Exception ex)
@@ -198,6 +213,7 @@ public static class SilverPalaceFastGeoReader
 
         var bodyProps = new List<FPropertyTag>();
         DeserializePropsTaggedMethod!.Invoke(null, [bodyProps, fgAr, false]);
+        var bodyCpd = ExtractCustomPrimitiveData(bodyProps);
 
         if (fgAr.Position + PrimitiveDescSkipBytes > expEnd)
             throw new EndOfStreamException("FastGeo primitive descriptor truncated.");
@@ -233,7 +249,26 @@ public static class SilverPalaceFastGeoReader
             bVisible,
             staticMesh,
             overrides,
-            instances);
+            instances,
+            bodyCpd);
+    }
+
+    private static float[]? ExtractCustomPrimitiveData(List<FPropertyTag> props)
+    {
+        try
+        {
+            var cpd = props.FirstOrDefault(p => p.Name.Text is "DefaultCustomPrimitiveData" or "CustomPrimitiveData");
+            if (cpd?.Tag?.GenericValue is not FScriptStruct { StructType: FStructFallback fb }) return null;
+            var arr = fb.Properties.FirstOrDefault(p => p.Name.Text == "Data")?.Tag?.GenericValue as UScriptArray;
+            if (arr == null || arr.Properties.Count == 0) return null;
+            var list = new List<float>(Math.Min(arr.Properties.Count, 16));
+            foreach (var item in arr.Properties.Take(16))
+            {
+                if (item?.GenericValue is float f && float.IsFinite(f)) list.Add(f);
+            }
+            return list.Count > 0 ? list.ToArray() : null;
+        }
+        catch { return null; }
     }
 
     private static FPackageIndex[] ExtractAssets(UObject uobj)

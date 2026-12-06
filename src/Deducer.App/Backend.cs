@@ -26,9 +26,30 @@ internal sealed class Backend : IDisposable
         bool? AutoProcessOnLaunch = null,
         bool? AutoExtractAllOnLaunch = null,
         int? MaxConcurrency = null,
-        string? AudioDecoder = null);
+        string? AudioDecoder = null,
+        string? UnrealEnginePath = null,
+        string? UnrealProjectPath = null,
+        string? PreferredRenderer = null,
+        int? DefaultRenderWidth = null,
+        int? DefaultRenderHeight = null,
+        int? DefaultRenderSamples = null,
+        int? RenderTimeoutSeconds = null);
     private sealed record RevealRequest(string? Path);
     private sealed record WorldMaterialsRequest(string[]? Paths);
+    private sealed record EngineSelectRequest(string Id);
+    private sealed record EngineRenderRequest(
+        string AssetPath,
+        string Kind = "character",
+        string? BackendId = null,
+        int Width = 1280,
+        int Height = 720,
+        int Samples = 24,
+        string QualityMode = "eevee",
+        string? GameProfile = null,
+        string? SkyMode = null,
+        int RingCount = 0,
+        float HalfExtentMeters = 64f,
+        bool RequireLiveRender = false);
     private sealed record PipelineStartRequest(string? Scope = null, bool Force = false, bool RetryFailedOnly = false);
     private sealed record TsvImportRequest(string Path, string? SourceBuild = null, bool ConfirmReplace = false);
     private sealed record KeyImportRequest(string? Guid = null, string? Key = null, string? FilePath = null);
@@ -56,6 +77,7 @@ internal sealed class Backend : IDisposable
     private readonly AssetInspectService _inspector;
     private readonly object _servicesGate = new();
     private GameServices? _services;
+    private Deducer.Core.Engine.GameProfileRegistry? _engineRegistry;
     private ExtractedFacetCache? _extFacetCache;
     private UnsupportedFacetCache? _unsupFacetCache;
     private Func<string?, string?>? _pickFolder;
@@ -133,6 +155,14 @@ internal sealed class Backend : IDisposable
     private GameServices? CurrentServices()
     {
         lock (_servicesGate) return _services;
+    }
+
+    private Deducer.Core.Engine.GameProfileRegistry EnsureEngineRegistry(GameServices s)
+    {
+        lock (_servicesGate)
+        {
+            return _engineRegistry ??= s.Media.CreateMultiEngineRegistry(_root, s.Library.Version, s.Settings.GameDir, s.Settings);
+        }
     }
 
     private bool TryHandleControlRoute(Request request, string route, out Reply reply)
@@ -247,7 +277,9 @@ internal sealed class Backend : IDisposable
             case ("PUT", "settings"):
                 var sc = Body<SettingsChange>();
                 var updated = _orchestrator.UpdateSettings(new SettingsUpdate(
-                    sc.Language, sc.OutputDir, sc.CacheDir, sc.GameDir, sc.AutoProcessOnLaunch, sc.AutoExtractAllOnLaunch, sc.MaxConcurrency, sc.AudioDecoder));
+                    sc.Language, sc.OutputDir, sc.CacheDir, sc.GameDir, sc.AutoProcessOnLaunch, sc.AutoExtractAllOnLaunch, sc.MaxConcurrency, sc.AudioDecoder,
+                    sc.UnrealEnginePath, sc.UnrealProjectPath, sc.PreferredRenderer, sc.DefaultRenderWidth, sc.DefaultRenderHeight, sc.DefaultRenderSamples, sc.RenderTimeoutSeconds));
+                lock (_servicesGate) { _engineRegistry = null; }
                 reply = Reply.Json(updated);
                 return true;
 
@@ -690,6 +722,117 @@ internal sealed class Backend : IDisposable
                 return wmesh is { Length: > 0 }
                     ? Reply.Bytes(wmesh)
                     : Reply.Error(404, "Embedded static mesh not found in world package");
+            }
+            case ("GET", "world/landscape"):
+            {
+                var lmesh = s.Media.ReadLandscapeDmdl(Need("umap"), Number("exportIndex") ?? -1);
+                return lmesh is { Length: > 0 }
+                    ? Reply.Bytes(lmesh)
+                    : Reply.Error(404, "Landscape component mesh not found in world package");
+            }
+            case ("GET", "engine/profiles"):
+            {
+                var reg = EnsureEngineRegistry(s);
+                return Reply.Json(new
+                {
+                    activeProfileId = reg.ActiveProfileId,
+                    activeRendererId = reg.ActiveRendererId,
+                    profiles = reg.Profiles,
+                    adapters = reg.Adapters,
+                    backends = reg.Backends,
+                });
+            }
+            case ("GET", "engine/backends"):
+            {
+                var reg = EnsureEngineRegistry(s);
+                return Reply.Json(new
+                {
+                    activeRendererId = reg.ActiveRendererId,
+                    backends = reg.Backends,
+                    metrics = reg.Backends.Select(b => reg.GetRenderer(b.Id)?.GetProcessMetrics()).Where(m => m != null).ToArray(),
+                });
+            }
+            case ("POST", "engine/profile/select"):
+            {
+                var reg = EnsureEngineRegistry(s);
+                var req = Body<EngineSelectRequest>();
+                var profile = reg.SelectProfile(req.Id);
+                return Reply.Json(new
+                {
+                    activeProfileId = reg.ActiveProfileId,
+                    activeRendererId = reg.ActiveRendererId,
+                    profile,
+                });
+            }
+            case ("POST", "engine/renderer/select"):
+            {
+                var reg = EnsureEngineRegistry(s);
+                var req = Body<EngineSelectRequest>();
+                var backend = reg.SelectRenderer(req.Id);
+                _orchestrator.UpdateSettings(new SettingsUpdate(PreferredRenderer: req.Id));
+                return Reply.Json(new
+                {
+                    activeProfileId = reg.ActiveProfileId,
+                    activeRendererId = reg.ActiveRendererId,
+                    backend,
+                });
+            }
+            case ("POST", "engine/native-render/cancel"):
+            {
+                var reg = EnsureEngineRegistry(s);
+                foreach (var b in reg.Backends)
+                    reg.GetRenderer(b.Id)?.ShutdownAsync().GetAwaiter().GetResult();
+                return Reply.Json(new { cancelled = true });
+            }
+            case ("POST", "engine/native-render"):
+            {
+                var reg = EnsureEngineRegistry(s);
+                var req = Body<EngineRenderRequest>();
+                var profile = reg.GetProfile(reg.ActiveProfileId)!;
+                var adapter = reg.GetAdapter(profile.AdapterId) ?? throw new InvalidOperationException("No adapter for active profile.");
+                var rendererId = string.IsNullOrWhiteSpace(req.BackendId) ? reg.ActiveRendererId : req.BackendId;
+                var renderer = reg.GetRenderer(rendererId) ?? throw new ArgumentException($"Unknown renderer backend: {rendererId}");
+
+                var probe = renderer.ProbeRuntime();
+                if (probe.Availability is Deducer.Core.Engine.RendererAvailability.MissingRuntime or Deducer.Core.Engine.RendererAvailability.NotValidated)
+                {
+                    return Reply.Json(new Deducer.Core.Engine.RenderResult(
+                        false, rendererId, "Blocked", null, null, 0, 0, 0,
+                        $"Renderer '{rendererId}' is {probe.Availability}: {probe.Detail}",
+                        ["No silent fallback performed."], probe.Detail), 422);
+                }
+
+                var outRoot = Path.Combine(s.Settings.OutputDir, "renders", DateTimeOffset.UtcNow.ToString("yyyyMMdd_HHmmss"));
+                Directory.CreateDirectory(outRoot);
+                var w = req.Width > 0 ? req.Width : s.Settings.DefaultRenderWidth;
+                var h = req.Height > 0 ? req.Height : s.Settings.DefaultRenderHeight;
+                var samples = req.Samples > 0 ? req.Samples : s.Settings.DefaultRenderSamples;
+
+                var scene = adapter.BuildNormalizedSceneAsync(new Deducer.Core.Engine.AssetAdapterQuery(
+                    req.AssetPath,
+                    req.Kind,
+                    MaxNodes: req.RingCount > 0 ? 1500 : 600,
+                    BundleExportDir: outRoot,
+                    HalfExtentMeters: req.HalfExtentMeters > 0 ? req.HalfExtentMeters : 64f,
+                    MaxCells: req.RingCount > 0 ? Math.Max(12, (req.RingCount + 1) * 4) : 6,
+                    RingCount: req.RingCount,
+                    RingStepMeters: req.HalfExtentMeters > 0 ? req.HalfExtentMeters : 64f,
+                    IncludeLandscape: true)).GetAwaiter().GetResult();
+                var outPng = Path.Combine(outRoot, "render.png");
+                var opts = new Dictionary<string, object?>
+                {
+                    ["gameProfile"] = string.IsNullOrWhiteSpace(req.GameProfile)
+                        ? (req.Kind.Equals("world", StringComparison.OrdinalIgnoreCase) ? "silver-palace-world" : "silver-palace")
+                        : req.GameProfile,
+                    ["skyMode"] = string.IsNullOrWhiteSpace(req.SkyMode)
+                        ? (req.Kind.Equals("world", StringComparison.OrdinalIgnoreCase) ? "daytime" : "studio")
+                        : req.SkyMode,
+                    ["requireLiveRender"] = req.RequireLiveRender,
+                };
+                var result = renderer.RenderSceneAsync(new Deducer.Core.Engine.RenderRequest(
+                    Guid.NewGuid().ToString("N")[..8], scene, outRoot, outPng,
+                    w, h, samples, req.QualityMode, EngineOptions: opts)).GetAwaiter().GetResult();
+                return Reply.Json(result, result.Success ? 200 : 422);
             }
             case ("GET", "anims"):
             {

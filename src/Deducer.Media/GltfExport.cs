@@ -151,7 +151,7 @@ public static class GltfExport
         var pbr = new JsonObject
         {
             ["baseColorFactor"] = Array(m.Color.Select(c => Math.Clamp(c, 0, 1)).ToArray()),
-            ["metallicFactor"] = 0f,
+            ["metallicFactor"] = m.Orm == null ? Math.Clamp(m.Metallic, 0, 1) : 0f,
             ["roughnessFactor"] = m.Orm == null ? Math.Clamp(m.Roughness, 0, 1) : 0.8f,
         };
         var result = new JsonObject { ["name"] = m.Name, ["pbrMetallicRoughness"] = pbr, ["doubleSided"] = m.DoubleSided };

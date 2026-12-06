@@ -78,11 +78,31 @@ export class NiagaraVfxGroup {
         : new THREE.MeshBasicMaterial({
             color: new THREE.Color(r.color[0] ?? 1, r.color[1] ?? 0.6, r.color[2] ?? 0.25),
             transparent: true,
-            opacity: 0.75,
+            opacity: 0.72,
             blending: THREE.AdditiveBlending,
             depthWrite: false,
             side: THREE.DoubleSide,
           })
+      if (r.rendererKind === 'sprite' && (!r.material || (!r.material.opacity && !r.material.baseColor))) {
+        // Apply soft radial falloff on unmasked sprite billboards so particles never appear as solid rectangles.
+        mat.transparent = true
+        mat.depthWrite = false
+        mat.blending = THREE.AdditiveBlending
+        if ('onBeforeCompile' in mat) {
+          mat.onBeforeCompile = (shader) => {
+            shader.fragmentShader = shader.fragmentShader.replace(
+              '#include <dithering_fragment>',
+              `#ifdef USE_UV
+                float d = length(vUv - vec2(0.5)) * 2.0;
+                gl_FragColor.a *= smoothstep(1.0, 0.1, d);
+                if (gl_FragColor.a < 0.01) discard;
+              #endif
+              #include <dithering_fragment>`,
+            )
+          }
+          mat.customProgramCacheKey = () => 'deducer-vfx-radial-sprite'
+        }
+      }
       this.ownMaterials.push(mat)
 
       if (r.rendererKind === 'mesh' && r.meshFilePath) {

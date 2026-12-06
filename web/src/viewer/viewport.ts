@@ -8,12 +8,12 @@ import { Navigator } from './navigator'
 export type Lighting = 'studio' | 'soft' | 'outdoor' | 'flat' | 'rim'
 export type GizmoMode = 'rotate' | 'translate' | 'scale'
 
-const presets: Record<Lighting, { env: number; key: number; fill: number; rim: number; ambient: number; color: number }> = {
-  studio: { env: 0.5, key: 2.4, fill: 0.7, rim: 1.4, ambient: 0, color: 0xfff4e6 },
-  soft: { env: 1, key: 0.6, fill: 0.4, rim: 0, ambient: 0.2, color: 0xffffff },
-  outdoor: { env: 0.45, key: 3.4, fill: 0.2, rim: 0, ambient: 0.35, color: 0xffe9c4 },
-  flat: { env: 0, key: 0, fill: 0, rim: 0, ambient: 3.1, color: 0xffffff },
-  rim: { env: 0.12, key: 0.5, fill: 0, rim: 5, ambient: 0, color: 0xcfe0ff },
+const presets: Record<Lighting, { env: number; key: number; fill: number; rim: number; ambient: number; hemi: number; color: number }> = {
+  studio: { env: 0.32, key: 1.35, fill: 0.45, rim: 0.55, ambient: 0.08, hemi: 0.35, color: 0xfff6eb },
+  soft: { env: 0.45, key: 0.75, fill: 0.45, rim: 0.15, ambient: 0.15, hemi: 0.4, color: 0xffffff },
+  outdoor: { env: 0.38, key: 1.85, fill: 0.25, rim: 0.20, ambient: 0.10, hemi: 0.45, color: 0xffeed6 },
+  flat: { env: 0, key: 0, fill: 0, rim: 0, ambient: 2.0, hemi: 0.2, color: 0xffffff },
+  rim: { env: 0.15, key: 0.45, fill: 0.1, rim: 2.4, ambient: 0.05, hemi: 0.2, color: 0xcfe0ff },
 }
 
 /** Scene, camera and helpers; pages drive it through `onFrame`. */
@@ -33,7 +33,13 @@ export class Viewport {
 
   private host: HTMLElement
   private grid = new THREE.GridHelper(10, 20, 0x55555c, 0x2c2c31)
-  private lights = { key: new THREE.DirectionalLight(), fill: new THREE.DirectionalLight(), rim: new THREE.DirectionalLight(), ambient: new THREE.AmbientLight() }
+  private lights = {
+    key: new THREE.DirectionalLight(),
+    fill: new THREE.DirectionalLight(),
+    rim: new THREE.DirectionalLight(),
+    ambient: new THREE.AmbientLight(),
+    hemi: new THREE.HemisphereLight(0xdce8ff, 0x3a3632, 0.35),
+  }
   private helpers = new THREE.Group()
   private lines: THREE.LineSegments<THREE.BufferGeometry, THREE.Material> | null = null
   private points: THREE.Points<THREE.BufferGeometry, THREE.Material> | null = null
@@ -52,6 +58,8 @@ export class Viewport {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' })
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping
+    this.renderer.toneMappingExposure = 0.88
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace
     this.renderer.setClearColor(0x17171a, 1)
     const canvas = this.renderer.domElement
     canvas.style.cssText = 'display:block;width:100%;height:100%;touch-action:none'
@@ -63,11 +71,11 @@ export class Viewport {
     pmrem.dispose()
     this.scene.environment = this.environment.texture
 
-    const { key, fill, rim, ambient } = this.lights
+    const { key, fill, rim, ambient, hemi } = this.lights
     key.position.set(2, 4, 4)
     fill.position.set(-4, 2, 3)
     rim.position.set(-2, 4, -5)
-    this.scene.add(key, fill, rim, ambient, this.grid, this.helpers)
+    this.scene.add(key, fill, rim, ambient, hemi, this.grid, this.helpers)
     this.setLighting('studio')
 
     this.orbit = new OrbitControls(this.camera, canvas)
@@ -165,6 +173,7 @@ export class Viewport {
     this.lights.fill.intensity = p.fill
     this.lights.rim.intensity = p.rim
     this.lights.ambient.intensity = p.ambient
+    this.lights.hemi.intensity = p.hemi
   }
   setGrid(visible: boolean) { this.grid.visible = visible }
 

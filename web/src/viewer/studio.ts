@@ -35,7 +35,7 @@ export class Studio {
   lighting: Lighting = 'studio'
   grid = true
   wireframe = false
-  showBones = true
+  showBones = false
   version = 0
   /** Weapons and items of this character set. */
   props: Prop[] = []
@@ -195,14 +195,17 @@ export class Studio {
   private async loadProps(parts: string[], textures: TextureStore, signal: AbortSignal) {
     try {
       const body = this.parts.find((p) => p.role === 'body')?.path ?? this.path
-      this.propChoices = (await findProps(body, parts, signal)).map((m) => ({ path: m.path, name: m.name }))
+      const partSet = new Set(parts.map((p) => p.toLowerCase()))
+      this.propChoices = (await findProps(body, parts, signal))
+        .filter((m) => !partSet.has(m.path.toLowerCase()))
+        .map((m) => ({ path: m.path, name: m.name }))
       const free = sockets(this.character!)
       this.changed()
       for (const [i, choice] of this.propChoices.entries()) {
         const prop = await loadProp(choice.path, free[Math.min(i, free.length - 1)] ?? '', textures, signal)
         if (signal.aborted) { disposeProp(prop); return }
-        // Only the first item is in the hand at rest; a clip made for an item shows it.
-        prop.visible = i === 0
+        // Keep extra folder props hidden by default so rest pose stays clean; user can toggle in Parts/Props.
+        prop.visible = false
         this.props = [...this.props, prop]
         await this.matchPropClip(prop)
         this.changed()

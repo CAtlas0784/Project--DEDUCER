@@ -126,6 +126,7 @@ export class Character {
       }
       this.group.add(part.group)
       this.parts.push(part)
+      if (p.defaultVisible === false) this.edits.hidden.add(p.path)
       if (signal.aborted) { this.dispose(); signal.throwIfAborted() }
       try { this.setLod(part, 0, !retainFile) } catch (error) { errors.push({ path: p.path, error }) }
       if (!retainFile) {

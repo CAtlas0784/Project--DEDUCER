@@ -66,19 +66,20 @@ public sealed class GameLibrary : IDisposable
     /// <summary>Patch number to game version, taken from package folder names.</summary>
     public IReadOnlyDictionary<int, string> PatchVersions { get; }
 
-    public static GameLibrary Open(DeducerSettings settings)
+    public static GameLibrary Open(DeducerSettings settings, bool readShaderMaps = false)
     {
         if (string.IsNullOrEmpty(settings.GameDir))
             throw new ConfigException("Silver Palace was not found: set game_dir in config/settings.json");
         var keys = new Dictionary<FGuid, ArchiveKey>();
         if (settings.KeyOrNull != null) keys[new FGuid()] = settings.KeyOrNull;
-        return Open(settings.GameDir, keys);
+        return Open(settings.GameDir, keys, readShaderMaps);
     }
 
-    public static GameLibrary Open(string gameDir, IReadOnlyDictionary<FGuid, ArchiveKey>? keys)
+    public static GameLibrary Open(string gameDir, IReadOnlyDictionary<FGuid, ArchiveKey>? keys, bool readShaderMaps = false)
     {
         var provider = new DefaultFileProvider(Path.Combine(gameDir, "SilverPalace"), SearchOption.AllDirectories,
             new VersionContainer(EGame.GAME_UE5_4), StringComparer.OrdinalIgnoreCase);
+        provider.ReadShaderMaps = readShaderMaps;
         try
         {
             provider.Initialize();

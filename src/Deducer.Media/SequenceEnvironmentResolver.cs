@@ -37,7 +37,8 @@ public sealed record SequenceEnvironmentInfo(
 public sealed class SequenceEnvironmentResolver(
     Packages packages,
     WorldSceneReader worldReader,
-    Func<IReadOnlyList<string>> allMapsProvider)
+    Func<IReadOnlyList<string>> allMapsProvider,
+    Func<string, SequenceInfo?>? readSequence = null)
 {
     public SequenceEnvironmentInfo Resolve(string sequencePath, SequenceInfo? parsedSequence = null)
     {
@@ -104,8 +105,8 @@ public sealed class SequenceEnvironmentResolver(
                 InspectSequencePackage(sub!, "subsequence", AddCandidate, seenMaps);
         }
 
-        // 4. Compute 3D stage bounds from sequence transform tracks
-        var bounds = ComputeStageBounds(parsedSequence);
+        // 4. Compute 3D stage bounds from sequence transform tracks (recursing into child shots if root has none)
+        var bounds = ComputeStageBounds(parsedSequence, readSequence);
 
         // Pick primary map (prefer explicit BindingReferences/World over sibling shot map if WP world, or shot ANIMap if direct)
         var primary = candidates.FirstOrDefault(c => c.Source == "binding_references")
@@ -276,39 +277,64 @@ public sealed class SequenceEnvironmentResolver(
         }
     }
 
-    private static SequenceStageBounds? ComputeStageBounds(SequenceInfo? seq)
+    private static SequenceStageBounds? ComputeStageBounds(SequenceInfo? seq, Func<string, SequenceInfo?>? readSequence)
     {
         if (seq == null) return null;
         double minX = double.PositiveInfinity, minY = double.PositiveInfinity, minZ = double.PositiveInfinity;
         double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity, maxZ = double.NegativeInfinity;
         var count = 0;
 
-        foreach (var track in seq.Tracks.Where(t => t.Type == "transform"))
+        void CollectFrom(SequenceInfo s)
         {
-            foreach (var sec in track.Sections)
+            foreach (var track in s.Tracks.Where(t => t.Type == "transform"))
             {
-                if (sec.Channels == null) continue;
-                var hasQuat = sec.Channels.ContainsKey("qw");
-                var tx = sec.Channels.GetValueOrDefault("tx");
-                var ty = sec.Channels.GetValueOrDefault("ty");
-                var tz = sec.Channels.GetValueOrDefault("tz");
-                if (tx == null && ty == null && tz == null) continue;
-
-                var len = Math.Max(tx?.Count ?? 0, Math.Max(ty?.Count ?? 0, tz?.Count ?? 0));
-                for (var i = 0; i < len; i++)
+                foreach (var sec in track.Sections)
                 {
-                    var vx = tx != null && tx.Count > 0 ? tx[Math.Min(i, tx.Count - 1)].V : 0;
-                    var vy = ty != null && ty.Count > 0 ? ty[Math.Min(i, ty.Count - 1)].V : 0;
-                    var vz = tz != null && tz.Count > 0 ? tz[Math.Min(i, tz.Count - 1)].V : 0;
-                    var x = hasQuat ? vx : vx / 100.0;
-                    var y = hasQuat ? vy : vz / 100.0;
-                    var z = hasQuat ? vz : vy / 100.0;
-                    if (!double.IsFinite(x) || !double.IsFinite(y) || !double.IsFinite(z)) continue;
-                    minX = Math.Min(minX, x); maxX = Math.Max(maxX, x);
-                    minY = Math.Min(minY, y); maxY = Math.Max(maxY, y);
-                    minZ = Math.Min(minZ, z); maxZ = Math.Max(maxZ, z);
-                    count++;
+                    if (sec.Channels == null) continue;
+                    var hasQuat = sec.Channels.ContainsKey("qw");
+                    var tx = sec.Channels.GetValueOrDefault("tx");
+                    var ty = sec.Channels.GetValueOrDefault("ty");
+                    var tz = sec.Channels.GetValueOrDefault("tz");
+                    if (tx == null && ty == null && tz == null) continue;
+
+                    var len = Math.Max(tx?.Count ?? 0, Math.Max(ty?.Count ?? 0, tz?.Count ?? 0));
+                    for (var i = 0; i < len; i++)
+                    {
+                        var vx = tx != null && tx.Count > 0 ? tx[Math.Min(i, tx.Count - 1)].V : 0;
+                        var vy = ty != null && ty.Count > 0 ? ty[Math.Min(i, ty.Count - 1)].V : 0;
+                        var vz = tz != null && tz.Count > 0 ? tz[Math.Min(i, tz.Count - 1)].V : 0;
+                        var x = hasQuat ? vx : vx / 100.0;
+                        var y = hasQuat ? vy : vz / 100.0;
+                        var z = hasQuat ? vz : vy / 100.0;
+                        if (!double.IsFinite(x) || !double.IsFinite(y) || !double.IsFinite(z)) continue;
+                        if (Math.Abs(x) > 100_000 || Math.Abs(y) > 100_000 || Math.Abs(z) > 100_000) continue;
+                        minX = Math.Min(minX, x); maxX = Math.Max(maxX, x);
+                        minY = Math.Min(minY, y); maxY = Math.Max(maxY, y);
+                        minZ = Math.Min(minZ, z); maxZ = Math.Max(maxZ, z);
+                        count++;
+                    }
                 }
+            }
+        }
+
+        CollectFrom(seq);
+        if (count == 0 && readSequence != null)
+        {
+            var shotPaths = seq.Tracks
+                .Where(t => t.Type == "shot")
+                .SelectMany(t => t.Sections)
+                .Select(s => s.Sequence)
+                .Where(s => !string.IsNullOrWhiteSpace(s))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Take(4);
+            foreach (var sp in shotPaths)
+            {
+                try
+                {
+                    var child = readSequence(sp!);
+                    if (child != null) CollectFrom(child);
+                }
+                catch { }
             }
         }
 

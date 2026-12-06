@@ -31,10 +31,10 @@ public static class MaterialRules
     private static readonly string[] BaseNames = ["basemap", "basecolormap", "basecolortexture", "basecolor", "basetexture", "basetex", "diffusemap", "diffuse", "diffusetexture", "albedomap", "albedo", "colormap", "texture", "tex", "maintex"];
     private static readonly string[] NormalNames = ["normalmap", "normal", "basenormalmap", "normaltexture", "texnormal", "nrm", "nmr", "nr"];
     private static readonly string[] OrmNames = ["mramap", "mra", "mrae", "mraemap", "ormmap", "orm", "armmap"];
-    private static readonly string[] EmissiveNames = ["emissivemap", "emissive", "emissivetexture", "emissivetex", "firetex", "flametex", "glowmap"];
-    private static readonly string[] OpacityNames = ["opacitymap", "opacitymask", "opacitytex", "alphamap", "alpha", "maskmap"];
+    private static readonly string[] EmissiveNames = ["emissivemap", "emissive", "emissivetexture", "emissivetex", "firetex", "flametex", "glowmap", "emissivemask"];
+    private static readonly string[] OpacityNames = ["opacitymap", "opacitymask", "opacitymasktexture", "opacitytex", "alphamap", "alphamask", "alphatex", "alpha", "maskmap", "hairalpha"];
     private static readonly string[] TintNames = ["basecolortint", "basemapcolor", "basecolor", "basecolorcolor", "tint", "colortint", "diffusecolor", "maincolor"];
-    private static readonly string[] EmissiveTintNames = ["emissivecolor", "emissivetint", "glowcolor", "firecolor", "flamecolor", "color", "poweroutlinecolor"];
+    private static readonly string[] EmissiveTintNames = ["emissivecolor", "emissivetint", "glowcolor", "firecolor", "flamecolor", "emissive"];
     private static readonly string[] BaseSuffix = ["d", "da"], NormalSuffix = ["n", "nrm", "nmr", "nr", "ns"], OrmSuffix = ["mra", "mrae"], EmissiveSuffix = ["e"];
 
     public static string Normalize(string name) => new(name.Where(char.IsLetterOrDigit).Select(char.ToLowerInvariant).ToArray());
@@ -63,9 +63,14 @@ public static class MaterialRules
         _ => null,
     };
 
+    private static bool IsPlaceholderTexture(string path) =>
+        path.Contains("/Temp_Resource/Texture/BaseMap/T_BaseMap_White", StringComparison.OrdinalIgnoreCase) ||
+        path.Contains("/Temp_Resource/Texture/BaseMap/T_BaseMap_Black", StringComparison.OrdinalIgnoreCase) ||
+        path.Contains("Engine/EngineResources/DefaultTexture", StringComparison.OrdinalIgnoreCase);
+
     private static string? Pick(MaterialParameters p, string[] names, string[] suffixes, Func<string, bool>? accept = null)
     {
-        bool Ok(string path) => accept == null || accept(path);
+        bool Ok(string path) => !IsPlaceholderTexture(path) && (accept == null || accept(path));
         foreach (var wanted in names)
             foreach (var (name, path) in p.Textures.Take(p.InstanceTextures))
                 if (Normalize(name) == wanted && Ok(path)) return path;
@@ -111,30 +116,13 @@ public static class MaterialRules
         {
             var hit = p.Vectors.FirstOrDefault(v => Normalize(v.Key) == name);
             if (hit.Key == null) continue;
-            color = [hit.Value.R, hit.Value.G, hit.Value.B, 1];
+            // Clamp over-bright HDR tint multipliers so SDR albedo does not clip to pure white.
+            color = [Math.Clamp(hit.Value.R, 0f, 1.25f), Math.Clamp(hit.Value.G, 0f, 1.25f), Math.Clamp(hit.Value.B, 0f, 1.25f), 1];
             break;
         }
 
         var shading = (p.ShadingModel ?? "MSM_DefaultLit").Replace("MSM_", "", StringComparison.OrdinalIgnoreCase);
         var shadingNorm = shading.Length > 0 ? char.ToLowerInvariant(shading[0]) + shading[1..] : "defaultLit";
-
-        // Emissive color + intensity
-        float[]? emissiveColor = null;
-        float emissiveIntensity = 1f;
-        foreach (var sName in (string[])["emissiveintensitylight", "emissiveintensity", "emissiveboost", "emissivestrength", "glowintensity"])
-        {
-            var hit = p.Scalars.FirstOrDefault(s => Normalize(s.Key) == sName);
-            if (hit.Key != null) { emissiveIntensity = Math.Clamp(hit.Value, 0f, 25f); break; }
-        }
-        foreach (var vName in EmissiveTintNames)
-        {
-            var hit = p.Vectors.FirstOrDefault(v => Normalize(v.Key) == vName);
-            if (hit.Key == null) continue;
-            emissiveColor = [hit.Value.R, hit.Value.G, hit.Value.B, emissiveIntensity];
-            break;
-        }
-        if (emissiveColor == null && (emissive != null || emissiveMask != null || emissiveIntensity > 1.2f))
-            emissiveColor = [1f, 0.55f, 0.15f, emissiveIntensity];
 
         // Front hair / bangs detection (MIT_NewHair_FrontHair / Scatter Opacity / OpacityBrow)
         float? frontHairOpacity = null;
@@ -142,29 +130,70 @@ public static class MaterialRules
                           || p.ParentNames.Any(n => n.Contains("FrontHair", StringComparison.OrdinalIgnoreCase));
         if (p.Scalars.FirstOrDefault(s => Normalize(s.Key) is "scatteropacity" or "opacitybrowshadeopacityintensity") is { Key: not null } fho)
         {
-            isFrontHair = true;
             frontHairOpacity = Math.Clamp(fho.Value, 0.30f, 0.90f);
         }
         else if (isFrontHair)
         {
-            frontHairOpacity = 0.62f;
+            frontHairOpacity = 0.72f;
         }
 
         var isHair = isFrontHair || (p.ParentPath != null && p.ParentPath.Contains("NewHair", StringComparison.OrdinalIgnoreCase))
                      || p.ParentNames.Any(n => n.Contains("NewHair", StringComparison.OrdinalIgnoreCase))
                      || shadingNorm.Contains("hair", StringComparison.OrdinalIgnoreCase);
 
+        float emissiveIntensity = 1f;
+        var hasPositiveEmissiveScalar = false;
+        foreach (var sName in (string[])["emissiveintensitylight", "emissiveintensity", "emissiveboost", "emissivestrength", "glowintensity", "burnintensity", "fireintensity"])
+        {
+            var hit = p.Scalars.FirstOrDefault(s => Normalize(s.Key) == sName);
+            if (hit.Key != null)
+            {
+                emissiveIntensity = Math.Clamp(hit.Value, 0f, 12f);
+                if (hit.Value > 0.01f) hasPositiveEmissiveScalar = true;
+                break;
+            }
+        }
+        var hasEmissiveTintParam = p.Vectors.Any(v => EmissiveTintNames.Contains(Normalize(v.Key)) && (v.Value.R > 0.01f || v.Value.G > 0.01f || v.Value.B > 0.01f));
+
         var isFire = (p.Name.Contains("Burn", StringComparison.OrdinalIgnoreCase) ||
                       p.Name.Contains("Fire", StringComparison.OrdinalIgnoreCase) ||
                       p.Name.Contains("Flame", StringComparison.OrdinalIgnoreCase) ||
                       p.Name.Contains("Paraffin", StringComparison.OrdinalIgnoreCase) ||
                       (p.ParentPath?.Contains("Fire", StringComparison.OrdinalIgnoreCase) ?? false))
-                     && (emissive != null || emissiveMask != null || emissiveIntensity > 1.0f || blend is "additive" or "translucent");
+                     && (emissive != null || emissiveMask != null || blend is "additive" or "translucent" || hasEmissiveTintParam || hasPositiveEmissiveScalar);
 
-        var shaderProfile = blend == "modulate" ? "eyeModulate"
+        // Emissive color + intensity: only emit when an actual emissive map, emissive mask, fire shader, or additive blend exists.
+        float[]? emissiveColor = null;
+        var hasGenuineEmissive = emissive != null || emissiveMask != null || isFire || blend == "additive";
+        if (hasGenuineEmissive)
+        {
+            foreach (var vName in EmissiveTintNames)
+            {
+                var hit = p.Vectors.FirstOrDefault(v => Normalize(v.Key) == vName);
+                if (hit.Key == null) continue;
+                emissiveColor = [hit.Value.R, hit.Value.G, hit.Value.B, emissiveIntensity];
+                break;
+            }
+            if (emissiveColor == null && (emissive != null || emissiveMask != null || isFire))
+                emissiveColor = [1f, 0.55f, 0.15f, emissiveIntensity];
+        }
+
+        bool HasParent(string token) =>
+            (p.ParentPath != null && p.ParentPath.Contains(token, StringComparison.OrdinalIgnoreCase))
+            || p.ParentNames.Any(n => n.Contains(token, StringComparison.OrdinalIgnoreCase));
+
+        var shaderProfile = blend == "modulate" || HasParent("MIT_Eye_FakeShadow") ? "eyeModulate"
+            : HasParent("MIT_EyeTrans") || HasParent("M_IrisRing") ? "eyeAdditive"
+            : HasParent("MIT_EyeLenses") || HasParent("M_EyeMatcap") ? "eyeCornea"
+            : HasParent("MIT_Eye") || HasParent("M_Eye") ? "characterEye"
+            : HasParent("MIT_Face") || HasParent("M_Face") ? "characterFace"
+            : HasParent("MIT_Skin") || HasParent("M_Skin") ? "characterSkin"
             : isFire ? "emissiveFire"
             : isFrontHair ? "frontHair"
             : isHair ? "hair"
+            : HasParent("MIT_Pantyhose") || HasParent("M_Pantyhose") ? "characterPantyhose"
+            : HasParent("MIT_GeneralReactor") || HasParent("M_NewReactor") ? "characterReactor"
+            : HasParent("MIT_CharacterPBR") || HasParent("M_CharacterPBR") ? "characterToon"
             : shadingNorm.Equals("unlit", StringComparison.OrdinalIgnoreCase) ? "unlit"
             : "standard";
 
@@ -200,7 +229,7 @@ public static class MaterialRules
 
         var opacityOut = dedicatedOpacity ?? (blend is "masked" or "translucent" or "modulate" ? baseColor : null);
         return new MaterialInfo(p.Name, baseColor, normal, orm, layout, emissive, opacityOut, color,
-            orm == null ? 0 : 1, orm == null ? 0.8f : 1, blend, p.Clip ?? 0.3333f, p.TwoSided ?? false,
+            orm == null ? 0 : 1, orm == null ? 0.8f : 1, blend, p.Clip ?? 0.3333f, (p.TwoSided ?? false) || isHair,
             shadingNorm, shaderProfile, p.ParentPath, emissiveMask, emissiveColor, frontHairOpacity,
             uvTransform, flipbook, fresnel, warnings.Count > 0 ? warnings : null);
     }
@@ -220,10 +249,18 @@ public sealed class MaterialReader(Packages packages)
 {
     private const int MaxCacheEntries = 4096;
     private readonly ConcurrentDictionary<string, MaterialInfo> _cache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, MaterialParameters> _collectedByName = new(StringComparer.OrdinalIgnoreCase);
 
     public static MaterialInfo Default(string name) => new(name, null, null, null, null, null, null, [0.6f, 0.6f, 0.6f, 1], 0, 0.8f, "opaque", 0.3333f, false);
 
-    public void Clear() => _cache.Clear();
+    public void Clear()
+    {
+        _cache.Clear();
+        _collectedByName.Clear();
+    }
+
+    public MaterialParameters? TryGetCollected(string materialName) =>
+        _collectedByName.TryGetValue(materialName, out var p) ? p : null;
 
     public MaterialInfo Read(FPackageIndex? index, string fallbackName = "material")
     {
@@ -237,7 +274,12 @@ public sealed class MaterialReader(Packages packages)
         });
     }
 
-    public MaterialInfo Read(UMaterialInterface material) => MaterialRules.ToPbr(Collect(material), p => packages.FilePath(p), IsLinear);
+    public MaterialInfo Read(UMaterialInterface material)
+    {
+        var collected = Collect(material);
+        _collectedByName[collected.Name] = collected;
+        return MaterialRules.ToPbr(collected, p => packages.FilePath(p), IsLinear);
+    }
 
     private bool IsLinear(string objectPath)
     {

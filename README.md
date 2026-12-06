@@ -28,12 +28,28 @@
 
 ## ติดตั้ง
 
+### สรุปสั้น: ต้องลงอะไรบ้าง
+
+| โปรแกรม | จำเป็นไหม | ถ้าไม่ลงจะเป็นยังไง | ดาวน์โหลด |
+|---|---|---|---|
+| Windows 10/11 + WebView2 Runtime | **จำเป็น** | แอปเปิดไม่ได้ (Windows 11 มีมาให้แล้ว) | [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/) |
+| เกม Silver Palace | **จำเป็น** | ไม่มีไฟล์ให้เปิด | - |
+| คีย์ AES ของเกม | **จำเป็น** | เปิดไฟล์ที่เข้ารหัสไม่ได้ (repo นี้ไม่มีคีย์ให้) | - |
+| [vgmstream](https://vgmstream.org) | ไม่บังคับ | ใช้งานได้ปกติ แต่ไม่มีเสียง | vgmstream.org |
+| [Blender](https://www.blender.org/download/) 5.3 (แนะนำ) | ไม่บังคับ | ใช้ตัวดูโมเดล 3D ในแอปได้ปกติ แต่สั่ง **เรนเดอร์ภาพคุณภาพสูง** ไม่ได้ | blender.org |
+| Unreal Engine 5.4 | ไม่บังคับ (สำหรับผู้ใช้ขั้นสูง) | ระบบส่งออกเป็นชุดไฟล์ bundle ให้แทน แต่ไม่เรนเดอร์ผ่าน UE | Epic Games Launcher |
+| .NET 10 SDK + Node.js | เฉพาะคนที่ build เอง | ถ้าใช้ตัวจาก Releases ไม่ต้องลง | [.NET](https://dotnet.microsoft.com/download) · [Node.js](https://nodejs.org) |
+
+> [!TIP]
+> ผู้ใช้ทั่วไปลงแค่ **ตัวแอป + เกม + คีย์** ก็ใช้งานได้แล้ว ส่วน vgmstream กับ Blender ค่อยลงทีหลังเมื่ออยากได้เสียงหรือภาพเรนเดอร์
+
 **ต้องมี**
 - Windows 10 หรือ 11 และ WebView2 Runtime (Windows 11 มีมาให้แล้ว)
-- [.NET 10 SDK](https://dotnet.microsoft.com/download) และ [Node.js](https://nodejs.org)
+- [.NET 10 SDK](https://dotnet.microsoft.com/download) และ [Node.js](https://nodejs.org) (เฉพาะกรณี build เอง)
 - เกม Silver Palace ที่ติดตั้งไว้
 - คีย์ AES ของเกม (repo นี้ไม่มีให้)
 - ถ้าจะฟังเสียง: [vgmstream](https://vgmstream.org) (`vgmstream-cli.exe`)
+- ถ้าจะเรนเดอร์ภาพคุณภาพสูง: Blender (ดูหัวข้อ [ระบบเรนเดอร์](#ระบบเรนเดอร์-blender--unreal-ไม่บังคับ))
 
 **แบบไม่ต้อง build เอง:** โหลดจากหน้า Releases บน GitHub เลือกได้สองแบบ ไม่ต้องลง .NET หรือ Node.js
 - `DEDUCER-x.y.z-win-x64.msi` ติดตั้งเฉพาะผู้ใช้คนนี้ ไว้ที่ `%LocalAppData%\Programs\DEDUCER` ไม่ต้องใช้สิทธิ์ admin มีหน้าจอติดตั้ง และมีทางลัดใน Start กับบนหน้าจอ เปิดครั้งแรกแอปจะถามที่อยู่เกมและคีย์เอง
@@ -55,10 +71,57 @@
 | `key_from` | ใช้แทน `aes_key` ได้: ที่อยู่ไฟล์ JSON ที่มี `aes_keys.SilverPalace` |
 | `audio_decoder` | ที่อยู่ `vgmstream-cli.exe` ถ้าเว้นว่าง แอปยังเปิดได้ แค่ไม่มีเสียง |
 | `output_dir` | โฟลเดอร์สำหรับไฟล์ที่ส่งออก (ค่าเริ่มต้น `output`) |
+| `preferred_renderer` | ไม่บังคับ: `blender-native-gpu` หรือ `unreal-native` ถ้าเว้นว่าง แอปเลือก renderer ที่พร้อมใช้งานให้เอง |
+| `unreal_engine_path` | ไม่บังคับ: โฟลเดอร์ UE 5.4 เช่น `C:\Program Files\Epic Games\UE_5.4` |
+| `unreal_project_path` | ไม่บังคับ: ไฟล์ `.uproject` ที่จะใช้ import ฉาก |
+| `default_render_width` / `default_render_height` / `default_render_samples` | ไม่บังคับ: ขนาดและคุณภาพภาพเรนเดอร์ (ค่าเริ่มต้น 1280×720, 24 samples) |
+| `render_timeout_seconds` | ไม่บังคับ: เวลาสูงสุดต่อการเรนเดอร์ 1 ครั้ง (30–1800 วินาที ค่าเริ่มต้น 240) |
 
 `config/settings.json`, `output/` และ `cache/` ไม่ถูกเก็บใน git คีย์และไฟล์ที่ได้จากเกมจึงอยู่แค่ในเครื่องคุณ
 หากยังไม่ตั้งค่า `game_dir` หรือคีย์ในไฟล์ แอปยังเปิดหน้าหลักได้และสามารถเลือกโฟลเดอร์เกมหรือนำเข้าคีย์ที่ได้รับอนุญาตผ่านหน้าจอได้โดยตรง (เก็บคีย์แยกแบบเข้ารหัสด้วย Windows DPAPI ใน `%LOCALAPPDATA%\Deducer\`)
 แอปไม่ยอมให้ตั้ง `output` หรือ `cache` ไว้ในโฟลเดอร์เกม
+
+## ระบบเรนเดอร์ (Blender / Unreal, ไม่บังคับ)
+
+ตัวดูโมเดล 3D ในแอป (three.js) ใช้ได้เลยโดยไม่ต้องลงอะไรเพิ่ม แต่ถ้าต้องการ **ภาพนิ่งคุณภาพสูง** ที่มีแสง เงา และ shader แบบอนิเมะ (toon, face SDF, ผมโปร่งแสง ฯลฯ) DEDUCER จะเรียกโปรแกรมภายนอกที่คุณติดตั้งไว้ขึ้นมาทำงานเบื้องหลัง
+
+**ทำงานยังไง**
+1. DEDUCER อ่านไฟล์เกม แล้วแปลงเป็นฉากกลาง (โมเดล `.glb`, texture `.png`, ไฟล์ `scene_*.json`)
+2. เปิด Blender หรือ Unreal **แบบไม่มีหน้าต่าง** ส่งไฟล์ฉากให้ แล้วรอรับภาพ PNG กลับมา
+3. Blender/Unreal ปิดตัวเองเมื่อเรนเดอร์เสร็จ (เปิดใหม่ทุกครั้งที่สั่งเรนเดอร์ จึงใช้เวลาเปิดโปรแกรมรอบละหลายวินาที)
+
+DEDUCER **ไม่ได้รวม Blender หรือ Unreal มาให้** ต้องติดตั้งเอง
+
+### Blender (แนะนำ)
+1. โหลด Blender **5.3** จาก [blender.org](https://www.blender.org/download/) แล้วติดตั้งตามปกติ (กด Next ไปเรื่อยๆ ไม่ต้องเปลี่ยนโฟลเดอร์)
+2. ปิดแล้วเปิด DEDUCER ใหม่ แอปจะหา Blender เองจากโฟลเดอร์เหล่านี้:
+   - `C:\Program Files\Blender Foundation\Blender 5.3\blender.exe`
+   - `C:\Program Files\Blender Foundation\Blender 5.0\blender.exe`
+   - `C:\Program Files\Blender Foundation\Blender 4.3\blender.exe`
+   - `C:\Program Files\Blender Foundation\Blender 4.2\blender.exe`
+3. ถ้าติดตั้งไว้ที่อื่น (เช่น ผ่าน Steam หรือไดรฟ์ D:) ให้ตั้งตัวแปรเครื่อง `DEDUCER_BLENDER_EXE` เป็นที่อยู่ไฟล์ `blender.exe` เช่น เปิด PowerShell แล้วพิมพ์
+   ```powershell
+   setx DEDUCER_BLENDER_EXE "D:\Blender\blender.exe"
+   ```
+   แล้วเปิด DEDUCER ใหม่
+
+### Unreal Engine 5.4 (ผู้ใช้ขั้นสูง)
+- ติดตั้งผ่าน Epic Games Launcher (ใช้พื้นที่หลายสิบ GB) แล้วเปิด plugin **Python Editor Script Plugin**
+- แอปหา UE 5.4 จาก `unreal_engine_path` ใน settings, ตัวแปรเครื่อง `DEDUCER_UE54_DIR`, `C:\Program Files\Epic Games\UE_5.4`, `D:\Epic Games\UE_5.4` และ registry ของ Epic
+- ถ้าไม่มี UE ระบบจะส่งออกเป็นชุดไฟล์ bundle (`UnrealSceneManifest.json`) ให้นำไปเปิดเองภายหลัง และจะแสดงสถานะ `BLOCKED` แทนการแสร้งว่าเรนเดอร์สำเร็จ
+
+> [!WARNING]
+> - การเรนเดอร์ผ่าน **Unreal Engine 5.4 ยังไม่เคยทดสอบบนเครื่องจริง** มีแค่สคริปต์ import และชุดไฟล์ bundle ที่เตรียมไว้
+> - ตัวติดตั้งจากหน้า Releases (MSI/ZIP) ตอนนี้ **ยังไม่ได้รวมโฟลเดอร์ `scripts/`** ที่ Blender ต้องใช้ จึงเรนเดอร์ผ่าน Blender ได้เฉพาะเวอร์ชันที่ build เองจาก repo ไปก่อน กำลังแก้ไขอยู่
+
+### เช็กว่าพร้อมหรือยัง / แก้ปัญหา
+
+| อาการ | สาเหตุ | วิธีแก้ |
+|---|---|---|
+| ขึ้น `Blender 5.3 executable not found.` | หา `blender.exe` ไม่เจอ | ติดตั้ง Blender ที่โฟลเดอร์ปกติ หรือตั้ง `DEDUCER_BLENDER_EXE` |
+| ขึ้น `Renderer script missing at ...` | ไม่มีโฟลเดอร์ `scripts/` ข้างตัวโปรแกรม | ใช้เวอร์ชันที่ build จาก repo หรือคัดลอกโฟลเดอร์ `scripts/` ไปไว้ข้าง `Deducer.exe` |
+| เรนเดอร์ล้มเหลวเพราะ `timedOut=True` | ฉากใหญ่หรือเครื่องช้า | เพิ่ม `render_timeout_seconds` ใน settings |
+| UE ขึ้น `BLOCKED` | ไม่ได้ติดตั้ง UE 5.4 | ปกติสำหรับผู้ใช้ทั่วไป ใช้ Blender แทนได้ |
 
 ## ปุ่มลัด
 
@@ -95,7 +158,7 @@ claude mcp add deducer -- "<โฟลเดอร์โปรเจกต์>\sr
 ## ข้อจำกัด
 
 - เปิดได้เฉพาะไฟล์ที่ไม่ล็อก ฉาก ตัวละคร และเสียงส่วนใหญ่ของบทหลัง ๆ อยู่ในแพ็กที่ล็อก
-- สีและแสงไม่เหมือนในเกมเป๊ะ เพราะ shader ของเกมใช้นอกเกมไม่ได้ แอปจึงใช้วัสดุมาตรฐานแทน ชิ้นที่หาสีไม่เจอจะเป็นสีเทา
+- สีและแสงไม่เหมือนในเกมเป๊ะ เพราะ shader ต้นฉบับของเกมใช้นอกเกมไม่ได้ ตัวดูในแอปจึงใช้วัสดุมาตรฐานแทน ชิ้นที่หาสีไม่เจอจะเป็นสีเทา ถ้าเรนเดอร์ผ่าน Blender จะได้ shader ที่สร้างเลียนแบบขึ้นใหม่ (toon, face SDF, ผม) ใกล้ของจริงกว่า แต่บางส่วนยังเป็นแค่การประมาณ
 - ผมและผ้าไม่แกว่งเองตามแรง แต่ขยับกระดูกของมันเองได้
 - คัตซีนจะไม่มีฉาก แสง หรือเอฟเฟกต์ส่วนที่ล็อกหรือแอปยังไม่รองรับ รายการไฟล์ที่ขาดแสดงอยู่ข้างจอ
 - เสียงคัตซีนผูกกับไฟล์หลักของฉาก (ชื่อลงท้าย `MAINSEQ`) ถ้าเปิดไฟล์ช็อตย่อยเดี่ยว ๆ จะไม่มีเสียง เสียงที่อยู่ในแพ็กที่ล็อกจะแสดงเป็นแถบเส้นประ คำบรรยายบทพูดอยู่ในไฟล์ที่ล็อก จึงยังไม่มีซับไตเติล
@@ -112,6 +175,7 @@ src\Deducer.App\bin\Release\net10.0-windows\Deducer.exe --selftest <โฟลเ
 
 - หลังบ้าน: C# (.NET 10) ใช้ [CUE4Parse](https://github.com/FabianFG/CUE4Parse) อ่านไฟล์ Unreal
 - หน้าจอ: React + TypeScript + Tailwind + three.js แสดงผ่าน WebView2 โดยไม่เปิดพอร์ต
+- Renderer ภายนอก: `BlenderNativeRendererBackend` / `UnrealRendererBackend` (ทั้งคู่ implement `IRendererBackend`) เรียก `blender.exe --background --python scripts/blender_native_renderer.py` หรือ `UnrealEditor-Cmd.exe -ExecutePythonScript=...` เป็นโปรเซสแยก ส่งต่อข้อมูลผ่าน `NormalizedSceneGraph` ที่ไม่ผูกกับ renderer ตัวไหน
 - เทสต์ใช้ไฟล์จำลองทั้งหมด ไม่ต้องมีเกมในเครื่อง
 - รายละเอียดโครงสร้างและ API อยู่ใน [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) และ [docs/LOCKED_AND_AUTO_PIPELINE.md](docs/LOCKED_AND_AUTO_PIPELINE.md)
 

@@ -148,23 +148,32 @@ public sealed class MaterialPreviewReader(Packages packages, MaterialReader mate
         IEnumerable<MaterialTextureParam> textures,
         MaterialInfo pbr)
     {
+        var normShade = NormalizeEnum(shadingModel);
+        var normBlend = NormalizeEnum(blendMode);
+        var missingTex = textures.Where(t => t.FilePath == null && t.ObjectPath != null).ToArray();
+        var hasUvAnim = pbr.UvTransform != null || pbr.Flipbook != null;
         var list = new List<MaterialPropertyClassification>
         {
-            new("BaseColor", pbr.BaseColor != null ? "Supported" : "Approximated", pbr.BaseColor != null ? "Base texture + tint mapped." : "Scalar color tint only."),
-            new("BlendMode", "Supported", $"{NormalizeEnum(blendMode)} -> profile '{pbr.ShaderProfile}'."),
-            new("ShadingModel", NormalizeEnum(shadingModel) is "DefaultLit" or "Unlit" ? "Supported" : "Approximated",
-                NormalizeEnum(shadingModel) is "DefaultLit" or "Unlit" ? "Direct WebGL equivalent." : $"{NormalizeEnum(shadingModel)} approximated in Three.js ({pbr.ShaderProfile})."),
+            new("Base Color", pbr.BaseColor != null ? "CorrectlySupported" : "Approximated", pbr.BaseColor != null ? "Base texture + clamped tint mapped." : "Scalar color tint only."),
+            new("Normal", pbr.Normal != null ? "CorrectlySupported" : "Untested", pbr.Normal != null ? "BC5 tangent-space normal reconstruction." : "No normal map assigned."),
+            new("Roughness", pbr.Orm != null ? "CorrectlySupported" : "Approximated", pbr.Orm != null ? $"Packed ORM channel ({pbr.OrmLayout ?? "mra"})." : $"Scalar fallback ({pbr.Roughness:0.##})."),
+            new("Metallic", pbr.Orm != null ? "CorrectlySupported" : "Approximated", pbr.Orm != null ? $"Packed ORM channel ({pbr.OrmLayout ?? "mra"})." : $"Scalar fallback ({pbr.Metallic:0.##})."),
+            new("Specular", "Approximated", "Standard dielectric F0 via PBR metallic/roughness."),
+            new("Opacity / Opacity Mask", pbr.Opacity != null ? "CorrectlySupported" : "Untested", pbr.Opacity != null ? $"Alpha mask/channel active (cutoff {pbr.AlphaCutoff:0.##})." : "Opaque surface."),
+            new("Emissive", (pbr.Emissive != null || pbr.EmissiveMask != null) ? (pbr.ShaderProfile == "emissiveFire" ? "Approximated" : "CorrectlySupported") : "Untested",
+                pbr.EmissiveMask != null ? "Linear emissive mask + HDR tint applied." : pbr.Emissive != null ? "Emissive texture applied." : "No emissive map."),
+            new("Two-Sided Rendering", "CorrectlySupported", pbr.DoubleSided ? "DoubleSide enabled." : "FrontSide culling."),
+            new("Blend Mode", normBlend is "Opaque" or "Masked" or "Translucent" or "Additive" ? "CorrectlySupported" : "Approximated", $"{normBlend} -> profile '{pbr.ShaderProfile}'."),
+            new("Shading Model", normShade is "DefaultLit" or "Unlit" ? "CorrectlySupported" : "Approximated", $"{normShade} -> WebGL PBR / Blender Principled BSDF."),
+            new("UV Transformations", hasUvAnim ? "Approximated" : "CorrectlySupported", hasUvAnim ? "UV scale/offset/panner/flipbook reconstructed." : "Standard UV0."),
+            new("Texture Channels", "CorrectlySupported", "sRGB vs linear color-space + ORM channel unpacking."),
+            new("Vertex Color", "CorrectlySupported", "Vertex COLOR_0 attribute preserved."),
+            new("Fresnel", pbr.Fresnel != null ? "Approximated" : "Untested", pbr.Fresnel != null ? "Rim Fresnel exponent/intensity approximated." : "Not used."),
+            new("Depth Fade / Refraction / WPO", "Unsupported", "Cooked UE HLSL node expressions (DepthFade, Refraction, WPO) are stripped in shipping builds."),
+            new("Static Switches & Permutations", "Unsupported", "Cooked HLSL static permutations cannot be dynamically recompiled."),
         };
-        if (pbr.Normal != null) list.Add(new("NormalMap", "Supported", "BC5 normal reconstruction enabled."));
-        if (pbr.Orm != null) list.Add(new("ORM / MRA", "Supported", $"Channel layout '{pbr.OrmLayout ?? "mra"}'."));
-        if (pbr.Opacity != null) list.Add(new("Opacity / Alpha", "Supported", pbr.ShaderProfile == "frontHair" ? $"Front-hair scatter ({pbr.FrontHairOpacity:0.00}) + mask." : "Alpha channel / mask applied."));
-        if (pbr.Emissive != null || pbr.EmissiveMask != null || pbr.EmissiveColor != null)
-            list.Add(new("Emissive / Fire", pbr.ShaderProfile == "emissiveFire" ? "Approximated" : "Supported",
-                pbr.ShaderProfile == "emissiveFire" ? "Linear emissive mask, HDR intensity, and animated UV panner approximated in WebGL." : "Emissive map + HDR color applied."));
-        var missingTex = textures.Where(t => t.FilePath == null && t.ObjectPath != null).ToArray();
         if (missingTex.Length > 0)
-            list.Add(new("Texture Dependencies", "MissingDependency", $"{missingTex.Length} referenced texture(s) could not be resolved from mounted VFS."));
-        list.Add(new("Cooked UE HLSL Graph", "Unsupported", "Arbitrary custom HLSL / WPO expressions are stripped in cooked assets."));
+            list.Add(new("Texture Dependencies", "MissingDependency", $"{missingTex.Length} referenced texture(s) unresolved in mounted VFS."));
         return list;
     }
 

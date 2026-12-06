@@ -41,7 +41,7 @@ export default function World({ params }: PageProps) {
     terrain: true, buildings: true, props: true, vegetation: true, other: true,
   })
   const [showHlod, setShowHlod] = useState(false)
-  const [showMissingBounds, setShowMissingBounds] = useState(true)
+  const [showMissingBounds, setShowMissingBounds] = useState(false)
   const [hiddenNodeKeys, setHiddenNodeKeys] = useState<Set<string>>(new Set())
 
   const [renderMode, setRenderMode] = useState<'lit' | 'unlit' | 'wireframe'>('lit')
@@ -93,7 +93,8 @@ export default function World({ params }: PageProps) {
     const host = hostRef.current
     if (!host) return
     const vp = new Viewport(host)
-    vp.setLighting('studio')
+    vp.setLighting('outdoor')
+    vp.renderer.setClearColor(0x1b2230, 1)
     vp.setGrid(true)
     vp.setRange(0.2, 6000)
 
@@ -156,7 +157,7 @@ export default function World({ params }: PageProps) {
     if (selHelperRef.current) selHelperRef.current.visible = false
 
     streamer.loadMap(selectedMapPath, {
-      maxInitialDetailCells: 20,
+      maxInitialDetailCells: 36,
       maxSublevels: 40,
       includeHlod: showHlod,
     }).catch((err) => {
@@ -164,16 +165,36 @@ export default function World({ params }: PageProps) {
     })
   }, [selectedMapPath])
 
-  // Frame initial loaded world geometry once ready
+  // Frame initial loaded world geometry once WP cells or sublevels have populated the focus cluster
   useEffect(() => {
     const vp = vpRef.current
     const streamer = streamerRef.current
     if (!vp || !streamer || framedOnceRef.current || !stats || stats.renderables === 0) return
+    const isWp = (stats.overview?.cells.length ?? 0) > 0
+    if (isWp && stats.streamedCells < 6 && stats.loading) return
+
+    const focus = stats.overview?.recommendedFocus
+      ? new THREE.Vector3(stats.overview.recommendedFocus[0], stats.overview.recommendedFocus[1], stats.overview.recommendedFocus[2])
+      : null
+
     const box = new THREE.Box3()
+    const tmpBox = new THREE.Box3()
+    const tmpCenter = new THREE.Vector3()
     for (const [, rec] of streamer.nodeRecords) {
-      if (rec.meshRef) {
-        rec.object.visible = true
-        box.expandByObject(rec.object)
+      if (!rec.meshRef) continue
+      rec.object.visible = true
+      tmpBox.setFromObject(rec.object)
+      if (tmpBox.isEmpty()) continue
+      tmpBox.getCenter(tmpCenter)
+      // Ignore extreme outlier skyboxes/splines (> 1200 m from focus or > 1500 m wide) when computing initial framing
+      const sizeLen = tmpBox.getSize(new THREE.Vector3()).length()
+      if (sizeLen > 1200) continue
+      if (focus && tmpCenter.distanceTo(focus) > 900) continue
+      box.union(tmpBox)
+    }
+    if (box.isEmpty()) {
+      for (const [, rec] of streamer.nodeRecords) {
+        if (rec.meshRef) box.expandByObject(rec.object)
       }
     }
     if (!box.isEmpty()) {
@@ -182,14 +203,14 @@ export default function World({ params }: PageProps) {
       lastStreamTargetRef.current.copy(vp.orbit.target)
       streamer.updateCulling(vp.camera.position, 2400)
     }
-  }, [stats?.renderables])
+  }, [stats?.renderables, stats?.streamedCells, stats?.loading])
 
   // Sync render modes, projection, and helpers
   useEffect(() => {
     const vp = vpRef.current
     const streamer = streamerRef.current
     if (!vp || !streamer) return
-    vp.setLighting(renderMode === 'unlit' ? 'flat' : 'studio')
+    vp.setLighting(renderMode === 'unlit' ? 'flat' : 'outdoor')
     streamer.setWireframe(renderMode === 'wireframe')
   }, [renderMode])
 

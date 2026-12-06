@@ -311,7 +311,41 @@ public sealed class MediaService
     private PhysicsSceneReader PhysicsScene => _physicsScene ??= new PhysicsSceneReader(_packages, AnimScene);
     private WorldSceneReader WorldScene => _worldScene ??= new WorldSceneReader(_packages, _materials);
     private SequenceEnvironmentResolver SeqEnvResolver => _seqEnvResolver ??= new SequenceEnvironmentResolver(
-        _packages, WorldScene, () => _packages.Provider.Files.Keys.Where(k => k.EndsWith(".umap", StringComparison.OrdinalIgnoreCase)).ToArray());
+        _packages, WorldScene, () => _packages.Provider.Files.Keys.Where(k => k.EndsWith(".umap", StringComparison.OrdinalIgnoreCase)).ToArray(),
+        p => { try { var c = Canonical(p); return new SequenceReader(new LocalSequenceSource(this, c)).Read(c); } catch { return null; } });
+
+    public byte[]? ReadLandscapeDmdl(string umapPath, int exportIndex) =>
+        LandscapeReader.ReadComponentDmdl(_packages, _materials, Canonical(umapPath), exportIndex);
+
+    public Deducer.Core.Engine.GameProfileRegistry CreateMultiEngineRegistry(
+        string root,
+        string? gameBuild,
+        string? gameDir = null,
+        Deducer.Core.Config.DeducerSettings? settings = null)
+    {
+        var adapter = new Deducer.Media.Engine.UnrealAssetAdapter(
+            _packages, WorldScene, _materials, _vfx, SeqEnvResolver,
+            p => { try { var c = Canonical(p); return new SequenceReader(new LocalSequenceSource(this, c)).Read(c); } catch { return null; } });
+        var reg = Deducer.Core.Engine.GameProfileRegistry.CreateDefault(
+            gameDir, gameBuild, adapter,
+            [
+                new Deducer.Media.Engine.UnrealRendererBackend(
+                    root,
+                    () => settings?.UnrealEnginePath,
+                    () => settings?.UnrealProjectPath,
+                    () => settings?.RenderTimeoutSeconds ?? 240),
+                new Deducer.Media.Engine.BlenderNativeRendererBackend(
+                    root,
+                    () => settings?.RenderTimeoutSeconds ?? 240),
+                new Deducer.Media.Engine.WebGlViewportBackend(),
+            ]);
+        if (!string.IsNullOrWhiteSpace(settings?.PreferredRenderer) &&
+            reg.GetRenderer(settings.PreferredRenderer) != null)
+        {
+            reg.SelectRenderer(settings.PreferredRenderer);
+        }
+        return reg;
+    }
 
     public TextureArrayInfo? InspectTextureArray(string path)
     {

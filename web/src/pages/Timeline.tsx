@@ -188,7 +188,7 @@ export default function Timeline({ params }: PageProps) {
       void streamer.loadMap(effectiveEnvMap, {
         stageCenter,
         recommendedCells: envInfo?.selectedCells ?? null,
-        maxInitialDetailCells: 10,
+        maxInitialDetailCells: 16,
         maxSublevels: 24,
       })
     }

@@ -219,7 +219,7 @@ export class WorldSceneStreamer {
             if (aRec !== bRec) return aRec - bRec
             return distSq(a.center, focus) - distSq(b.center, focus)
           })
-          .slice(0, opts?.maxInitialDetailCells ?? 24)
+          .slice(0, opts?.maxInitialDetailCells ?? 36)
 
         await this.streamCellBatch(detailCells, false, ac.signal)
 
@@ -274,6 +274,9 @@ export class WorldSceneStreamer {
   }
 
   private pickInitialFocus(ov: WorldOverview): THREE.Vector3 {
+    if (ov.recommendedFocus && ov.recommendedFocus.length >= 3 && ov.recommendedFocus.every(Number.isFinite)) {
+      return new THREE.Vector3(ov.recommendedFocus[0], ov.recommendedFocus[1], ov.recommendedFocus[2])
+    }
     const nonHlod = ov.cells.filter((c) => !c.isHlod && c.state === 'readable')
     if (nonHlod.length > 0) {
       const sorted = [...nonHlod].sort((a, b) => {
@@ -481,7 +484,10 @@ export class WorldSceneStreamer {
   private async loadMesh(ref: WorldMeshRef, mapPath: string): Promise<ParsedWorldMesh | null> {
     if (ref.state !== 'readable') return null
     const buf = ref.embeddedExportIndex != null
-      ? await getBinary('world/mesh', { umap: mapPath, exportIndex: ref.embeddedExportIndex })
+      ? await getBinary(
+          ref.objectPath?.startsWith('landscape:') ? 'world/landscape' : 'world/mesh',
+          { umap: mapPath, exportIndex: ref.embeddedExportIndex },
+        )
       : ref.filePath
         ? await getBinary('model', { path: ref.filePath })
         : null

@@ -64,7 +64,8 @@ public sealed record WorldOverview(
     float[] BoundsMax,
     IReadOnlyList<WorldSpatialGridInfo> Grids,
     IReadOnlyList<WorldStreamingCellInfo> Cells,
-    IReadOnlyList<WorldSublevelInfo> StreamingLevels);
+    IReadOnlyList<WorldSublevelInfo> StreamingLevels,
+    float[]? RecommendedFocus = null);
 
 public sealed record WorldMeshRef(
     string MeshId,
@@ -93,7 +94,8 @@ public sealed record WorldComponentNode(
     int InstanceCount,
     int TruncatedInstances,
     float[]? InstanceTransforms, // packed 10 floats per instance: pos[3], quat[4], scale[3]
-    string? SourceTag = null); // Persistent | FastGeo | Landscape | Instanced
+    string? SourceTag = null, // Persistent | FastGeo | Landscape | Instanced
+    float[]? CustomPrimitiveData = null);
 
 public sealed record WorldActorSummary(
     string Id,
@@ -151,7 +153,8 @@ public sealed class WorldSceneReader(Packages packages, MaterialReader materials
         IReadOnlyList<string?>? OverrideMaterials,
         IReadOnlyList<FTransform>? InstanceWorldTransforms,
         int TotalInstanceCount,
-        string SourceTag);
+        string SourceTag,
+        float[]? CustomPrimitiveData = null);
 
     private sealed record CachedWorldScene(
         string FilePath,
@@ -170,6 +173,7 @@ public sealed class WorldSceneReader(Packages packages, MaterialReader materials
     private readonly object _cacheGate = new();
     private readonly LinkedList<string> _sceneLru = new();
     private readonly Dictionary<string, CachedWorldScene> _sceneCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, WorldOverview> _overviewCache = new(StringComparer.OrdinalIgnoreCase);
 
     public void ClearCache()
     {
@@ -177,6 +181,7 @@ public sealed class WorldSceneReader(Packages packages, MaterialReader materials
         {
             _sceneLru.Clear();
             _sceneCache.Clear();
+            _overviewCache.Clear();
         }
     }
 
@@ -239,6 +244,13 @@ public sealed class WorldSceneReader(Packages packages, MaterialReader materials
     {
         var filePath = packages.FilePath(path)
             ?? throw new FileNotFoundException($"not in the opened archives: {path}");
+
+        lock (_cacheGate)
+        {
+            if (_overviewCache.TryGetValue(filePath, out var cachedOv))
+                return cachedOv;
+        }
+
         var gf = packages.File(filePath);
         if (gf.Size > MaxPackageBytes)
             throw new InvalidDataException($"Map package exceeds {MaxPackageBytes / (1024 * 1024)} MB safety limit ({gf.Size:N0} B).");
@@ -263,12 +275,14 @@ public sealed class WorldSceneReader(Packages packages, MaterialReader materials
 
         float[] bMin = [float.MaxValue, float.MaxValue, float.MaxValue];
         float[] bMax = [float.MinValue, float.MinValue, float.MinValue];
+        static bool IsSanePoint(float[] pt) =>
+            pt.Length >= 3 &&
+            float.IsFinite(pt[0]) && float.IsFinite(pt[1]) && float.IsFinite(pt[2]) &&
+            Math.Abs(pt[0]) < 100_000f && Math.Abs(pt[1]) < 100_000f && Math.Abs(pt[2]) < 100_000f;
+
         void ExpandBounds(float[] pt)
         {
-            for (var k = 0; k < 3; k++)
-            {
-                if (!float.IsFinite(pt[k])) return;
-            }
+            if (!IsSanePoint(pt)) return;
             for (var k = 0; k < 3; k++)
             {
                 bMin[k] = Math.Min(bMin[k], pt[k]);
@@ -397,7 +411,7 @@ public sealed class WorldSceneReader(Packages packages, MaterialReader materials
             var isHlod = gridName.StartsWith("HLOD", StringComparison.OrdinalIgnoreCase) ||
                          cell.Name.Contains("HLOD", StringComparison.OrdinalIgnoreCase);
 
-            if (!isHlod)
+            if (!isHlod && state == "readable" && extMeters > 0f && extMeters < 50_000f && IsSanePoint(normMin) && IsSanePoint(normMax))
             {
                 ExpandBounds(normMin);
                 ExpandBounds(normMax);
@@ -423,8 +437,25 @@ public sealed class WorldSceneReader(Packages packages, MaterialReader materials
             bMax = [50f, 50f, 50f];
         }
 
+        float[] recFocus;
+        var validDetailCells = cells.Where(c => !c.IsHlod && c.State == "readable" && IsSanePoint(c.Center) &&
+            (Math.Abs(c.Center[0]) > 1f || Math.Abs(c.Center[2]) > 1f)).ToArray();
+        if (validDetailCells.Length > 0)
+        {
+            // Pick median cell location so Open World opens on an actual populated district instead of (0,0,0).
+            var xs = validDetailCells.Select(c => c.Center[0]).Order().ToArray();
+            var ys = validDetailCells.Select(c => c.Center[1]).Order().ToArray();
+            var zs = validDetailCells.Select(c => c.Center[2]).Order().ToArray();
+            var mid = validDetailCells.Length / 2;
+            recFocus = [xs[mid], ys[mid], zs[mid]];
+        }
+        else
+        {
+            recFocus = [(bMin[0] + bMax[0]) * 0.5f, (bMin[1] + bMax[1]) * 0.5f, (bMin[2] + bMax[2]) * 0.5f];
+        }
+
         var isGen = filePath.Contains("/_Generated_/", StringComparison.OrdinalIgnoreCase);
-        return new WorldOverview(
+        var ov = new WorldOverview(
             filePath,
             Path.GetFileNameWithoutExtension(filePath),
             ClassifyMapCategory(filePath, isGen, cells.Count),
@@ -441,7 +472,15 @@ public sealed class WorldSceneReader(Packages packages, MaterialReader materials
             bMax,
             grids.DistinctBy(g => g.Name, StringComparer.OrdinalIgnoreCase).ToArray(),
             cells.OrderBy(c => c.IsHlod).ThenBy(c => c.Priority).ToArray(),
-            sublevels);
+            sublevels,
+            recFocus);
+
+        lock (_cacheGate)
+        {
+            if (_overviewCache.Count >= 16) _overviewCache.Clear();
+            _overviewCache[filePath] = ov;
+        }
+        return ov;
     }
 
     public WorldScenePage ReadPage(string path, int offset = 0, int limit = 250)
@@ -471,7 +510,12 @@ public sealed class WorldSceneReader(Packages packages, MaterialReader materials
                 if (!meshCatalogMap.TryGetValue(smObjPath, out var meshRef))
                 {
                     int? embeddedIdx = null;
-                    if (scene.ExportIndexByPath.TryGetValue(smObjPath, out var emb) && scene.EmbeddedStaticMeshes.ContainsKey(smObjPath))
+                    if (smObjPath.StartsWith("landscape:", StringComparison.OrdinalIgnoreCase) &&
+                        int.TryParse(smObjPath["landscape:".Length..], out var lIdx))
+                    {
+                        embeddedIdx = lIdx;
+                    }
+                    else if (scene.ExportIndexByPath.TryGetValue(smObjPath, out var emb) && scene.EmbeddedStaticMeshes.ContainsKey(smObjPath))
                         embeddedIdx = emb;
 
                     var smFile = embeddedIdx == null
@@ -533,7 +577,8 @@ public sealed class WorldSceneReader(Packages packages, MaterialReader materials
                 instCount,
                 truncatedInst,
                 instPacked,
-                entry.SourceTag));
+                entry.SourceTag,
+                entry.CustomPrimitiveData));
         }
 
         // Only emit actors relevant to this page (plus top-level actors on page 0) to keep JSON light
@@ -736,16 +781,36 @@ public sealed class WorldSceneReader(Packages packages, MaterialReader materials
                             overrides,
                             instWorld,
                             instCount,
-                            "FastGeo"));
+                            "FastGeo",
+                            fgItem.CustomPrimitiveData));
                     }
                 }
                 continue;
             }
 
+            if (exp.ExportType.Equals("LandscapeComponent", StringComparison.OrdinalIgnoreCase))
+            {
+                var id = exp.GetPathName();
+                if (!seenIds.Add(id)) continue;
+                var actorObj = ResolveActorOwner(exp);
+                var actorId = actorObj?.GetPathName() ?? id;
+                var actorName = actorObj?.Name ?? exp.Name;
+                var actorClass = actorObj?.ExportType ?? "Landscape";
+                actorCompCounts[actorId] = actorCompCounts.GetValueOrDefault(actorId) + 1;
+                actorRenderCounts[actorId] = actorRenderCounts.GetValueOrDefault(actorId) + 1;
+                var local = GetLocalTransform(exp);
+                var world = GetWorldTransform(exp);
+                renderables.Add(new CachedRenderableEntry(
+                    id, actorId, actorName, actorClass, exp.Name, exp.ExportType,
+                    Packages.ObjectPath(ReadPackageIndex(exp, "AttachParent", tplCache)),
+                    world, local, null, $"landscape:{i}", null, null, 0, "Landscape"));
+                continue;
+            }
+
             var isSceneComp = exp is UStaticMeshComponent || exp.ExportType is
                 "StaticMeshComponent" or "InstancedStaticMeshComponent" or "HierarchicalInstancedStaticMeshComponent" or
-                "PCGBuildingStaticMeshComponent" or "PCGManagedISMComponent" or "SceneComponent" or
-                "PointLightComponent" or "SpotLightComponent" or "DirectionalLightComponent" or "ProceduralMeshComponent";
+                "FoliageInstancedStaticMeshComponent" or "PCGBuildingStaticMeshComponent" or "PCGManagedISMComponent" or
+                "SceneComponent" or "PointLightComponent" or "SpotLightComponent" or "DirectionalLightComponent" or "ProceduralMeshComponent";
 
             if (isSceneComp)
             {
@@ -757,7 +822,7 @@ public sealed class WorldSceneReader(Packages packages, MaterialReader materials
 
                 if (exp is UStaticMeshComponent || exp.ExportType is
                     "StaticMeshComponent" or "InstancedStaticMeshComponent" or "HierarchicalInstancedStaticMeshComponent" or
-                    "PCGBuildingStaticMeshComponent" or "PCGManagedISMComponent")
+                    "FoliageInstancedStaticMeshComponent" or "PCGBuildingStaticMeshComponent" or "PCGManagedISMComponent")
                 {
                     var id = exp.GetPathName();
                     if (!seenIds.Add(id)) continue;
@@ -781,6 +846,8 @@ public sealed class WorldSceneReader(Packages packages, MaterialReader materials
                             instWorld[k] = ComposeUeTransform(world, perInst[k].TransformData);
                     }
 
+                    var cpd = ReadCustomPrimitiveData(exp, tplCache);
+
                     actorRenderCounts[actorId] = actorRenderCounts.GetValueOrDefault(actorId) + 1;
                     renderables.Add(new CachedRenderableEntry(
                         id,
@@ -797,7 +864,8 @@ public sealed class WorldSceneReader(Packages packages, MaterialReader materials
                         overrides,
                         instWorld,
                         instCount,
-                        instCount > 0 ? "Instanced" : "Persistent"));
+                        instCount > 0 ? "Instanced" : "Persistent",
+                        cpd));
                 }
             }
             else if (exp.Properties.Any(p => p.Name.Text == "RootComponent") ||
@@ -863,7 +931,10 @@ public sealed class WorldSceneReader(Packages packages, MaterialReader materials
             warnings.Distinct().Take(20).ToArray());
     }
 
-    public byte[]? ReadEmbeddedStaticMeshDmdl(string umapPath, int exportIndex)
+    public byte[]? ReadEmbeddedStaticMeshDmdl(string umapPath, int exportIndex) =>
+        ReadEmbeddedStaticMesh(umapPath, exportIndex)?.ToDmdl();
+
+    public MeshData? ReadEmbeddedStaticMesh(string umapPath, int exportIndex)
     {
         var filePath = packages.FilePath(umapPath);
         if (filePath == null) return null;
@@ -894,12 +965,13 @@ public sealed class WorldSceneReader(Packages packages, MaterialReader materials
         }
 
         var read = StaticMeshReader.Read(bytes, startOffset, Bulk, sm.StaticMaterials?.Length ?? 0);
+        if (read.Lods.Count == 0) return null;
         var infos = (sm.StaticMaterials ?? [])
             .Select((m, i) => materials.Read(m.MaterialInterface, m.MaterialSlotName?.Text ?? $"slot {i}"))
             .ToList();
-        var used = read.Lods.SelectMany(l => l.Sections).Max(s => s.Material);
+        var used = read.Lods.SelectMany(l => l.Sections).Select(s => s.Material).DefaultIfEmpty(0).Max();
         while (infos.Count <= used) infos.Add(MaterialReader.Default($"slot {infos.Count}"));
-        return new MeshData { Name = sm.Name, Kind = "static", Materials = infos, Lods = read.Lods }.ToDmdl();
+        return new MeshData { Name = sm.Name, Kind = "static", Materials = infos, Lods = read.Lods };
     }
 
     private static string ClassifyMapCategory(string path, bool isGenerated, int generatedCellCount)
@@ -1068,6 +1140,24 @@ public sealed class WorldSceneReader(Packages packages, MaterialReader materials
         q1.W * q2.Y - q1.X * q2.Z + q1.Y * q2.W + q1.Z * q2.X,
         q1.W * q2.Z + q1.X * q2.Y - q1.Y * q2.X + q1.Z * q2.W,
         q1.W * q2.W - q1.X * q2.X - q1.Y * q2.Y - q1.Z * q2.Z);
+
+    private static float[]? ReadCustomPrimitiveData(UObject exp, Dictionary<string, UObject?> tplCache)
+    {
+        try
+        {
+            var tag = ReadTag(exp, "DefaultCustomPrimitiveData", tplCache) ?? ReadTag(exp, "CustomPrimitiveData", tplCache);
+            if (tag?.Tag?.GenericValue is not FScriptStruct { StructType: FStructFallback fb }) return null;
+            var arr = fb.Properties.FirstOrDefault(p => p.Name.Text == "Data")?.Tag?.GenericValue as UScriptArray;
+            if (arr == null || arr.Properties.Count == 0) return null;
+            var list = new List<float>(Math.Min(arr.Properties.Count, 16));
+            foreach (var item in arr.Properties.Take(16))
+            {
+                if (item?.GenericValue is float f && float.IsFinite(f)) list.Add(f);
+            }
+            return list.Count > 0 ? list.ToArray() : null;
+        }
+        catch { return null; }
+    }
 
     private static FPackageIndex? ReadPackageIndex(UObject obj, string propName, Dictionary<string, UObject?> tplCache) =>
         ReadTag(obj, propName, tplCache)?.Tag?.GenericValue as FPackageIndex;

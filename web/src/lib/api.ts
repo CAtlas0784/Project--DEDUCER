@@ -894,6 +894,7 @@ export type WorldOverview = {
   grids: WorldSpatialGridInfo[]
   cells: WorldStreamingCellInfo[]
   streamingLevels: WorldSublevelInfo[]
+  recommendedFocus?: [number, number, number] | null
 }
 export type WorldMeshRef = {
   meshId: string
@@ -1075,6 +1076,8 @@ export type VideoItem = { path: string; name?: string; size?: number; encrypted?
 export type Settings = {
   language: 'th' | 'en'; outputDir: string; cacheDir: string; cacheBytes: number
   gameDir?: string; autoProcessOnLaunch?: boolean; autoExtractAllOnLaunch?: boolean; maxConcurrency?: number; audioDecoder?: string
+  unrealEnginePath?: string; unrealProjectPath?: string; preferredRenderer?: string
+  defaultRenderWidth?: number; defaultRenderHeight?: number; defaultRenderSamples?: number; renderTimeoutSeconds?: number
 }
 export type Key = { t: number; v: number | boolean; interp?: string }
 export type Section = {

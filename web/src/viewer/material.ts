@@ -83,19 +83,24 @@ export async function buildMaterial(info: MaterialInfo, textures: TextureStore):
   if (emissive) {
     material.emissiveMap = emissive
     material.emissive.set(0xffffff)
-  } else if (info.emissiveColor) {
+    material.emissiveIntensity = Math.min(2.5, info.emissiveColor?.[3] ?? 1)
+  } else if (info.emissiveColor && !emissiveMask && (profile === 'emissiveFire' || blend === 'additive')) {
+    // Only flood global emissive when there is no emissiveMask and the material is genuinely fire/additive.
     material.emissive.setRGB(info.emissiveColor[0] ?? 1, info.emissiveColor[1] ?? 0.5, info.emissiveColor[2] ?? 0.1)
-    material.emissiveIntensity = Math.min(8, info.emissiveColor[3] ?? 1)
+    material.emissiveIntensity = Math.min(2.5, info.emissiveColor[3] ?? 1)
   }
   material.alphaMap = opacity
 
-  if (profile === 'frontHair') {
-    material.alphaTest = info.alphaCutoff ?? 0.333
-    material.depthWrite = true
-  } else if (profile === 'hair') {
-    material.alphaTest = info.alphaCutoff ?? 0.333
+  if (profile === 'frontHair' || profile === 'hair') {
+    material.alphaTest = info.alphaCutoff ?? 0.35
     material.alphaToCoverage = true
     material.depthWrite = true
+    material.side = THREE.DoubleSide
+  } else if (profile === 'emissiveFire' && (blend === 'translucent' || blend === 'additive' || !opacity)) {
+    material.transparent = true
+    material.depthWrite = false
+    material.side = THREE.DoubleSide
+    if (blend === 'additive' || !opacity) material.blending = THREE.AdditiveBlending
   } else if (blend.includes('mask')) {
     material.alphaTest = info.alphaCutoff ?? 0.333
   } else if (/trans|add|alpha/.test(blend)) {
@@ -126,7 +131,7 @@ export async function buildMaterial(info: MaterialInfo, textures: TextureStore):
     shader.uniforms.uTime = timeUniform
     shader.uniforms.uEmissiveMask = { value: emissiveMask }
     shader.uniforms.uHasEmissiveMask = { value: emissiveMask ? 1 : 0 }
-    shader.uniforms.uEmissiveCol = { value: new THREE.Vector4(emCol[0] ?? 1, emCol[1] ?? 0.5, emCol[2] ?? 0.1, Math.min(8, emCol[3] ?? 1)) }
+    shader.uniforms.uEmissiveCol = { value: new THREE.Vector4(emCol[0] ?? 1, emCol[1] ?? 0.5, emCol[2] ?? 0.1, Math.min(2.5, emCol[3] ?? 1)) }
     shader.uniforms.uUvScaleOffset = { value: new THREE.Vector4(uvTr[0] ?? 1, uvTr[1] ?? 1, uvTr[2] ?? 0, uvTr[3] ?? 0) }
     shader.uniforms.uUvPan = { value: new THREE.Vector2(uvTr[4] ?? 0, uvTr[5] ?? 0) }
     shader.uniforms.uFlipbook = { value: new THREE.Vector3(fb[0] ?? 1, fb[1] ?? 1, fb[2] ?? 0) }
@@ -165,26 +170,20 @@ export async function buildMaterial(info: MaterialInfo, textures: TextureStore):
       )
     }
 
-    // Fragment shader enhancements: FrontHair dithered scatter, EmissiveMask + Fire, Fresnel rim
+    // Fragment shader enhancements: EmissiveMask + Fire (with smooth luminance alpha if unmasked), Fresnel rim.
+    // Smooth hair alpha-to-coverage is used instead of coarse 4x4 Bayer checkerboard discard.
     shader.fragmentShader =
       (emissiveMask ? `uniform sampler2D uEmissiveMask;\nuniform float uHasEmissiveMask;\n` : '') +
       (profile === 'emissiveFire' ? `uniform float uTime;\n` : '') +
       `uniform vec4 uEmissiveCol;\nuniform vec4 uFresnel;\nuniform float uFresnelB;\nuniform float uFrontHairOpacity;\n` +
       shader.fragmentShader
 
-    if (profile === 'frontHair') {
+    if (profile === 'emissiveFire' && !opacity) {
       shader.fragmentShader = shader.fragmentShader.replace(
-        '#include <alphatest_fragment>',
-        `#include <alphatest_fragment>
-        vec2 bayerCoord = mod(floor(gl_FragCoord.xy), 4.0);
-        int bx = int(bayerCoord.x);
-        int by = int(bayerCoord.y);
-        float bayer4 = 0.5;
-        if (by == 0) bayer4 = (bx == 0 ? 0.0625 : bx == 1 ? 0.5625 : bx == 2 ? 0.1875 : 0.6875);
-        else if (by == 1) bayer4 = (bx == 0 ? 0.8125 : bx == 1 ? 0.3125 : bx == 2 ? 0.9375 : 0.4375);
-        else if (by == 2) bayer4 = (bx == 0 ? 0.2500 : bx == 1 ? 0.7500 : bx == 2 ? 0.1250 : 0.6250);
-        else bayer4 = (bx == 0 ? 1.0000 : bx == 1 ? 0.5000 : bx == 2 ? 0.8750 : 0.3750);
-        if (uFrontHairOpacity < bayer4) discard;`,
+        '#include <alphamap_fragment>',
+        `#include <alphamap_fragment>
+        float lumAlpha = clamp(max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b)) * 1.4, 0.0, 1.0);
+        diffuseColor.a *= lumAlpha;`,
       )
     }
 
