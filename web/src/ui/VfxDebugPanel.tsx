@@ -18,7 +18,7 @@ export type EmitterRuntimeDiagnostics = {
   usedSpawnFallback: boolean
   usedVelocityFallback: boolean
   usedColorFallback: boolean
-  simulationMode: 'closed-form' | 'hybrid-checkpoint' | 'ribbon' | 'light'
+  simulationMode: 'closed-form' | 'hybrid-checkpoint' | 'vectorvm' | 'ribbon' | 'light'
 }
 
 export type VfxDebugSystemEntry = {

@@ -379,6 +379,9 @@ public sealed class MediaService
 
     public NiagaraVfxSystemData? ReadVfx(string path) => _vfx.Read(Canonical(path));
 
+    /// <summary><c>GET vfx/vm</c>: the system's VectorVM scripts, ready to run.</summary>
+    public NiagaraVmProgramData? ReadVfxVm(string path) => _vfx.ReadVmProgram(Canonical(path));
+
     public NiagaraVfxCoverageReport GetVfxCoverage(int sampleLimit = 200) =>
         CachedIndexJson($"vfx-coverage-{Math.Clamp(sampleLimit, 1, 500)}", () => _vfx.BuildCoverageReport(sampleLimit));
 

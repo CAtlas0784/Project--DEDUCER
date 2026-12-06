@@ -30,6 +30,9 @@ export type ParticleSample = {
   d1: number
   d2: number
   d3: number
+  /** Per-particle sprite alignment / facing (three.js space), when the emitter writes them (VectorVM). */
+  align?: [number, number, number]
+  facing?: [number, number, number]
 }
 
 export type EmitterSimResult = {
@@ -37,7 +40,7 @@ export type EmitterSimResult = {
   activeCount: number
   poolCapacity: number
   cappedAtLimit: boolean
-  simulationMode: 'closed-form' | 'hybrid-checkpoint'
+  simulationMode: 'closed-form' | 'hybrid-checkpoint' | 'vectorvm'
   usedSpawnFallback: boolean
   usedVelocityFallback: boolean
   usedColorFallback: boolean

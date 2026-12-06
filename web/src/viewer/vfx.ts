@@ -5,6 +5,8 @@ import { Container, type ModelJson } from './binary'
 import type { Character } from './character'
 import { buildParticleMaterial } from './material'
 import type { TextureStore } from './textures'
+import type { VmProgram } from './niagaraVm'
+import { toParticleSamples, VmSystemSim } from './niagaraVmHost'
 import { createEmitterSimCache, evaluateEmitterAtTime, MAX_PARTICLES_PER_EMITTER, sampleCurveLut, type EmitterSimCache } from './vfxSim'
 
 type EmitterInstance = {
@@ -47,6 +49,14 @@ export class NiagaraVfxGroup {
   attachSocket: string | null = null
   isCharacterEffect = false
 
+  /** Off: every emitter uses the closed-form approximation (for before/after comparisons). */
+  static useVm = true
+  /** The system's own time at the last setTime, for diagnostics. */
+  lastTime = 0
+  /** Runs the cooked VectorVM scripts, when the system has them. */
+  vm: VmSystemSim | null = null
+  private vmEmitters = new Set<string>()
+
   private disposed = false
   private readonly ownMaterials: THREE.Material[] = []
   private readonly ownGeometries: THREE.BufferGeometry[] = []
@@ -63,9 +73,23 @@ export class NiagaraVfxGroup {
     signal?: AbortSignal,
     attachSocket: string | null = null,
   ): Promise<NiagaraVfxGroup | null> {
-    const data = await get<NiagaraVfxSystemData>('vfx', { path }, signal)
+    const [data, program] = await Promise.all([
+      get<NiagaraVfxSystemData>('vfx', { path }, signal),
+      get<VmProgram>('vfx/vm', { path }, signal).catch(() => null),
+    ])
     if (!data || signal?.aborted) return null
     const vfx = new NiagaraVfxGroup(data, attachSocket)
+    if (program) {
+      try {
+        const sim = new VmSystemSim(program)
+        if (sim.runnable) {
+          vfx.vm = sim
+          for (const e of program.emitters) if (e.simTarget === 'CPUSim' && e.spawn && e.update) vfx.vmEmitters.add(e.name)
+        }
+      } catch (error) {
+        console.warn('VectorVM: cannot run', path, error)
+      }
+    }
     await vfx.build(textures, signal)
     return vfx
   }
@@ -139,7 +163,8 @@ export class NiagaraVfxGroup {
       this.ownMaterials.push(mat)
 
       const initEval = evaluateEmitterAtTime(idx, r, 0, simCache)
-      const capacity = Math.min(MAX_PARTICLES_PER_EMITTER, Math.max(1, initEval.poolCapacity))
+      const viaVm = this.vmEmitters.has(r.emitterName)
+      const capacity = viaVm ? MAX_PARTICLES_PER_EMITTER : Math.min(MAX_PARTICLES_PER_EMITTER, Math.max(1, initEval.poolCapacity))
 
       if (kind === 'mesh' && r.meshFilePath) {
         const geom = await this.loadStaticMeshGeometry(r.meshFilePath, signal)
@@ -309,6 +334,7 @@ export class NiagaraVfxGroup {
   setTime(timeSec: number, camera?: THREE.Camera) {
     if (this.disposed) return
     const t = Math.max(0, timeSec)
+    this.lastTime = t
     if (camera) {
       camera.getWorldQuaternion(tmpCamQuat)
       camera.getWorldPosition(tmpCamPos)
@@ -318,8 +344,19 @@ export class NiagaraVfxGroup {
     }
     this.group.updateMatrixWorld(true)
 
+    let vmSets: ReturnType<VmSystemSim['evaluate']> | null = null
+    if (this.vm && NiagaraVfxGroup.useVm) {
+      try { vmSets = this.vm.evaluate(t) } catch (error) { console.warn('VectorVM: stopped', this.data.assetPath, error); this.vm = null }
+    }
     for (const em of this.emitters) {
-      const sim = evaluateEmitterAtTime(em.index, em.data, t, em.simCache)
+      const vmParticles = vmSets && this.vmEmitters.has(em.data.emitterName) ? toParticleSamples(vmSets.get(em.data.emitterName) ?? null) : null
+      const sim = vmParticles
+        ? {
+            particles: vmParticles.slice(0, em.capacity), activeCount: Math.min(vmParticles.length, em.capacity), poolCapacity: em.capacity,
+            cappedAtLimit: vmParticles.length > em.capacity, simulationMode: 'vectorvm' as const,
+            usedSpawnFallback: false, usedVelocityFallback: false, usedColorFallback: false,
+          }
+        : evaluateEmitterAtTime(em.index, em.data, t, em.simCache)
 
       if (em.kind === 'light' && em.light) {
         const p = sim.particles[0]
@@ -464,8 +501,8 @@ export class NiagaraVfxGroup {
             tmpFwd.crossVectors(tmpRight, tmpUp).normalize()
             tmpBasis.makeBasis(tmpRight, tmpUp, tmpFwd)
             dummy.quaternion.setFromRotationMatrix(tmpBasis)
-          } else if (align.includes('custom') && em.data.customAlignmentVector) {
-            const cav = em.data.customAlignmentVector
+          } else if (align.includes('custom') && (p.align ?? em.data.customAlignmentVector)) {
+            const cav = p.align ?? em.data.customAlignmentVector!
             tmpUp.set(cav[0], cav[1], cav[2]).normalize()
             tmpWorldPos.copy(dummy.position).applyMatrix4(this.group.matrixWorld)
             tmpToCam.subVectors(tmpCamPos, tmpWorldPos).normalize()
@@ -475,8 +512,8 @@ export class NiagaraVfxGroup {
             tmpFwd.crossVectors(tmpRight, tmpUp).normalize()
             tmpBasis.makeBasis(tmpRight, tmpUp, tmpFwd)
             dummy.quaternion.setFromRotationMatrix(tmpBasis)
-          } else if (facing.includes('custom') && em.data.customFacingVector) {
-            const cfv = em.data.customFacingVector
+          } else if (facing.includes('custom') && (p.facing ?? em.data.customFacingVector)) {
+            const cfv = p.facing ?? em.data.customFacingVector!
             tmpFwd.set(cfv[0], cfv[1], cfv[2]).normalize()
             tmpUp.set(0, 1, 0)
             tmpRight.crossVectors(tmpUp, tmpFwd)
@@ -540,3 +577,6 @@ export class NiagaraVfxGroup {
     this.ownMaterials.length = 0
   }
 }
+
+// Lets self-tests switch the VectorVM path off and on for before/after captures.
+if (typeof window !== 'undefined') (window as unknown as { deducerVfx?: typeof NiagaraVfxGroup }).deducerVfx = NiagaraVfxGroup

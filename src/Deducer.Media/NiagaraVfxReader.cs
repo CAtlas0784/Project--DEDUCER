@@ -195,7 +195,7 @@ public sealed record NiagaraVfxCoverageReport(
 /// VM StatScope module stacks, ShaderLUT curves, and honest simulation diagnostics from
 /// <c>UNiagaraSystem</c> and <c>UNiagaraEmitter</c> packages.
 /// </summary>
-public sealed class NiagaraVfxReader(Packages packages, MaterialReader materials)
+public sealed partial class NiagaraVfxReader(Packages packages, MaterialReader materials)
 {
     private static readonly HashSet<string> SupportedModuleNames = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -254,88 +254,7 @@ public sealed class NiagaraVfxReader(Packages packages, MaterialReader materials
         var systemUpdateScript = ResolveScriptProp(primary, "SystemUpdateScript");
         var compiledVariables = ExtractCompiledVariableNames(primary);
 
-        var emitterRecords = new List<ResolvedEmitter>();
-
-        if (primary.ExportType == "NiagaraEmitter")
-        {
-            var unique = StrProp(primary, "UniqueEmitterName") ?? primary.Name;
-            emitterRecords.Add(new ResolvedEmitter(unique, "Standard", primary, null, null, exports));
-        }
-        else if (PropVal(primary, "EmitterHandles") is UScriptArray handles)
-        {
-            foreach (var h in handles.Properties)
-            {
-                var st = UnwrapStruct(h?.GenericValue);
-                if (st == null) continue;
-                var enabled = BoolProp(st, "bIsEnabled", true);
-                if (!enabled) continue;
-
-                var handleName = StrProp(st, "Name") ?? "Emitter";
-                var emitterMode = CleanEnum(PropVal(st, "EmitterMode")?.ToString());
-
-                UObject? standardEmitter = null;
-                FGuid? targetVersion = null;
-                UObject? statelessEmitter = null;
-                IReadOnlyList<UObject> scopeExports = exports;
-
-                if (PropVal(st, "StatelessEmitter") is FPackageIndex slIdx && !slIdx.IsNull)
-                {
-                    statelessEmitter = LoadUObject(slIdx, missingDeps, sysWarnings, out var extExports);
-                    if (extExports != null) scopeExports = extExports;
-                }
-
-                if (PropVal(st, "VersionedInstance") is var viRaw && UnwrapStruct(viRaw) is { } viSt)
-                {
-                    if (PropVal(viSt, "Version") is FGuid vg) targetVersion = vg;
-                    else if (UnwrapStruct(PropVal(viSt, "Version")) is { } vgSt) targetVersion = ReadGuid(vgSt);
-
-                    if (PropVal(viSt, "Emitter") is FPackageIndex emIdx && !emIdx.IsNull)
-                    {
-                        standardEmitter = LoadUObject(emIdx, missingDeps, sysWarnings, out var extExports);
-                        if (extExports != null) scopeExports = extExports;
-                    }
-                }
-
-                if (standardEmitter == null && PropVal(st, "Instance") is FPackageIndex instIdx && !instIdx.IsNull)
-                {
-                    var obj = LoadUObject(instIdx, missingDeps, sysWarnings, out var extExports);
-                    if (obj?.ExportType == "NiagaraStatelessEmitter") statelessEmitter = obj;
-                    else if (obj != null) standardEmitter = obj;
-                    if (extExports != null) scopeExports = extExports;
-                }
-
-                if (emitterMode == null)
-                    emitterMode = statelessEmitter != null && standardEmitter == null ? "Stateless" : "Standard";
-
-                if (string.Equals(emitterMode, "Stateless", StringComparison.OrdinalIgnoreCase) && statelessEmitter != null)
-                {
-                    emitterRecords.Add(new ResolvedEmitter(handleName, "Stateless", null, null, statelessEmitter, scopeExports));
-                }
-                else if (standardEmitter != null)
-                {
-                    emitterRecords.Add(new ResolvedEmitter(handleName, "Standard", standardEmitter, targetVersion, null, scopeExports));
-                }
-                else if (statelessEmitter != null)
-                {
-                    emitterRecords.Add(new ResolvedEmitter(handleName, "Stateless", null, null, statelessEmitter, scopeExports));
-                }
-            }
-        }
-
-        // Fallback if EmitterHandles was empty or omitted
-        if (emitterRecords.Count == 0)
-        {
-            foreach (var e in exports.Where(x => x.ExportType == "NiagaraEmitter"))
-            {
-                var unique = StrProp(e, "UniqueEmitterName") ?? e.Name;
-                emitterRecords.Add(new ResolvedEmitter(unique, "Standard", e, null, null, exports));
-            }
-            foreach (var se in exports.Where(x => x.ExportType == "NiagaraStatelessEmitter"))
-            {
-                var unique = StrProp(se, "UniqueEmitterName") ?? se.Name;
-                emitterRecords.Add(new ResolvedEmitter(unique, "Stateless", null, null, se, exports));
-            }
-        }
+        var emitterRecords = ResolveEmitters(primary, exports, missingDeps, sysWarnings);
 
         var emitterNames = emitterRecords.Select(e => e.HandleName).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         var renderers = new List<NiagaraVfxRendererData>();
@@ -1981,6 +1900,94 @@ public sealed class NiagaraVfxReader(Packages packages, MaterialReader materials
         if (r == null && g == null && b == null && a == null) return false;
         rgba = [r ?? 1f, g ?? 1f, b ?? 1f, a ?? 1f];
         return true;
+    }
+
+    private List<ResolvedEmitter> ResolveEmitters(UObject primary, UObject[] exports, List<string> missingDeps, List<string> sysWarnings)
+    {
+        var emitterRecords = new List<ResolvedEmitter>();
+
+        if (primary.ExportType == "NiagaraEmitter")
+        {
+            var unique = StrProp(primary, "UniqueEmitterName") ?? primary.Name;
+            emitterRecords.Add(new ResolvedEmitter(unique, "Standard", primary, null, null, exports));
+        }
+        else if (PropVal(primary, "EmitterHandles") is UScriptArray handles)
+        {
+            foreach (var h in handles.Properties)
+            {
+                var st = UnwrapStruct(h?.GenericValue);
+                if (st == null) continue;
+                var enabled = BoolProp(st, "bIsEnabled", true);
+                if (!enabled) continue;
+
+                var handleName = StrProp(st, "Name") ?? "Emitter";
+                var emitterMode = CleanEnum(PropVal(st, "EmitterMode")?.ToString());
+
+                UObject? standardEmitter = null;
+                FGuid? targetVersion = null;
+                UObject? statelessEmitter = null;
+                IReadOnlyList<UObject> scopeExports = exports;
+
+                if (PropVal(st, "StatelessEmitter") is FPackageIndex slIdx && !slIdx.IsNull)
+                {
+                    statelessEmitter = LoadUObject(slIdx, missingDeps, sysWarnings, out var extExports);
+                    if (extExports != null) scopeExports = extExports;
+                }
+
+                if (PropVal(st, "VersionedInstance") is var viRaw && UnwrapStruct(viRaw) is { } viSt)
+                {
+                    if (PropVal(viSt, "Version") is FGuid vg) targetVersion = vg;
+                    else if (UnwrapStruct(PropVal(viSt, "Version")) is { } vgSt) targetVersion = ReadGuid(vgSt);
+
+                    if (PropVal(viSt, "Emitter") is FPackageIndex emIdx && !emIdx.IsNull)
+                    {
+                        standardEmitter = LoadUObject(emIdx, missingDeps, sysWarnings, out var extExports);
+                        if (extExports != null) scopeExports = extExports;
+                    }
+                }
+
+                if (standardEmitter == null && PropVal(st, "Instance") is FPackageIndex instIdx && !instIdx.IsNull)
+                {
+                    var obj = LoadUObject(instIdx, missingDeps, sysWarnings, out var extExports);
+                    if (obj?.ExportType == "NiagaraStatelessEmitter") statelessEmitter = obj;
+                    else if (obj != null) standardEmitter = obj;
+                    if (extExports != null) scopeExports = extExports;
+                }
+
+                if (emitterMode == null)
+                    emitterMode = statelessEmitter != null && standardEmitter == null ? "Stateless" : "Standard";
+
+                if (string.Equals(emitterMode, "Stateless", StringComparison.OrdinalIgnoreCase) && statelessEmitter != null)
+                {
+                    emitterRecords.Add(new ResolvedEmitter(handleName, "Stateless", null, null, statelessEmitter, scopeExports));
+                }
+                else if (standardEmitter != null)
+                {
+                    emitterRecords.Add(new ResolvedEmitter(handleName, "Standard", standardEmitter, targetVersion, null, scopeExports));
+                }
+                else if (statelessEmitter != null)
+                {
+                    emitterRecords.Add(new ResolvedEmitter(handleName, "Stateless", null, null, statelessEmitter, scopeExports));
+                }
+            }
+        }
+
+        // Fallback if EmitterHandles was empty or omitted
+        if (emitterRecords.Count == 0)
+        {
+            foreach (var e in exports.Where(x => x.ExportType == "NiagaraEmitter"))
+            {
+                var unique = StrProp(e, "UniqueEmitterName") ?? e.Name;
+                emitterRecords.Add(new ResolvedEmitter(unique, "Standard", e, null, null, exports));
+            }
+            foreach (var se in exports.Where(x => x.ExportType == "NiagaraStatelessEmitter"))
+            {
+                var unique = StrProp(se, "UniqueEmitterName") ?? se.Name;
+                emitterRecords.Add(new ResolvedEmitter(unique, "Stateless", null, null, se, exports));
+            }
+        }
+
+        return emitterRecords;
     }
 
     private sealed record ResolvedEmitter(
