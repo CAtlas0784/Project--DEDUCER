@@ -174,6 +174,11 @@ export function hlodCellActive(cells: WorldStreamingCellInfo[], c: WorldStreamin
   return dist <= range && dist >= hlodInnerRange(c, hlodLevelRanges(cells), DEFAULT_LOADING_RANGE * rangeScale, rangeScale)
 }
 
+/** `…/Dun_Airship_Assets01.umap` or `/Game/…/Dun_Airship_Assets01` → `dun_airship_assets01`. */
+export function levelKey(path: string): string {
+  return (path.split(/[\/]/).pop() ?? '').replace(/\.(umap|uasset)$/i, '').split('.')[0].toLowerCase()
+}
+
 export class WorldSceneStreamer {
   readonly root = new THREE.Group()
   readonly layers: Record<WorldLayerKey, THREE.Group> = {
@@ -188,6 +193,25 @@ export class WorldSceneStreamer {
 
   readonly nodeObjects = new Map<string, THREE.Object3D>()
   readonly nodeRecords = new Map<string, StreamedNodeRecord>()
+  /** Levels streamed so far, by lower-case package name (e.g. dun_airship_assets01). */
+  readonly loadedLevels = new Set<string>()
+  /** Level actors a sequence possesses (`level|actor`, lower case): the sequence draws them, so the map copy is hidden. */
+  private ownedActors = new Set<string>()
+  private readonly ownedHidden = new Set<THREE.Object3D>()
+
+  setOwnedActors(keys: Set<string>) {
+    this.ownedActors = keys
+    for (const o of this.ownedHidden) { o.userData.userHidden = false; o.visible = true }
+    this.ownedHidden.clear()
+    for (const rec of this.nodeRecords.values()) this.applyOwned(rec)
+  }
+
+  private applyOwned(rec: StreamedNodeRecord) {
+    if (!this.ownedActors.size || !this.ownedActors.has(`${levelKey(rec.sourceMapPath)}|${rec.node.actorName.toLowerCase()}`)) return
+    rec.object.userData.userHidden = true
+    rec.object.visible = false
+    this.ownedHidden.add(rec.object)
+  }
   readonly cellGroups = new Map<string, THREE.Group>()
 
   private readonly textures: TextureStore
@@ -294,6 +318,37 @@ export class WorldSceneStreamer {
       }
       rec.object.visible = rec.object.userData.userHidden !== true && visible
     }
+  }
+
+  /**
+   * What the scene shows at a point of the screen (x, y in -1..1): every streamed object the ray crosses, nearest
+   * first, with where it came from. For inspecting a map, not for gameplay.
+   */
+  probe(x: number, y: number, camera: THREE.Camera, max = 6) {
+    const ray = new THREE.Raycaster()
+    ray.setFromCamera(new THREE.Vector2(x, y), camera)
+    const byObject = new Map<THREE.Object3D, StreamedNodeRecord>()
+    for (const rec of this.nodeRecords.values()) byObject.set(rec.object, rec)
+    const hits = ray.intersectObject(this.root, true).filter((h) => h.object.visible)
+    const out: { distance: number; component: string; mesh: string; map: string; layer: string; material: string; instance?: number }[] = []
+    for (const h of hits) {
+      let rec: StreamedNodeRecord | undefined
+      for (let o: THREE.Object3D | null = h.object; o && !rec; o = o.parent) rec = byObject.get(o)
+      const mats = ([] as THREE.Material[]).concat((h.object as THREE.Mesh).material ?? [])
+      const group = (h.object as THREE.Mesh).geometry?.groups?.find((g) => h.faceIndex != null && h.faceIndex * 3 >= g.start && h.faceIndex * 3 < g.start + g.count)
+      const mat = mats[group?.materialIndex ?? 0] ?? mats[0]
+      out.push({
+        distance: +h.distance.toFixed(2),
+        component: rec?.node.componentName ?? h.object.name,
+        mesh: (rec?.meshRef?.objectPath ?? '').split('/').pop() ?? '',
+        map: (rec?.sourceMapPath ?? '').split('/').pop() ?? '',
+        layer: rec?.layer ?? '',
+        material: mat?.name ?? '',
+        instance: h.instanceId,
+      })
+      if (out.length >= max) break
+    }
+    return out
   }
 
   async loadMap(
@@ -466,6 +521,7 @@ export class WorldSceneStreamer {
       if (signal.aborted || this.disposed) return
       const pg = await get<WorldScenePage>('world/scene', { path: mapPath, offset, limit }, signal)
       if (signal.aborted || this.disposed) return
+      this.loadedLevels.add(levelKey(mapPath))
 
       for (const a of pg.actors) this.actorSet.add(a.id)
       if (pg.warnings?.length) {
@@ -607,6 +663,7 @@ export class WorldSceneStreamer {
         node, meshRef: ref, layer, sourceMapPath, containerName, object: obj,
         vertexCount: parsed.vertexCount, triangleCount: parsed.triangleCount, isHlod, sphere,
       })
+      this.applyOwned(this.nodeRecords.get(nodeKey)!)
       this.loadedNodeCount++
       this.renderableCount++
     }

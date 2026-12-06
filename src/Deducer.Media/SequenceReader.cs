@@ -30,6 +30,8 @@ public sealed class SequenceReader(ISequenceSource source)
         private readonly Dictionary<string, ISequenceExports?> _packages = new(StringComparer.OrdinalIgnoreCase);
         /// <summary>The actor or component each binding stands for.</summary>
         private readonly Dictionary<string, Node> _targets = new();
+        /// <summary>Level package and actor name of each possessable placed in a level, found or not.</summary>
+        private readonly Dictionary<string, (string Level, string Actor)> _placedIn = new();
         private readonly Dictionary<string, double> _sensors = new();
         private SequenceCurves _curves = null!;
         private double _tick, _fps, _start, _end;
@@ -130,8 +132,9 @@ public sealed class SequenceReader(ISequenceSource source)
                 var camera = target is { } c && Type(c.Value).Contains("CameraActor");
                 var single = target is not { } actor || Components(actor).Count(x => MeshOf(x) != null) <= 1;
                 var kind = camera ? "camera" : isVfxBinding ? "vfx" : spawnable ? "spawnable" : "actor";
+                var placedAt = _placedIn.TryGetValue(id, out var where) ? where : default;
                 bindings.Add(new SequenceBinding(id, labels.GetValueOrDefault(id) ?? Text(item["Name"]) ?? id,
-                    kind, parent, file, file == null ? null : from, missing, parent == null && single));
+                    kind, parent, file, file == null ? null : from, missing, parent == null && single, placedAt.Level, placedAt.Actor));
                 if (target is { } placed) fromLevel.AddRange(LevelTracks(id, parent, placed, camera));
             }
             return (bindings, fromLevel);
@@ -145,6 +148,7 @@ public sealed class SequenceReader(ISequenceSource source)
                 if (Text(location?["AssetPathName"]) is not { } asset || Text(location?["SubPathString"]) is not { Length: > 0 } inside) continue;
                 var level = Load(asset);
                 var name = inside.Split('.')[^1];
+                _placedIn[id] = (Packages.PackageName(asset), name);
                 var index = level == null ? -1 : level.FindActor(name);
                 if (index >= 0) _targets[id] = new Node(level!, index);
                 else lost[id] = level == null ? Packages.PackageName(asset) : $"{Packages.PackageName(asset)}:{inside}";

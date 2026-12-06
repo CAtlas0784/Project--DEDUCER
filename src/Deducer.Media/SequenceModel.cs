@@ -8,7 +8,11 @@ public sealed record SequenceKey(double T, double V, string Interp);
 /// <param name="ModelSource">Where the model came from: <c>level</c>, <c>blueprint</c>, or <c>name</c> (a guess from the file name).</param>
 /// <param name="Missing">Path of a model, level or actor that could not be read.</param>
 /// <param name="Assemble">False when the parts of this character are separate bindings, so no other parts must be added.</param>
-public sealed record SequenceBinding(string Id, string Name, string Kind, string? Parent, string? Model, string? ModelSource, string? Missing, bool Assemble);
+/// <param name="Level">For an actor placed in a level: the level's package (e.g. <c>/Game/…/Dun_Airship_Assets01</c>). The game only
+/// binds it while that level is loaded.</param>
+/// <param name="Actor">That actor's object name in the level (e.g. <c>StaticMeshActor_1260</c>).</param>
+public sealed record SequenceBinding(string Id, string Name, string Kind, string? Parent, string? Model, string? ModelSource, string? Missing, bool Assemble,
+    string? Level = null, string? Actor = null);
 
 public sealed record PackageDiagnostic(string Reason, string? Status = null, string? Container = null, string? Detail = null);
 

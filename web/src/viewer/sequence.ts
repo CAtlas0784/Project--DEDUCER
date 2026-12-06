@@ -148,6 +148,23 @@ export class SequencePlayer {
   /** The game camera at the last evaluated time. */
   camera: THREE.PerspectiveCamera | null = null
   hidden = new Set<string>()
+  /** Actors placed in levels the environment did not load: the game cannot bind them, so they are not drawn. */
+  levelHidden = new Set<string>()
+
+  /** Every possessed actor placed in a level, with whether the sequence draws a model for it. */
+  placedActors(): { id: string; level: string; actor: string; drawn: boolean }[] {
+    const out: { id: string; level: string; actor: string; drawn: boolean }[] = []
+    const walk = (lv: Level | null | undefined) => {
+      if (!lv) return
+      for (const a of lv.actors.values()) {
+        const b = a.binding
+        if (b.level && b.actor) out.push({ id: b.id, level: b.level, actor: b.actor, drawn: !!b.model && !b.missing })
+      }
+      for (const s of lv.shots) walk(s.level)
+    }
+    walk(this.root)
+    return out
+  }
   private channels = new WeakMap<Section, Map<string, Sampler>>()
   private firstChannel = new WeakMap<Section, { key: string; sample: Sampler } | null>()
   private clips = new Map<string, Promise<Clip | null>>()
@@ -426,7 +443,7 @@ export class SequencePlayer {
     const channel = visible ? this.firstSampler(visible) : null
     const value = channel ? channel.sample(time) ?? 1 : 1
     // A channel named "hidden" is inverted.
-    return !this.hidden.has(actor.binding.id) && (channel?.key.includes('hidden') ? value < 0.5 : value >= 0.5)
+    return !this.hidden.has(actor.binding.id) && !this.levelHidden.has(actor.binding.id) && (channel?.key.includes('hidden') ? value < 0.5 : value >= 0.5)
   }
 
   private releaseCharacter(actor: Actor) {

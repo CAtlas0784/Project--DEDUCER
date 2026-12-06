@@ -17,7 +17,7 @@ import { cameraKey, typing } from '@/viewer/navigator'
 import { SequencePlayer, type Level } from '@/viewer/sequence'
 import { TextureStore } from '@/viewer/textures'
 import { Viewport } from '@/viewer/viewport'
-import { WorldSceneStreamer, type WorldStreamStats } from '@/viewer/world'
+import { levelKey, WorldSceneStreamer, type WorldStreamStats } from '@/viewer/world'
 
 type Snapshot = { time: number; hidden: string[] }
 type TimelineSound = { voice: number; sound: number; music: number; locked: number }
@@ -186,6 +186,8 @@ export default function Timeline({ params }: PageProps) {
     envTexturesRef.current ??= new TextureStore(v.renderer, 512)
     if (!envStreamerRef.current) {
       const streamer = new WorldSceneStreamer(envTexturesRef.current, (st) => setEnvStats(st))
+      // Wire boxes stand in for meshes that could not be read: a map-debugging aid, not part of the scene.
+      streamer.missingGroup.visible = false
       v.scene.add(streamer.root)
       envStreamerRef.current = streamer
     }
@@ -209,6 +211,25 @@ export default function Timeline({ params }: PageProps) {
       })
     }
   }, [showEnv, effectiveEnvMap, envLayers, envInfo])
+
+  // Level actors the sequence possesses: like the game, bind them only when their level is loaded, and let the
+  // sequence's copy replace the map's (a door it opens, a lamp it hides).
+  const envLoading = envStats?.loading ?? true
+  useEffect(() => {
+    const streamer = envStreamerRef.current
+    if (!player) return
+    player.levelHidden.clear()
+    if (!showEnv || !streamer || envLoading) { streamer?.setOwnedActors(new Set()); return }
+    const owned = new Set<string>()
+    for (const a of player.placedActors()) {
+      // Cinematic levels (a shot's ANIMap, LGTMap, FXMap) are loaded by the sequence itself.
+      if (/\/SeqRes\//i.test(a.level)) continue
+      const level = levelKey(a.level)
+      if (!streamer.loadedLevels.has(level)) player.levelHidden.add(a.id)
+      else if (a.drawn) owned.add(`${level}|${a.actor.toLowerCase()}`)
+    }
+    streamer.setOwnedActors(owned)
+  }, [player, showEnv, envLoading, effectiveEnvMap])
 
   useEffect(() => {
     const v = viewport.current
@@ -283,7 +304,7 @@ export default function Timeline({ params }: PageProps) {
         }
         setState({})
         setPlayer(p)
-        window.deducer = { player: p, viewport: v, clock: c, audio: audio.current }
+        window.deducer = { player: p, viewport: v, clock: c, audio: audio.current, get world() { return envStreamerRef.current } }
       } catch (error) {
         if (!abort.signal.aborted) setState({ error: errorText(error) })
       }
