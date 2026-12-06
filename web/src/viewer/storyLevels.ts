@@ -14,16 +14,23 @@ export interface StoryLevels {
 }
 
 /**
- * Sublevel state (`levelKey` → shown) at `time`. A level the sequence possesses actors from starts shown: the
- * game binds those actors, so the level was loaded when the cut began, whatever the earlier cuts' tables say
- * (Cut014 possesses Assets04 actors although Cut004's graph unloads it). The cut's own toggles still apply.
+ * Sublevel state (`levelKey` → shown) at `time`. `firstShown` is, per level, the first time the sequence shows one
+ * of its possessed actors. A level starts loaded when the earlier cuts leave it loaded, or when the sequence shows
+ * its actors before its own graph loads it: the game could not show them otherwise. Possessing alone proves
+ * nothing (Cut014 possesses AmbientLight02's lights only to hide them; Cut020 shows them once node 26 loads it).
  */
-export function levelStateAt(data: StoryLevels, possessed: ReadonlySet<string>, time: number): Map<string, boolean> {
+export function levelStateAt(data: StoryLevels, firstShown: ReadonlyMap<string, number>, time: number): Map<string, boolean> {
   const keyOf = new Map(data.levels.map((l) => [l.id, levelKey(l.path)]))
+  const firstEnable = new Map<string, number>()
+  for (const t of data.toggles) {
+    const key = keyOf.get(t.id)
+    if (key && t.shown && !firstEnable.has(key)) firstEnable.set(key, t.time)
+  }
   const state = new Map<string, boolean>()
   for (const [id, shown] of Object.entries(data.start)) {
     const key = keyOf.get(Number(id))
-    if (key) state.set(key, shown || possessed.has(key))
+    const seen = key ? firstShown.get(key) : undefined
+    if (key) state.set(key, shown || (seen !== undefined && seen < (firstEnable.get(key) ?? Infinity)))
   }
   for (const t of data.toggles) {
     if (t.time > time) break

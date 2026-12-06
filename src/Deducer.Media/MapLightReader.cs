@@ -1,0 +1,243 @@
+using CUE4Parse.UE4.Assets.Exports;
+using CUE4Parse.UE4.Assets.Objects;
+using CUE4Parse.UE4.Objects.Core.Math;
+using CUE4Parse.UE4.Objects.UObject;
+
+namespace Deducer.Media;
+
+/// <param name="Kind"><c>point</c>, <c>spot</c>, <c>rect</c> or <c>directional</c>.</param>
+/// <param name="Position">three.js metres, in the level's own space.</param>
+/// <param name="Direction">three.js unit vector the light shines along (spot, rect and directional lights).</param>
+/// <param name="Intensity">Candelas for inverse-squared lights; Unreal's raw brightness for exponent-falloff lights,
+/// which it never converts; lux for directional lights.</param>
+/// <param name="Range">Attenuation radius in metres: Unreal fades the light to zero there.</param>
+/// <param name="Color">Linear RGB (sRGB <c>LightColor</c> decoded), times the temperature tint when used.</param>
+/// <param name="Exponent">Falloff exponent when the light does not use inverse-squared falloff; 0 when it does.</param>
+/// <param name="MaxDistance">The game stops drawing the light beyond this camera distance (metres); 0 = always.</param>
+public sealed record MapLight(string Id, string Actor, string Kind, float[] Position, float[] Direction, float Intensity, float Range,
+    float[] Color, float InnerCone, float OuterCone, float Exponent, bool Shadows, float SourceRadius, float MaxDistance);
+
+/// <param name="Sh">Radiance as 9 spherical-harmonic RGB coefficients (27 floats, three.js axes and basis).</param>
+public sealed record MapSky(float[] Sh, float Intensity, float[] Color, string? Source);
+
+/// <param name="ExposureEv100">Exposure of the level's unbound post-process volume (EV100), when it fixes one.</param>
+public sealed record MapLighting(IReadOnlyList<MapLight> Lights, MapSky? Sky, float? ExposureEv100);
+
+/// <summary>
+/// Lights placed in a level. Silver Palace bakes no lightmaps (every airship <c>_BuiltData</c> outside the
+/// AmbientLight levels is empty); its rooms are lit at run time by these point and spot lights.
+/// </summary>
+public sealed class MapLightReader(Packages packages)
+{
+    public MapLighting Read(string mapPath)
+    {
+        var pkg = packages.Load(mapPath);
+        var exports = pkg.GetExports().ToArray();
+        var byPath = exports.ToDictionary(e => e.GetPathName(), StringComparer.OrdinalIgnoreCase);
+        var templates = new Dictionary<string, UObject?>(StringComparer.OrdinalIgnoreCase);
+        var lights = new List<MapLight>();
+        MapSky? sky = null;
+        float? exposure = null;
+        foreach (var e in exports)
+        {
+            if (e.ExportType == "SkyLightComponent") { sky ??= Sky(e, templates); continue; }
+            if (e.ExportType == "PostProcessVolume") { exposure ??= Exposure(e); continue; }
+            var kind = e.ExportType switch
+            {
+                "PointLightComponent" => "point",
+                "SpotLightComponent" => "spot",
+                "RectLightComponent" => "rect",
+                "DirectionalLightComponent" => "directional",
+                _ => null,
+            };
+            if (kind == null) continue;
+            if (Bool(e, "bVisible", templates) == false || Bool(e, "bAffectsWorld", templates) == false) continue;
+            var world = WorldTransform(e, byPath, templates);
+            var outer = Float(e, "OuterConeAngle", templates) ?? 44f;
+            var inner = Math.Min(Float(e, "InnerConeAngle", templates) ?? 0f, outer);
+            var squared = kind != "directional" && (Bool(e, "bUseInverseSquaredFalloff", templates) ?? true);
+            var intensity = Float(e, "Intensity", templates) ?? kind switch { "rect" => 4f, "directional" => 3.14159f, _ => 5000f };
+            // Unreal converts units only for inverse-squared lights; exponent-falloff ones use Intensity as it is.
+            if (squared) intensity *= Units(Text(e, "IntensityUnits", templates), kind == "spot" ? MathF.Cos(outer * MathF.PI / 180f) : -1f);
+            var color = LinearColor(e, templates);
+            if (Bool(e, "bUseTemperature", templates) == true) color = Tint(color, Float(e, "Temperature", templates) ?? 6500f);
+            var forward = world.Rotation.RotateVector(new FVector(1, 0, 0));
+            lights.Add(new MapLight(e.GetPathName(), e.Outer?.Name.Text ?? "", kind, Coord.Position(world.Translation),
+                Coord.Direction(forward.X, forward.Y, forward.Z), intensity,
+                (Float(e, "AttenuationRadius", templates) ?? 1000f) / 100f, color, inner, outer,
+                squared || kind == "directional" ? 0f : Float(e, "LightFalloffExponent", templates) ?? 8f,
+                Bool(e, "CastShadows", templates) ?? true, (Float(e, "SourceRadius", templates) ?? 0f) / 100f,
+                (Float(e, "MaxDrawDistance", templates) ?? 0f) / 100f));
+        }
+        return new MapLighting(lights, sky, exposure);
+    }
+
+    /// <summary>Fixed exposure of an unbound, enabled volume: the middle of its auto-exposure range plus bias.</summary>
+    private static float? Exposure(UObject volume)
+    {
+        if (volume.Properties.FirstOrDefault(p => p.Name.Text == "bUnbound")?.Tag?.GenericValue is not true) return null;
+        if (volume.Properties.FirstOrDefault(p => p.Name.Text == "bEnabled")?.Tag?.GenericValue is false) return null;
+        if (volume.Properties.FirstOrDefault(p => p.Name.Text == "Settings")?.Tag?.GenericValue is not FScriptStruct { StructType: FStructFallback settings }) return null;
+        float? Get(string name) => settings.Properties.FirstOrDefault(p => p.Name.Text == name)?.Tag?.GenericValue switch { float f => f, double d => (float)d, _ => null };
+        if (Get("AutoExposureMinBrightness") is not { } min) return null;
+        var max = Get("AutoExposureMaxBrightness") ?? min;
+        return (min + max) / 2 + (Get("AutoExposureBias") ?? 0);
+    }
+
+    /// <summary>
+    /// The sky light's captured irradiance (<c>SkyLightData.IrradianceEnvironmentMap</c>): 9 RGB coefficients of
+    /// radiance, interleaved per coefficient (its DC term × Y00 matches the asset's <c>AverageBrightness</c>).
+    /// Unreal's basis is z-up with Y1-1 = -y and Y11 = -x; moved to three.js axes (x, z, y), only bands 0–1 are kept
+    /// because band 2 does not move between the two frames by a swap of indices.
+    /// </summary>
+    private MapSky? Sky(UObject e, Dictionary<string, UObject?> templates)
+    {
+        var path = Tag(e, "SkyLightData", templates)?.Tag?.GenericValue as FPackageIndex;
+        var objectPath = Packages.ObjectPath(path);
+        if (objectPath == null) return null;
+        try
+        {
+            var file = objectPath.Split('.')[0];
+            var data = packages.Load(packages.FilePath(path!) ?? ("SilverPalace/Content/" + file["/Game/".Length..] + ".uasset"))
+                .GetExports().FirstOrDefault(x => x.ExportType == "SkyLightData");
+            if (data?.Properties.FirstOrDefault(p => p.Name.Text == "IrradianceEnvironmentMap")?.Tag?.GenericValue is not UScriptArray array) return null;
+            var ue = array.Properties.Select(p => p?.GenericValue switch { float f => f, double d => (float)d, _ => 0f }).ToArray();
+            if (ue.Length < 12) return null;
+            var sh = new float[27];
+            for (var c = 0; c < 3; c++)
+            {
+                sh[0 * 3 + c] = ue[0 * 3 + c];
+                sh[1 * 3 + c] = ue[2 * 3 + c];   // three y (up)   = Unreal z
+                sh[2 * 3 + c] = -ue[1 * 3 + c];  // three z        = Unreal y, whose basis is -y
+                sh[3 * 3 + c] = -ue[3 * 3 + c];  // three x        = Unreal x, whose basis is -x
+            }
+            return new MapSky(sh, Float(e, "Intensity", templates) ?? 1f, LinearColor(e, templates), objectPath);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return null; }
+    }
+
+    /// <summary>Unreal's <c>ULocalLightComponent::GetUnitsConversionFactor</c> to candelas (unitless is 1/16 of Unreal's old scale).</summary>
+    private static float Units(string? units, float cosHalfCone) => units switch
+    {
+        "ELightUnits::Candelas" or "Candelas" => 1f,
+        "ELightUnits::Lumens" or "Lumens" => 1f / (2f * MathF.PI * (1f - Math.Clamp(cosHalfCone, -1f, 0.9999f))),
+        "ELightUnits::EV" or "EV" => 1f, // converted below only when seen; none in the airship
+        _ => 16f / 10000f,
+    };
+
+    private static float[] LinearColor(UObject e, Dictionary<string, UObject?> templates)
+    {
+        if (Tag(e, "LightColor", templates)?.Tag?.GenericValue is not { } value) return [1, 1, 1];
+        var c = value switch
+        {
+            FColor f => f,
+            FScriptStruct { StructType: FColor sf } => sf,
+            _ => new FColor(255, 255, 255, 255),
+        };
+        static float Lin(byte b) { var s = b / 255f; return s <= 0.04045f ? s / 12.92f : MathF.Pow((s + 0.055f) / 1.055f, 2.4f); }
+        return [Lin(c.R), Lin(c.G), Lin(c.B)];
+    }
+
+    /// <summary>Black-body tint, normalised so 6500 K is white (Unreal divides by the D65 colour the same way).</summary>
+    private static float[] Tint(float[] color, float kelvin)
+    {
+        static (float R, float G, float B) Body(float k)
+        {
+            var t = k / 100f;
+            var r = t <= 66 ? 1f : Math.Clamp(1.292936186f * MathF.Pow(t - 60, -0.1332047592f), 0, 1);
+            var g = t <= 66 ? Math.Clamp(0.3900815788f * MathF.Log(t) - 0.6318414438f, 0, 1) : Math.Clamp(1.129890861f * MathF.Pow(t - 60, -0.0755148492f), 0, 1);
+            var b = t >= 66 ? 1f : t <= 19 ? 0f : Math.Clamp(0.5432067891f * MathF.Log(t - 10) - 1.19625408f, 0, 1);
+            static float Lin(float s) => s <= 0.04045f ? s / 12.92f : MathF.Pow((s + 0.055f) / 1.055f, 2.4f);
+            return (Lin(r), Lin(g), Lin(b));
+        }
+        var (r, g, b) = Body(kelvin);
+        var (wr, wg, wb) = Body(6500f);
+        return [color[0] * r / wr, color[1] * g / wg, color[2] * b / wb];
+    }
+
+    private static FTransform WorldTransform(UObject comp, Dictionary<string, UObject> byPath, Dictionary<string, UObject?> templates)
+    {
+        var chain = new List<UObject>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (UObject? cur = comp; cur != null && chain.Count < 16 && seen.Add(cur.GetPathName());)
+        {
+            chain.Add(cur);
+            var parent = Packages.ObjectPath(Tag(cur, "AttachParent", templates)?.Tag?.GenericValue as FPackageIndex);
+            cur = parent != null && byPath.TryGetValue(parent, out var p) ? p : null;
+        }
+        var acc = FTransform.Identity;
+        for (var i = chain.Count - 1; i >= 0; i--)
+        {
+            var c = chain[i];
+            var loc = Tag(c, "RelativeLocation", templates)?.Tag?.GenericValue switch { FVector v => v, FScriptStruct { StructType: FVector sv } => sv, _ => FVector.ZeroVector };
+            var rot = Tag(c, "RelativeRotation", templates)?.Tag?.GenericValue switch { FRotator r => r, FScriptStruct { StructType: FRotator sr } => sr, _ => new FRotator(0, 0, 0) };
+            var scale = Tag(c, "RelativeScale3D", templates)?.Tag?.GenericValue switch { FVector v => v, FScriptStruct { StructType: FVector sv } => sv, _ => new FVector(1, 1, 1) };
+            acc = Compose(acc, new FTransform(rot.Quaternion(), loc, scale));
+        }
+        return acc;
+    }
+
+    private static FTransform Compose(FTransform parent, FTransform child)
+    {
+        var scaled = new FVector(parent.Scale3D.X * child.Translation.X, parent.Scale3D.Y * child.Translation.Y, parent.Scale3D.Z * child.Translation.Z);
+        var moved = parent.Rotation.RotateVector(scaled);
+        var q1 = parent.Rotation;
+        var q2 = child.Rotation;
+        var rotation = new FQuat(
+            q1.W * q2.X + q1.X * q2.W + q1.Y * q2.Z - q1.Z * q2.Y,
+            q1.W * q2.Y - q1.X * q2.Z + q1.Y * q2.W + q1.Z * q2.X,
+            q1.W * q2.Z + q1.X * q2.Y - q1.Y * q2.X + q1.Z * q2.W,
+            q1.W * q2.W - q1.X * q2.X - q1.Y * q2.Y - q1.Z * q2.Z);
+        rotation.Normalize();
+        return new FTransform(rotation, parent.Translation + moved,
+            new FVector(parent.Scale3D.X * child.Scale3D.X, parent.Scale3D.Y * child.Scale3D.Y, parent.Scale3D.Z * child.Scale3D.Z));
+    }
+
+    private static float? Float(UObject e, string name, Dictionary<string, UObject?> templates) => Tag(e, name, templates)?.Tag?.GenericValue switch
+    {
+        float f => f,
+        double d => (float)d,
+        int i => i,
+        _ => null,
+    };
+
+    private static bool? Bool(UObject e, string name, Dictionary<string, UObject?> templates) => Tag(e, name, templates)?.Tag?.GenericValue as bool?;
+
+    private static string? Text(UObject e, string name, Dictionary<string, UObject?> templates) => Tag(e, name, templates)?.Tag?.GenericValue?.ToString();
+
+    /// <summary>The property on the component or, when the level left it at the blueprint's value, on its template.</summary>
+    private static FPropertyTag? Tag(UObject obj, string name, Dictionary<string, UObject?> templates)
+    {
+        UObject? cur = obj;
+        for (var depth = 0; depth < 4 && cur != null; depth++)
+        {
+            if (cur.Properties.FirstOrDefault(p => p.Name.Text == name) is { } hit) return hit;
+            if (cur.Template == null || cur.Template.GetPathName() is not { Length: > 0 } path) break;
+            if (!templates.TryGetValue(path, out var next))
+            {
+                try { next = cur.Template.Load(); }
+                catch { next = null; }
+                templates[path] = next;
+            }
+            cur = next;
+        }
+        return null;
+    }
+
+    /// <summary>Property names and values of each light component, for checking what the level stores.</summary>
+    public IReadOnlyList<Dictionary<string, string?>> Dump(string mapPath) => packages.Load(mapPath).GetExports()
+        .Where(e => e.ExportType.EndsWith("LightComponent", StringComparison.Ordinal) || e.ExportType is "PostProcessVolume" or "BoxReflectionCaptureComponent" or "SkyLightComponent" || e.ExportType.Contains("Trigger", StringComparison.Ordinal))
+        .Select(e =>
+        {
+            var d = new Dictionary<string, string?> { ["$type"] = e.ExportType, ["$name"] = e.GetPathName() };
+            foreach (var p in e.Properties) d[p.Name.Text] = Show(p.Tag?.GenericValue);
+            return d;
+        }).ToArray();
+
+    private static string? Show(object? value) => value switch
+    {
+        FScriptStruct { StructType: FStructFallback fb } => "{" + string.Join("; ", fb.Properties.Select(p => p.Name.Text + "=" + Show(p.Tag?.GenericValue))) + "}",
+        UScriptArray a => "[" + string.Join(", ", a.Properties.Take(12).Select(p => Show(p?.GenericValue))) + "]",
+        _ => value?.ToString(),
+    };
+}

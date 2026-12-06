@@ -810,6 +810,8 @@ internal sealed class Backend : IDisposable
                     Number("limit") ?? 150));
             case ("GET", "world/overview"):
                 return Reply.Json(s.Media.ReadWorldOverview(Need("path")));
+            case ("GET", "world/lights"):
+                return Reply.Json(Text("dump") is "1" ? s.Media.DumpMapLights(Need("path")) : s.Media.ReadMapLights(Need("path")));
             case ("GET", "world/scene"):
                 return Reply.Json(s.Media.ReadWorldScene(Need("path"), offset, Number("limit") ?? 250));
             case ("POST", "world/materials"):

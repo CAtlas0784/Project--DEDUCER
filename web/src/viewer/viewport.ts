@@ -9,7 +9,8 @@ import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPa
 import type { Character } from './character'
 import { Navigator } from './navigator'
 
-export type Lighting = 'studio' | 'soft' | 'outdoor' | 'flat' | 'rim'
+/** `map`: the generic rig is off and the scene's own lights (see `MapLightRig`) light it. */
+export type Lighting = 'studio' | 'soft' | 'outdoor' | 'flat' | 'rim' | 'map'
 export type GizmoMode = 'rotate' | 'translate' | 'scale'
 
 const presets: Record<Lighting, { env: number; key: number; fill: number; rim: number; ambient: number; hemi: number; color: number }> = {
@@ -18,6 +19,8 @@ const presets: Record<Lighting, { env: number; key: number; fill: number; rim: n
   outdoor: { env: 0.38, key: 1.85, fill: 0.25, rim: 0.20, ambient: 0.10, hemi: 0.45, color: 0xffeed6 },
   flat: { env: 0, key: 0, fill: 0, rim: 0, ambient: 2.0, hemi: 0.2, color: 0xffffff },
   rim: { env: 0.15, key: 0.45, fill: 0.1, rim: 2.4, ambient: 0.05, hemi: 0.2, color: 0xcfe0ff },
+  // Reflection captures in the airship use Brightness 0.1–0.15; everything else comes from the map's lights.
+  map: { env: 0.15, key: 0, fill: 0, rim: 0, ambient: 0, hemi: 0, color: 0xffffff },
 }
 
 /** Scene, camera and helpers; pages drive it through `onFrame`. */
@@ -228,8 +231,9 @@ export class Viewport {
     }
   }
 
-  setLighting(name: Lighting) {
+  setLighting(name: Lighting, exposure?: number) {
     const p = presets[name]
+    this.renderer.toneMappingExposure = exposure ?? 0.88
     this.scene.environmentIntensity = p.env
     this.lights.key.intensity = p.key
     this.lights.key.color.set(p.color)

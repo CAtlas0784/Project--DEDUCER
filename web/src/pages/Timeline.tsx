@@ -19,6 +19,7 @@ import { TextureStore } from '@/viewer/textures'
 import { Viewport } from '@/viewer/viewport'
 import { levelKey, WorldSceneStreamer, type WorldStreamStats } from '@/viewer/world'
 import { levelStateAt, type StoryLevels } from '@/viewer/storyLevels'
+import { MapLightRig } from '@/viewer/mapLights'
 
 type Snapshot = { time: number; hidden: string[] }
 type TimelineSound = { voice: number; sound: number; music: number; locked: number }
@@ -111,8 +112,11 @@ export default function Timeline({ params }: PageProps) {
   const [vfxFilter, setVfxFilter] = useState<TimelineVfxFilter>({ show: true, character: true, environment: true, particles: true })
   const envStreamerRef = useRef<WorldSceneStreamer | null>(null)
   const storyLevelsRef = useRef<StoryLevels | null>(null)
-  /** Levels (`levelKey`) the sequence possesses actors from. */
-  const possessedLevelsRef = useRef<Set<string>>(new Set())
+  /** The map's own lights; `mapLit` once a map with lights has loaded them. */
+  const mapLightsRef = useRef<MapLightRig | null>(null)
+  const [mapLit, setMapLit] = useState(false)
+  /** Per level (`levelKey`), the first time the sequence shows one of its possessed actors there. */
+  const possessedLevelsRef = useRef<Map<string, number>>(new Map())
   const envTexturesRef = useRef<TextureStore | null>(null)
   const envLoadedMapRef = useRef('')
 
@@ -162,6 +166,8 @@ export default function Timeline({ params }: PageProps) {
     return () => {
       envStreamerRef.current?.dispose()
       envStreamerRef.current = null
+      mapLightsRef.current?.dispose()
+      mapLightsRef.current = null
       envTexturesRef.current?.dispose()
       envTexturesRef.current = null
       v.dispose()
@@ -194,7 +200,11 @@ export default function Timeline({ params }: PageProps) {
   useEffect(() => {
     const v = viewport.current
     if (!v) return
-    v.setLighting(showEnv && envLayers.atmosphere ? 'outdoor' : 'studio')
+    const rig = mapLightsRef.current
+    const useMap = showEnv && envLayers.atmosphere && mapLit && !!rig
+    if (useMap) v.scene.add(rig.group)
+    else rig?.group.removeFromParent()
+    v.setLighting(showEnv && envLayers.atmosphere ? (useMap ? 'map' : 'outdoor') : 'studio', useMap ? rig.exposure ?? undefined : undefined)
     if (!showEnv || !effectiveEnvMap) {
       if (envStreamerRef.current) envStreamerRef.current.root.visible = false
       return
@@ -226,16 +236,37 @@ export default function Timeline({ params }: PageProps) {
         rangeScale: 0.5,
       })
     }
-  }, [showEnv, effectiveEnvMap, envLayers, envInfo])
+  }, [showEnv, effectiveEnvMap, envLayers, envInfo, mapLit])
 
   // Level actors the sequence possesses: like the game, bind them only when their level is loaded, and let the
   // sequence's copy replace the map's (a door it opens, a lamp it hides).
   const envLoading = envStats?.loading ?? true
+  // The map's own lights, read once the map and its sublevels are known.
+  useEffect(() => {
+    const streamer = envStreamerRef.current
+    const overview = streamer?.mapOverview
+    if (!showEnv || !effectiveEnvMap || !overview || envLoading) return
+    const abort = new AbortController()
+    const rig = (mapLightsRef.current ??= new MapLightRig())
+    void rig.load(effectiveEnvMap, overview, abort.signal).then(() => {
+      if (abort.signal.aborted) return
+      setMapLit(rig.count > 0)
+      evalDirty.current = true
+    })
+    return () => abort.abort()
+  }, [showEnv, effectiveEnvMap, envLoading])
+
   useEffect(() => {
     const streamer = envStreamerRef.current
     if (!player) return
     player.levelHidden.clear()
-    possessedLevelsRef.current = new Set(player.placedActors().filter((a) => !/\/SeqRes\//i.test(a.level)).map((a) => levelKey(a.level)))
+    const firstShown = new Map<string, number>()
+    for (const a of player.placedActors()) {
+      if (a.firstShown === null || /\/SeqRes\//i.test(a.level)) continue
+      const key = levelKey(a.level)
+      firstShown.set(key, Math.min(firstShown.get(key) ?? Infinity, a.firstShown))
+    }
+    possessedLevelsRef.current = firstShown
     evalDirty.current = true
     if (!showEnv || !streamer || envLoading) { streamer?.setOwnedActors(new Set()); return }
     const owned = new Set<string>()
@@ -309,6 +340,7 @@ export default function Timeline({ params }: PageProps) {
             p.storyHiddenLevels = new Set(levels ? [...levels].filter(([, shown]) => !shown).map(([key]) => key) : [])
             p.evaluate(Math.min(c.time, sequence.end - 1e-4), v.activeCamera ?? v.camera)
             if (levels) envStreamerRef.current?.setLevelShown(levels)
+            if (mapLightsRef.current?.group.parent) mapLightsRef.current.update(v.activeCamera ?? v.camera, envStreamerRef.current?.hiddenLevels ?? new Set(), p.mapActorShown)
             envStreamerRef.current?.driveActorVisibility(p.mapActorShown)
             lastTime = c.time
             evalDirty.current = false
@@ -326,7 +358,7 @@ export default function Timeline({ params }: PageProps) {
         }
         setState({})
         setPlayer(p)
-        window.deducer = { player: p, viewport: v, clock: c, audio: audio.current, get world() { return envStreamerRef.current } }
+        window.deducer = { player: p, viewport: v, clock: c, audio: audio.current, get world() { return envStreamerRef.current }, get lights() { return mapLightsRef.current } }
       } catch (error) {
         if (!abort.signal.aborted) setState({ error: errorText(error) })
       }

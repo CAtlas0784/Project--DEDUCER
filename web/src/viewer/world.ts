@@ -232,6 +232,8 @@ export class WorldSceneStreamer {
 
   /** Levels the story has unloaded at the current time (see `setLevelShown`). */
   private readonly levelsOff = new Set<string>()
+  get hiddenLevels(): ReadonlySet<string> { return this.levelsOff }
+  get mapOverview(): WorldOverview | null { return this.overview }
   private readonly byLevel = new Map<string, StreamedNodeRecord[]>()
 
   /**

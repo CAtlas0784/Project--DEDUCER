@@ -40,6 +40,24 @@ export function sampleKeys(keys: Key[], time: number) {
 
 type Sampler = (time: number) => number | undefined
 
+/**
+ * When the sequence first shows a possessed actor with a "shown" visibility key; null when it never does. Moving an
+ * actor without a visibility track proves nothing: in Cut020 clouds of an unloaded level are bound that way.
+ */
+function firstShown(actor: { visibility: Section[] }, toRoot: (t: number) => number | null = (t) => t): number | null {
+  let first: number | null = null
+  for (const s of actor.visibility) {
+    for (const keys of Object.values(s.channels ?? {})) {
+      const shownKeys = keys.length === 0 ? [{ t: s.start }] : keys.filter((k) => k.v === true || (typeof k.v === 'number' && k.v >= 0.5))
+      for (const k of shownKeys) {
+        const t = k.t >= s.end ? null : toRoot(Math.max(k.t, s.start))
+        if (t !== null && (first === null || t < first)) first = t
+      }
+    }
+  }
+  return first
+}
+
 /** Channel names ignore case and separators: "Location.X", "translation_x" and "tx" are the same channel. */
 function samplers(section: Section) {
   const result = new Map<string, Sampler>()
@@ -156,18 +174,29 @@ export class SequencePlayer {
   /** After each evaluate: `level|actor` → shown, for possessed map actors the player draws no model for. */
   readonly mapActorShown = new Map<string, boolean>()
 
-  /** Every possessed actor placed in a level, with whether the sequence draws a model for it. */
-  placedActors(): { id: string; level: string; actor: string; drawn: boolean }[] {
-    const out: { id: string; level: string; actor: string; drawn: boolean }[] = []
-    const walk = (lv: Level | null | undefined) => {
+  /**
+   * Every possessed actor placed in a level, with whether the sequence draws a model for it and the first time it
+   * shows it, or null when it never does (Cut014 possesses 169 AmbientLight02 lights only to keep them hidden).
+   */
+  placedActors(): { id: string; level: string; actor: string; drawn: boolean; firstShown: number | null }[] {
+    const out: { id: string; level: string; actor: string; drawn: boolean; firstShown: number | null }[] = []
+    // `toRoot` turns a level's own time into the root sequence's, or null when that moment never plays.
+    const walk = (lv: Level | null | undefined, toRoot: (t: number) => number | null) => {
       if (!lv) return
       for (const a of lv.actors.values()) {
         const b = a.binding
-        if (b.level && b.actor) out.push({ id: b.id, level: b.level, actor: b.actor, drawn: !!b.model && !b.missing })
+        if (b.level && b.actor) out.push({ id: b.id, level: b.level, actor: b.actor, drawn: !!b.model && !b.missing, firstShown: firstShown(a, toRoot) })
       }
-      for (const s of lv.shots) walk(s.level)
+      for (const { section, level: child } of lv.shots) {
+        if (!child) continue
+        // The inverse of evaluateLevel's child time; a key before the shot's range holds from its start.
+        walk(child, (t) => {
+          const parent = section.start + (t - child.sequence.start - (section.startOffset ?? 0)) / (section.playRate || 1)
+          return parent >= section.end ? null : toRoot(Math.max(parent, section.start))
+        })
+      }
     }
-    walk(this.root)
+    walk(this.root, (t) => t)
     return out
   }
   private channels = new WeakMap<Section, Map<string, Sampler>>()

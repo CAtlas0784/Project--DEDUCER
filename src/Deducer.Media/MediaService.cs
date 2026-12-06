@@ -430,6 +430,11 @@ public sealed class MediaService
     public WorldOverview ReadWorldOverview(string path) =>
         WorldScene.ReadOverview(Canonical(path));
 
+    private MapLightReader? _lights;
+    /// <summary>Point, spot and rect lights placed in a level.</summary>
+    public MapLighting ReadMapLights(string path) => (_lights ??= new MapLightReader(_packages)).Read(Canonical(path));
+    public object DumpMapLights(string path) => (_lights ??= new MapLightReader(_packages)).Dump(Canonical(path));
+
     public WorldScenePage ReadWorldScene(string path, int offset = 0, int limit = 250) =>
         WorldScene.ReadPage(Canonical(path), offset, limit);
 
