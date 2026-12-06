@@ -209,7 +209,10 @@ export class SequencePlayer {
           const assemble = binding.assemble !== false
           specs.push({ actor, key: `${assemble ? 'a' : 'r'}:${binding.model}`, modelPath: binding.model, assemble, interval: range })
         } else if (binding.missing) {
-          this.miss(typeof binding.missing === 'string' ? binding.missing : binding.name, 'notFound')
+          const what = typeof binding.missing === 'string' ? binding.missing : binding.name
+          // "Map:PersistentLevel.Actor" = the map loaded but holds no actor by that name (often stripped at cook);
+          // a bare package name = the map itself could not be found.
+          this.miss(what, what.includes(':') ? 'actorNotInMap' : 'notFound')
         }
       }
       for (const t of seq.tracks) {
