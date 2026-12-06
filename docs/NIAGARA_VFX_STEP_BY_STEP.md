@@ -217,7 +217,7 @@
 | CPUSim VectorVM | **84.1%** (classic CPU emitter 2,477 ตัว และ**ทุกตัวมี ByteCode**) | ยังไม่ execute | **ช่องว่างใหญ่ที่สุด** effect ส่วนใหญ่ของเกมยังเป็นการประมาณ ต้องทำ VectorVM interpreter |
 | GPUComputeSim | 22.0% (317 emitter) | ประมาณค่า | ไม่มี bytecode (เป็น HLSL) ใช้ได้แค่ข้อมูลที่อ่านได้ (curve/material) หรือ UE mode |
 | Stateless (ข้อมูลครบ) | 27.9% (757 emitter) | รองรับแล้ว | อ่านค่าได้ครบ |
-| Niagara Fluids / Grid | **0%** (ไม่พบ Grid2D/3D/Rasterization DI เลย) | N/A | เกมนี้ไม่ได้ใช้ ไม่ต้องทำ |
+| Niagara Fluids / Grid | **5 จาก 12,827 ระบบ (สแกนครบ ไม่ได้สุ่ม)** ตัวเกมติดตั้ง plugin NiagaraFluids ไว้ | ยังไม่รองรับ | ใช้จริง: `NS_InteractionFog_V002` (Grid3D×10, RasterizationGrid3D×6, simulation stage 15, Volume renderer), `NS_HVOL/FVOL_with_RVTsampler` (Grid2D), `NS_Painter_v2_Dot` → ต้องใช้ UE mode **หมายเหตุ:** `NS_..._C014_Shot019a_FluidDrop` (ของเหลวสีเงินบนหน้าใน Cut014) **ไม่ใช่** grid sim เป็น Stateless mesh 8 ตัว + SubUV + DynamicMaterialParameters → Fast preview ทำได้ (ฉบับก่อนหน้าเขียนว่า 0% เพราะสุ่มแค่ 917 ตัว ซึ่งผิด) |
 | Event Receivers | **0.4%** (4 ระบบ / 8 emitter) | ยังไม่รองรับ | ผลกระทบต่ำมาก เลื่อนไปทีหลัง |
 | Custom HLSL | วัดตรงไม่ได้ | — | ใน CPU emitter custom HLSL ถูก compile ลง bytecode อยู่แล้ว → แก้พร้อม VectorVM, ส่วน GPU อยู่ในหัวข้อ GPU |
 | Collision / Mesh sampling | 2.3% / 3.2% | ยังไม่รองรับ | ผลกระทบต่ำ |
