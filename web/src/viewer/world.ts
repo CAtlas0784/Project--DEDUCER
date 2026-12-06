@@ -203,11 +203,38 @@ export class WorldSceneStreamer {
     this.ownedActors = keys
     for (const o of this.ownedHidden) { o.userData.userHidden = false; o.visible = true }
     this.ownedHidden.clear()
+    this.byActor.clear()
     for (const rec of this.nodeRecords.values()) this.applyOwned(rec)
   }
 
+  /** Map records by `level|actor`, for actors a sequence possesses but does not draw (blueprints such as lamps). */
+  private readonly byActor = new Map<string, StreamedNodeRecord[]>()
+  private readonly drivenHidden = new Set<THREE.Object3D>()
+
+  /**
+   * Shows or hides the map's own copy of possessed actors the sequence does not draw, as the sequence's
+   * visibility says at the current time (`level|actor` → shown). Actors not listed go back to the map's state.
+   */
+  driveActorVisibility(shown: ReadonlyMap<string, boolean>) {
+    for (const o of this.drivenHidden) if (!this.ownedHidden.has(o)) { o.userData.userHidden = false; o.visible = true }
+    this.drivenHidden.clear()
+    for (const [key, visible] of shown) {
+      if (visible) continue
+      for (const rec of this.byActor.get(key) ?? []) {
+        if (this.ownedHidden.has(rec.object)) continue
+        rec.object.userData.userHidden = true
+        rec.object.visible = false
+        this.drivenHidden.add(rec.object)
+      }
+    }
+  }
+
   private applyOwned(rec: StreamedNodeRecord) {
-    if (!this.ownedActors.size || !this.ownedActors.has(`${levelKey(rec.sourceMapPath)}|${rec.node.actorName.toLowerCase()}`)) return
+    const key = `${levelKey(rec.sourceMapPath)}|${rec.node.actorName.toLowerCase()}`
+    const list = this.byActor.get(key)
+    if (list) list.push(rec)
+    else this.byActor.set(key, [rec])
+    if (!this.ownedActors.size || !this.ownedActors.has(key)) return
     rec.object.userData.userHidden = true
     rec.object.visible = false
     this.ownedHidden.add(rec.object)
@@ -765,6 +792,8 @@ export class WorldSceneStreamer {
     this.missingGroup.clear()
     this.nodeObjects.clear()
     this.nodeRecords.clear()
+    this.byActor.clear()
+    this.drivenHidden.clear()
     this.cellGroups.clear()
     this.streamedCellPaths.clear()
     this.actorSet.clear()

@@ -121,7 +121,24 @@ public sealed class SequenceReader(ISequenceSource source)
                     (model, from) = vfxRef;
                     isVfxBinding = true;
                 }
-                if (model == null && source.ModelByName(Text(item["Name"]) ?? "") is { } guess) (model, from) = (guess, "name");
+                // A prop rig in a cinematic map: an empty pivot the sequence moves, with the mesh actors attached to it.
+                var rigged = model == null && target is { } pivot && _placedIn.TryGetValue(id, out var home) && home.Level.Contains("/SeqRes/", StringComparison.OrdinalIgnoreCase)
+                    ? AttachedMeshes(pivot).ToArray() : [];
+                foreach (var (part, partModel) in rigged)
+                {
+                    var partId = $"{id}/{Text(part.Value["Outer"]?["ObjectName"])?.Split(':')[^1].Split('.')[^1].TrimEnd('\'') ?? part.Index.ToString()}";
+                    var partFile = source.FilePath(partModel);
+                    if (partFile == null) Miss(partModel);
+                    bindings.Add(new SequenceBinding(partId, Text(part.Value["Outer"]?["ObjectName"])?.Split('.')[^1] ?? partId, "actor", id, partFile,
+                        partFile == null ? null : "level", partFile == null ? Packages.PackageName(partModel) : null, false));
+                    var local = Placement(part, false);
+                    if (Matrix4x4.Decompose(local, out var ps, out var pq, out var pt))
+                        fromLevel.Add(Constant(partId, "transform", "LevelTransform", "Transform", new()
+                        {
+                            ["tx"] = pt.X, ["ty"] = pt.Y, ["tz"] = pt.Z, ["qx"] = pq.X, ["qy"] = pq.Y, ["qz"] = pq.Z, ["qw"] = pq.W, ["sx"] = ps.X, ["sy"] = ps.Y, ["sz"] = ps.Z,
+                        }));
+                }
+                if (model == null && rigged.Length == 0 && source.ModelByName(Text(item["Name"]) ?? "") is { } guess) (model, from) = (guess, "name");
                 var file = model == null ? null : source.FilePath(model);
                 var missing = lost.GetValueOrDefault(id);
                 if (model != null && file == null)
@@ -161,6 +178,19 @@ public sealed class SequenceReader(ISequenceSource source)
             var wanted = (locators.GetValueOrDefault(id) ?? []).Select(f => Text(f?["PathWithinContext"])).FirstOrDefault(p => p != null) ?? name;
             foreach (var component in Components(actor))
                 if (Text(component.Value["Name"]) == wanted.Split('.')[^1]) _targets[id] = component;
+        }
+
+        /// <summary>Mesh components of other actors in the same level that hang on one of this actor's components.</summary>
+        private IEnumerable<(Node Component, string Model)> AttachedMeshes(Node actor)
+        {
+            var own = Components(actor).Select(c => c.Index).ToHashSet();
+            if (own.Count == 0) yield break;
+            for (var i = 0; i < actor.Exports.Count; i++)
+            {
+                var c = new Node(actor.Exports, i);
+                if (own.Contains(i) || Locate(c["AttachParent"]) is not { } above || !ReferenceEquals(above.Exports, actor.Exports) || !own.Contains(above.Index)) continue;
+                if (MeshOf(c) is { } mesh) yield return (c, mesh.Path);
+            }
         }
 
         /// <summary>Exports owned by an actor. An owner is always in the same package.</summary>
@@ -330,9 +360,10 @@ public sealed class SequenceReader(ISequenceSource source)
                     result.StartOffset = offset == 0 ? 0 : offset / InnerTick(result.Sequence);
                     break;
                 case "visibility":
-                    // A visibility track stores "hidden".
-                    var spawn = raw == "MovieSceneSpawnTrack";
-                    result.Channels = new() { ["visible"] = _curves.Bools(section["BoolCurve"], spawn).Select(k => spawn ? k : k with { V = 1 - k.V }).ToList() };
+                    // Both curves store "shown" (UE applies SetActorHiddenInGame(!value) for visibility). Their class
+                    // default is true, so a cooked section only carries DefaultValue when an artist set it to False,
+                    // which hides the actor for the section: Cut022 hides the hall doors while the ANIMap's prop door opens.
+                    result.Channels = new() { ["visible"] = _curves.Bools(section["BoolCurve"], true) };
                     break;
                 case "attach":
                     result.Binding = Guid(section["ConstraintBindingID"]?["Guid"]);

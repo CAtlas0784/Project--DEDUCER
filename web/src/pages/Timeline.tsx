@@ -288,6 +288,7 @@ export default function Timeline({ params }: PageProps) {
           if (c.playing || stopped || evalDirty.current || c.time !== lastTime) {
             // The last section ends at `end`, so stay just inside it.
             p.evaluate(Math.min(c.time, sequence.end - 1e-4), v.activeCamera ?? v.camera)
+            envStreamerRef.current?.driveActorVisibility(p.mapActorShown)
             lastTime = c.time
             evalDirty.current = false
             if (clockTextRef.current) clockTextRef.current.textContent = `${clock(c.time)} / ${clock(sequence.end)} · ${Math.round(c.time * sequence.fps)}`

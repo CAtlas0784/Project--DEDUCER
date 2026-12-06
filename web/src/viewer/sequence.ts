@@ -6,6 +6,7 @@ import { tickAnimatedMaterials } from './material'
 import type { TextureStore } from './textures'
 import type { EmitterRuntimeDiagnostics } from '@/ui/VfxDebugPanel'
 import { NiagaraVfxGroup } from './vfx'
+import { levelKey } from './world'
 
 const asNumber = (v: number | boolean) => Number(v)
 
@@ -150,6 +151,8 @@ export class SequencePlayer {
   hidden = new Set<string>()
   /** Actors placed in levels the environment did not load: the game cannot bind them, so they are not drawn. */
   levelHidden = new Set<string>()
+  /** After each evaluate: `level|actor` → shown, for possessed map actors the player draws no model for. */
+  readonly mapActorShown = new Map<string, boolean>()
 
   /** Every possessed actor placed in a level, with whether the sequence draws a model for it. */
   placedActors(): { id: string; level: string; actor: string; drawn: boolean }[] {
@@ -434,6 +437,7 @@ export class SequencePlayer {
       for (const pool of this.charPool.values()) pool.all[0]?.group.removeFromParent()
     }
     this.camera = null
+    this.mapActorShown.clear()
     this.releaseInactive(this.root, time, true)
     this.evaluateLevel(this.root, time)
   }
@@ -501,6 +505,11 @@ export class SequencePlayer {
     const { object, camera } = actor
     const isVisible = this.isActorVisible(actor, time)
     object.visible = isVisible
+    const b = actor.binding
+    if (b.level && b.actor && (!b.model || b.missing) && !/\/SeqRes\//i.test(b.level)) {
+      const key = `${levelKey(b.level)}|${b.actor.toLowerCase()}`
+      this.mapActorShown.set(key, (this.mapActorShown.get(key) ?? true) && isVisible)
+    }
     if (!isVisible && !camera) {
       if (object.parent) object.removeFromParent()
       return
