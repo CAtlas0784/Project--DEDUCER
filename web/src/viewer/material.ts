@@ -73,16 +73,20 @@ export async function buildMaterial(info: MaterialInfo, textures: TextureStore):
   ])
 
   // Texture2DArray materials (M_PBR_Building "TexArray"): each vertex picks its slice with the raw byte in
-  // vertex colour alpha (2 = slice 2 …). The base colour is sampled per vertex in the shader below; normal
-  // and packed maps from arrays would need the same lookup, so they are left out rather than drawn from slice 0.
+  // vertex colour alpha (2 = slice 2 …). Base, normal and packed maps are sampled from that slice in the shader
+  // below; a 1×1 stand-in keeps three.js's normal/ORM code switched on, and the shader swaps its lookup.
   const isArray = (t: THREE.Texture | null) => !!t && ((t as THREE.CompressedArrayTexture).isCompressedArrayTexture || (t as THREE.DataArrayTexture).isDataArrayTexture)
   const baseArray = isArray(map) ? map : null
+  const normalArray = isArray(normal) ? normal : null
+  const ormArray = isArray(orm) ? orm : null
+  const anyArray = !!(baseArray || normalArray || ormArray)
   material.map = baseArray ? null : map
-  material.normalMap = isArray(normal) ? null : normal
-  if (orm && !isArray(orm)) {
-    if (layout.occlusion) material.aoMap = orm
-    if (layout.roughness || layout.smoothness) { material.roughnessMap = orm; material.roughness = 1 }
-    if (layout.metallic) { material.metalnessMap = orm; material.metalness = 1 }
+  material.normalMap = normalArray ? arrayStandIn() : normal
+  if (orm) {
+    const packed = ormArray ? arrayStandIn() : orm
+    if (layout.occlusion) material.aoMap = packed
+    if (layout.roughness || layout.smoothness) { material.roughnessMap = packed; material.roughness = 1 }
+    if (layout.metallic) { material.metalnessMap = packed; material.metalness = 1 }
     else material.metalness = 0
   }
   if (emissive) {
@@ -149,8 +153,10 @@ export async function buildMaterial(info: MaterialInfo, textures: TextureStore):
   const rimExp = Math.max(1, cs?.rimExponent ?? 4)
 
   material.onBeforeCompile = (shader) => {
-    if (baseArray) {
+    if (anyArray) {
       shader.uniforms.uBaseArray = { value: baseArray }
+      shader.uniforms.uNormalArray = { value: normalArray }
+      shader.uniforms.uOrmArray = { value: ormArray }
       shader.vertexShader = shader.vertexShader
         .replace('#include <common>', `#include <common>
         #if !defined(USE_COLOR) && !defined(USE_COLOR_ALPHA)
@@ -168,9 +174,11 @@ export async function buildMaterial(info: MaterialInfo, textures: TextureStore):
       shader.fragmentShader = shader.fragmentShader
         .replace('#include <common>', `#include <common>
         uniform sampler2DArray uBaseArray;
+        uniform sampler2DArray uNormalArray;
+        uniform sampler2DArray uOrmArray;
         varying vec2 vArrayUv;
         flat varying float vArrayLayer;`)
-        .replace('#include <map_fragment>', `#include <map_fragment>
+      if (baseArray) shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', `#include <map_fragment>
         diffuseColor *= texture(uBaseArray, vec3(vArrayUv, vArrayLayer));`)
     }
     shader.uniforms.uTime = timeUniform
@@ -198,6 +206,9 @@ export async function buildMaterial(info: MaterialInfo, textures: TextureStore):
     patch('metalnessmap_fragment', 'texelMetalness.b', `texelMetalness.${layout.metallic ?? 'b'}`)
     patch('aomap_fragment', 'vAoMapUv ).r', `vAoMapUv ).${layout.occlusion ?? 'r'}`)
     patch('alphamap_fragment', 'vAlphaMapUv ).g', 'vAlphaMapUv ).r')
+    if (normalArray) shader.fragmentShader = shader.fragmentShader.split('texture2D( normalMap, vNormalMapUv )').join('texture( uNormalArray, vec3( vNormalMapUv, vArrayLayer ) )')
+    if (ormArray) for (const [sampler, uv] of [['roughnessMap', 'vRoughnessMapUv'], ['metalnessMap', 'vMetalnessMapUv'], ['aoMap', 'vAoMapUv']])
+      shader.fragmentShader = shader.fragmentShader.split(`texture2D( ${sampler}, ${uv} )`).join(`texture( uOrmArray, vec3( ${uv}, vArrayLayer ) )`)
 
     // Inject animated UV transform / SubUV flipbook in vertex shader if needed
     if (hasAnimUv) {
@@ -277,7 +288,7 @@ export async function buildMaterial(info: MaterialInfo, textures: TextureStore):
     }
   }
 
-  material.customProgramCacheKey = () => `deducer-${profile}-${JSON.stringify(layout)}-${hasAnimUv ? 1 : 0}-${emissiveMask ? 1 : 0}-${fr[0] > 0 ? 1 : 0}-${hasCharShader ? 1 : 0}-${baseArray ? 'arr' : ''}`
+  material.customProgramCacheKey = () => `deducer-${profile}-${JSON.stringify(layout)}-${hasAnimUv ? 1 : 0}-${emissiveMask ? 1 : 0}-${fr[0] > 0 ? 1 : 0}-${hasCharShader ? 1 : 0}-${baseArray ? 'arr' : ''}${normalArray ? 'n' : ''}${ormArray ? 'o' : ''}`
   return material
 }
 
@@ -780,4 +791,11 @@ function dynChannel(names: string[] | null | undefined, target: string): THREE.V
   const v = new THREE.Vector4(0, 0, 0, 0)
   if (i >= 0) v.setComponent(i, 1)
   return v
+}
+
+let standIn: THREE.DataTexture | null = null
+/** A 1×1 texture in place of an array map, so three.js keeps the shader code that the array lookup replaces. */
+function arrayStandIn(): THREE.DataTexture {
+  if (!standIn) { standIn = new THREE.DataTexture(new Uint8Array([128, 128, 255, 255]), 1, 1); standIn.needsUpdate = true }
+  return standIn
 }

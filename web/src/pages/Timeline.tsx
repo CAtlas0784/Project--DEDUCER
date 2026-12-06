@@ -199,7 +199,7 @@ export default function Timeline({ params }: PageProps) {
       if (envStreamerRef.current) envStreamerRef.current.root.visible = false
       return
     }
-    envTexturesRef.current ??= new TextureStore(v.renderer, 1024)
+    envTexturesRef.current ??= new TextureStore(v.renderer, 2048)
     if (!envStreamerRef.current) {
       const streamer = new WorldSceneStreamer(envTexturesRef.current, (st) => setEnvStats(st))
       // Wire boxes stand in for meshes that could not be read: a map-debugging aid, not part of the scene.
@@ -252,7 +252,7 @@ export default function Timeline({ params }: PageProps) {
   useEffect(() => {
     const v = viewport.current
     if (!v || !path) return
-    const abort = new AbortController(), textures = new TextureStore(v.renderer, 2048), p = new SequencePlayer(textures, abort.signal)
+    const abort = new AbortController(), textures = new TextureStore(v.renderer, 0), p = new SequencePlayer(textures, abort.signal)
     const c = clockRef.current
     c.playing = false
     history.current = { past: [], future: [] }
