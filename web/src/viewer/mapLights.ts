@@ -2,6 +2,7 @@ import * as THREE from 'three'
 import { get, getBinary, type WorldOverview } from '@/lib/api'
 import { levelKey } from './world'
 import type { PostSettings } from './grade'
+import type { MapEffect } from './mapEffects'
 
 /** `GET world/lights`: the lights a level places (see `MapLightReader`). */
 export interface MapLightJson {
@@ -42,6 +43,7 @@ export interface MapLightingJson {
   /** EV100 of a manual-exposure volume, bounded or not (a shot's own exposure). */
   manualEv100?: number | null
   post?: PostSettings | null
+  effects?: { system: string; position: [number, number, number]; rotation: [number, number, number, number]; scale: [number, number, number] }[] | null
   mainLight?: { intensity: number; color: [number, number, number]; direction: [number, number, number] } | null
 }
 
@@ -148,13 +150,15 @@ export class MapLightRig {
   exposure: number | null = null
   /** Exposure now: the active shot's own when it sets one, else the map's (`exposure`). Set by `update`. */
   exposureNow: number | null = null
-  /** The active shot's bloom, vignette and overlays. Set by `update`. */
+  /** The active shot's bloom and vignette. Set by `update`. */
   postNow: PostSettings | null = null
   /** Tuning against the game's own frames: one factor per falloff kind, and for the sky. */
   scale = { exponent: 1, squared: 1, sky: 1, sun: 1, main: 1 }
   /** What shiny surfaces reflect where the camera looks; null when the map has no authored cubemap. Set by `update`. */
   reflection: THREE.DataTexture | null = null
   private reflections: Reflection[] = []
+  /** The effects the levels place themselves; `MapEffects` runs them. */
+  effects: MapEffect[] = []
 
   private lights: Placed[] = []
   private shots: ShotLights[] = []
@@ -215,6 +219,7 @@ export class MapLightRig {
     this.exposure = null
     this.reflections = []
     this.reflection = null
+    this.effects = []
     const levels: { path: string; matrix: THREE.Matrix4 }[] = [{ path: mapPath, matrix: new THREE.Matrix4() }]
     for (const s of overview.streamingLevels) {
       if (s.state !== 'readable' || !s.packagePath) continue
@@ -232,6 +237,10 @@ export class MapLightRig {
         const placed: Placed = { ...l, level, world: new THREE.Vector3(...l.position).applyMatrix4(lv.matrix), aim: new THREE.Vector3(...l.direction).applyMatrix3(turn).normalize() }
         if (l.kind === 'directional') { this.sunSource ??= placed; continue }
         this.lights.push(placed)
+      }
+      for (const e of data.effects ?? []) {
+        const local = new THREE.Matrix4().compose(new THREE.Vector3(...e.position), new THREE.Quaternion(...e.rotation), new THREE.Vector3(...e.scale))
+        this.effects.push({ level, system: e.system, matrix: lv.matrix.clone().multiply(local) })
       }
       const reflections = await reflectionsOf(data.reflections, lv.matrix)
       if (token !== this.loadToken || signal?.aborted) return

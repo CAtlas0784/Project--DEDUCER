@@ -20,6 +20,7 @@ import { Viewport } from '@/viewer/viewport'
 import { levelKey, WorldSceneStreamer, type WorldStreamStats } from '@/viewer/world'
 import { levelStateAt, type StoryLevels } from '@/viewer/storyLevels'
 import { MapLightRig } from '@/viewer/mapLights'
+import { MapEffects } from '@/viewer/mapEffects'
 import { warmUp, warmUpTimes, type WarmUpProgress } from '@/viewer/warmup'
 
 type Snapshot = { time: number; hidden: string[] }
@@ -115,6 +116,7 @@ export default function Timeline({ params }: PageProps) {
   const storyLevelsRef = useRef<StoryLevels | null>(null)
   /** The map's own lights; `mapLit` once a map with lights has loaded them. */
   const mapLightsRef = useRef<MapLightRig | null>(null)
+  const mapEffectsRef = useRef<MapEffects | null>(null)
   const [mapLit, setMapLit] = useState(false)
   /** The map's lights have been read (or there are none): the scene's light set is final. */
   const [lightsReady, setLightsReady] = useState(false)
@@ -176,6 +178,8 @@ export default function Timeline({ params }: PageProps) {
       envStreamerRef.current = null
       mapLightsRef.current?.dispose()
       mapLightsRef.current = null
+      mapEffectsRef.current?.dispose()
+      mapEffectsRef.current = null
       envTexturesRef.current?.dispose()
       envTexturesRef.current = null
       v.dispose()
@@ -264,6 +268,11 @@ export default function Timeline({ params }: PageProps) {
       setMapLit(rig.count > 0)
       setLightsReady(true)
       evalDirty.current = true
+      const v = viewport.current, textures = envTexturesRef.current
+      if (!v || !textures) return
+      const effects = (mapEffectsRef.current ??= new MapEffects())
+      v.scene.add(effects.group)
+      void effects.load(rig.effects, textures, abort.signal).finally(() => { evalDirty.current = true })
     })
     return () => abort.abort()
   }, [showEnv, effectiveEnvMap, envLoading])
@@ -397,7 +406,13 @@ export default function Timeline({ params }: PageProps) {
             if (rig.exposureNow != null) v.renderer.toneMappingExposure = rig.exposureNow
             v.setReflection(rig.reflection)
           }
-          // Bloom, vignette and overlays belong to the game camera's picture.
+          const effects = mapEffectsRef.current
+          if (effects) {
+            const filter = p.vfxFilter
+            effects.group.visible = !!rig?.group.parent && filter?.show !== false && filter?.environment !== false
+            if (effects.group.visible) effects.update(time, camera, envStreamerRef.current?.hiddenLevels ?? new Set())
+          }
+          // Bloom and vignette belong to the game camera's picture.
           if (camera !== v.camera) camera.userData.post = rig?.group.parent ? rig.postNow : null
           envStreamerRef.current?.driveActorVisibility(p.mapActorShown, p.possessedNow)
           return camera

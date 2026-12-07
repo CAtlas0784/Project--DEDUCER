@@ -206,7 +206,7 @@ export class Viewport {
     this.dofPass = dofPass
     composer.addPass(bloomPass)
     composer.addPass(outputPass)
-    this.gradePass = new GradePass(this.renderer)
+    this.gradePass = new GradePass()
     composer.addPass(this.gradePass)
     this.composer = composer
     this.renderPass = renderPass

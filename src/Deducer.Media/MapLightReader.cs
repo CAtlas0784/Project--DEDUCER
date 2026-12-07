@@ -28,15 +28,13 @@ public sealed record MapSky(float[] Sh, float Intensity, float[] Color, string? 
 /// <param name="ManualEv100">EV100 of a post-process volume with manual exposure, bounded or not: a shot's LGTMap sets
 /// one per shot (Cut020_H's biases run from -2.5 to 0). Exposure = 1 / (1.2 · 2^EV100).</param>
 public sealed record MapLighting(IReadOnlyList<MapLight> Lights, MapSky? Sky, float? ExposureEv100, MapMainLight? MainLight = null, float? ManualEv100 = null,
-    IReadOnlyList<MapReflection>? Reflections = null, MapPost? Post = null);
+    IReadOnlyList<MapReflection>? Reflections = null, MapPost? Post = null, IReadOnlyList<MapEffect>? Effects = null);
 
-/// <summary>A screen-space gradient the game lays over the picture ("Para"): its texture's alpha, tinted and added.</summary>
-/// <param name="Color">Linear RGB: the tint times the intensity.</param>
-/// <param name="Angle">Rotation about the screen centre, degrees.</param>
-public sealed record MapPara(string Texture, float[] Color, float Angle, float[] Offset, float[] Scale);
+/// <summary>A Niagara actor the level places and switches on itself; three.js space of the level.</summary>
+public sealed record MapEffect(string System, float[] Position, float[] Rotation, float[] Scale);
 
 /// <summary>What a post-process volume adds beyond exposure; a value the volume does not override is zero.</summary>
-public sealed record MapPost(float Bloom, float Vignette, IReadOnlyList<MapPara> Para);
+public sealed record MapPost(float Bloom, float Vignette);
 
 /// <summary>
 /// What a level reflects: a reflection capture whose source is an authored cubemap, or the sky light's own cubemap
@@ -77,6 +75,7 @@ public sealed class MapLightReader(Packages packages)
         float? manual = null;
         var reflections = new List<MapReflection>();
         (float Priority, MapPost Post)? post = null;
+        var effects = new List<MapEffect>();
         foreach (var e in exports)
         {
             if (e.ExportType == "SkyLightComponent")
@@ -88,6 +87,14 @@ public sealed class MapLightReader(Packages packages)
             if (e.ExportType is "BoxReflectionCaptureComponent" or "SphereReflectionCaptureComponent")
             {
                 if (Reflection(e, e.ExportType[0] == 'B' ? "box" : "sphere", byPath, templates) is { } capture) reflections.Add(capture);
+                continue;
+            }
+            if (e.ExportType == "NiagaraComponent" && e.Outer?.Class?.Name.ToString() == "NiagaraActor")
+            {
+                if (Bool(e, "bAutoActivate", templates) == false || Bool(e, "bVisible", templates) == false) continue;
+                if (Tag(e, "Asset", templates)?.Tag?.GenericValue is not FPackageIndex asset || packages.FilePath(asset) is not { } system) continue;
+                var at = WorldTransform(e, byPath, templates);
+                effects.Add(new MapEffect(system, Coord.Position(at.Translation), Coord.Rotation(at.Rotation), Coord.Scale(at.Scale3D)));
                 continue;
             }
             if (e.ExportType == "PostProcessVolume")
@@ -132,7 +139,7 @@ public sealed class MapLightReader(Packages packages)
                     _ => "both",
                 }));
         }
-        return new MapLighting(lights, sky, exposure, main, manual, reflections, post?.Post);
+        return new MapLighting(lights, sky, exposure, main, manual, reflections, post?.Post, effects);
     }
 
     private (float Priority, MapPost Post)? Post(UObject volume)
@@ -142,19 +149,8 @@ public sealed class MapLightReader(Packages packages)
         object? Get(string name) => settings.Properties.FirstOrDefault(p => p.Name.Text == name)?.Tag?.GenericValue;
         bool Overrides(string name) => Get("bOverride_" + name) is true;
         float Number(string name, float missing) => Overrides(name) && Get(name) is { } v and (float or double) ? Convert.ToSingle(v) : missing;
-        var para = new List<MapPara>();
-        for (var i = 1; i <= 3; i++)
-        {
-            var intensity = Number($"Para{i}Intensity", 0f);
-            // A layer without its own tint keeps the engine's default, which is not stored: left out.
-            if (intensity <= 0 || !Overrides($"Para{i}Tint") || Get($"Para{i}Tint") is not FScriptStruct { StructType: FLinearColor tint }) continue;
-            if (Get($"Para{i}Texture") is not FPackageIndex index || packages.FilePath(index) is not { } texture) continue;
-            float[] Pair(string name, float missing) => Overrides(name) && Get(name) is FScriptStruct { StructType: FVector2D v } ? [(float)v.X, (float)v.Y] : [missing, missing];
-            para.Add(new MapPara(texture, [tint.R * intensity, tint.G * intensity, tint.B * intensity],
-                Number($"Para{i}RotationAngle", 0f), Pair($"Para{i}Offset", 0f), Pair($"Para{i}Scale", 1f)));
-        }
-        var result = new MapPost(Number("BloomIntensity", 0f), Number("VignetteIntensity", 0f), para);
-        if (result.Bloom <= 0 && result.Vignette <= 0 && para.Count == 0) return null;
+        var result = new MapPost(Number("BloomIntensity", 0f), Number("VignetteIntensity", 0f));
+        if (result.Bloom <= 0 && result.Vignette <= 0) return null;
         var priority = volume.Properties.FirstOrDefault(p => p.Name.Text == "Priority")?.Tag?.GenericValue is float f ? f : 0f;
         return (priority, result);
     }
