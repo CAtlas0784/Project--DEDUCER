@@ -33,6 +33,12 @@ public sealed partial class AudioService
         var world = own.SelectMany(n => n.Changes).Where(c => sublevels.ContainsKey(c.Id)).GroupBy(c => sublevels[c.Id].World)
             .OrderByDescending(g => g.Count()).Select(g => g.Key).FirstOrDefault();
         var name = graph.Prefix + graph.Suffix;
+        // A cut that loads and unloads nothing still plays in a dungeon with unloaded levels: its neighbours in the
+        // same act and section say which. Without this every state of the set showed at once (fires, wreckage).
+        if (world == 0 && CutOrder(graph) is { } here)
+            world = StoryGraphs(graph.Suffix).Where(g => CutOrder(g) is { } o && o.Act == here.Act && o.Section == here.Section)
+                .SelectMany(g => LevelNodes(g)).SelectMany(n => n.Changes).Where(c => sublevels.ContainsKey(c.Id))
+                .GroupBy(c => sublevels[c.Id].World).OrderByDescending(g => g.Count()).Select(g => g.Key).FirstOrDefault();
         if (world == 0) return new StoryLevels(name, 0, [], [], new Dictionary<long, bool>(), [], 0);
 
         var levels = sublevels.Where(l => l.Value.World == world).Select(l => l.Value.Level).OrderBy(l => l.Id).ToArray();
@@ -49,6 +55,18 @@ public sealed partial class AudioService
             if (changes.Length == 0) continue;
             before.Add(earlier.Prefix + earlier.Suffix);
             foreach (var (id, shown) in changes) state[id] = shown;
+        }
+
+        // Gameplay between cuts loads levels no sequence graph records. A level this cut or a later one of the same
+        // act still unloads, without loading it first, is there now (the banquet tables Cut004 unloads show until
+        // Cut020 takes them away). Levels the dungeon starts without are left alone.
+        if (order is { } now)
+        {
+            var upcoming = StoryGraphs(graph.Suffix).Where(g => g.Prefix != graph.Prefix && CutOrder(g) is { } o && o.Act == now.Act && o.Section == now.Section && o.CompareTo(now) > 0)
+                .OrderBy(g => CutOrder(g)).Prepend(graph)
+                .SelectMany(g => LevelNodes(g).OrderBy(n => n.Frame ?? 0).ThenBy(n => n.Node)).SelectMany(n => n.Changes).ToArray();
+            foreach (var level in levels.Where(l => !l.DefaultHidden && !state[l.Id]))
+                if (upcoming.Where(c => c.Id == level.Id).Select(c => (bool?)c.Shown).FirstOrDefault() == false) state[level.Id] = true;
         }
 
         var nodes = Rows(graph, "nodetable").Where(n => Num(n, "ID") is not null).GroupBy(n => (long)Num(n, "ID")!).ToDictionary(x => x.Key, x => x.First());
