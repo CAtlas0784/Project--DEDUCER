@@ -227,3 +227,22 @@
 | In-game Visual Comparison | — | ทำได้แล้ว | ใช้ `Deducer.exe --selftest` + คลิป CBT2 (เช่น Cut012 "Bow." ที่ 4:30–5:58) |
 
 Data interface ที่ใช้มากที่สุด: Curve ×9,063, ColorCurve ×1,648, SpriteRendererInfo ×550, **VectorField ×468**, Vector2DCurve ×301, VectorCurve ×218, Camera ×129
+
+### GPU emitter ใน Cut020_H: เหลืออะไร (2026-12-08)
+
+shader 50 ตัวใน 22 ระบบ มีโครงสร้างต่างกัน 34 แบบ (จัดกลุ่มจากลำดับ opcode ใน DXIL คนละค่าคงที่นับเป็นแบบเดียวกัน)
+
+| สถานะ | กลุ่ม (จำนวน emitter) |
+|---|---|
+| วาดแล้ว (5) | AirborneDust `Empty003` (1), `Empty005/006` (2), `Empty/Empty002` (2) |
+| ติดที่ material (2) | AirborneDust `Empty001/004`: `M_FX_Ash` ใช้ช่องสีของ smoke sheet แบบยังไม่รู้ |
+| ติดที่ข้อมูลตอนรัน: การชน/landscape (2) | CrowFeathers_002 `Flower001/002` |
+| ติดที่ข้อมูลตอนรัน: ray trace + ลม (2) | FallingLeaves, BurstLeavesArray |
+| ต้องสุ่มจากผิว skeletal mesh (3) | InfightArm_Hugin `SilverScale001`, SpawnOnGBuffer9 `UVParticles`, H_Shot034 `UVParticles` (สองตัวหลังใช้การชนด้วย) |
+| ยังไม่ทำ: เศษกระจก | Shot024 `Fragment` (2), Shot028 `Fragment` (2), Shot028 `glass001` (2) |
+| ยังไม่ทำ: ควัน | `NE_Smoke_Backup001` (3 + อีก 1 แบบใน Shot024_Glass_01) |
+| ยังไม่ทำ: สะเก็ดไฟ/ประกาย | Shot028_smoke `Ember*` (3), Shot027 `NE_Sparks_Line001` (2), `Fountain` (2), Shot017 `Fountain*` (2), boss_Spark `NE_Sparks_Line*` (3) |
+| ยังไม่ทำ: อื่น ๆ | Shot024_xuli `A_Muzzle*` (4, 3 แบบ), Shot017 `A_par*` (4), `lizi*` (2), `star` (1), MementomonDeath (3) |
+
+ส่วน "ยังไม่ทำ" ถอดมือได้ทีละแบบ แต่มีราว 22 แบบเฉพาะ Cut020 (ทั้งเกมราว 317 emitter) ทางที่คุ้มคือตัวรัน DXIL
+ดึง shader: probe `shaderhash:<package>` แล้ว `dxc -dumpbin`
