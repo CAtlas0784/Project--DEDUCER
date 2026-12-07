@@ -27,7 +27,19 @@ public sealed record MapSky(float[] Sh, float Intensity, float[] Color, string? 
 /// <param name="MainLight">The characters' main light a shot sets (<c>BP_CloseDoorTrigger.OverrideMainLightParam</c>).</param>
 /// <param name="ManualEv100">EV100 of a post-process volume with manual exposure, bounded or not: a shot's LGTMap sets
 /// one per shot (Cut020_H's biases run from -2.5 to 0). Exposure = 1 / (1.2 · 2^EV100).</param>
-public sealed record MapLighting(IReadOnlyList<MapLight> Lights, MapSky? Sky, float? ExposureEv100, MapMainLight? MainLight = null, float? ManualEv100 = null);
+public sealed record MapLighting(IReadOnlyList<MapLight> Lights, MapSky? Sky, float? ExposureEv100, MapMainLight? MainLight = null, float? ManualEv100 = null,
+    IReadOnlyList<MapReflection>? Reflections = null);
+
+/// <summary>
+/// What a level reflects: a reflection capture whose source is an authored cubemap, or the sky light's own cubemap
+/// (<c>sky</c>, used outside every capture). Silver Palace's extra "Boost" metallic/glossiness filters are not applied.
+/// </summary>
+/// <param name="Shape"><c>box</c>, <c>sphere</c> or <c>sky</c>.</param>
+/// <param name="Position">three.js metres, in the level's own space.</param>
+/// <param name="Extent">Box half extents (three.js axes), or the sphere radius three times; zero for the sky.</param>
+/// <param name="Tint">Linear RGB the cubemap is multiplied by.</param>
+/// <param name="Angle">Unreal's <c>SourceCubemapAngle</c> in degrees.</param>
+public sealed record MapReflection(string Shape, float[] Position, float[] Extent, string Cubemap, float[] Tint, float Angle);
 
 /// <summary>
 /// Silver Palace's character key light: a directional light only character materials see. A level overrides it
@@ -55,9 +67,20 @@ public sealed class MapLightReader(Packages packages)
         float? exposure = null;
         MapMainLight? main = null;
         float? manual = null;
+        var reflections = new List<MapReflection>();
         foreach (var e in exports)
         {
-            if (e.ExportType == "SkyLightComponent") { sky ??= Sky(e, templates); continue; }
+            if (e.ExportType == "SkyLightComponent")
+            {
+                sky ??= Sky(e, templates);
+                if (Reflection(e, "sky", byPath, templates) is { } skyReflection) reflections.Add(skyReflection);
+                continue;
+            }
+            if (e.ExportType is "BoxReflectionCaptureComponent" or "SphereReflectionCaptureComponent")
+            {
+                if (Reflection(e, e.ExportType[0] == 'B' ? "box" : "sphere", byPath, templates) is { } capture) reflections.Add(capture);
+                continue;
+            }
             if (e.ExportType == "PostProcessVolume") { exposure ??= Exposure(e); manual ??= ManualExposure(e); continue; }
             if (e.ExportType == "BP_CloseDoorTrigger_C") { main ??= MainLight(e); continue; }
             var kind = e.ExportType switch
@@ -94,7 +117,29 @@ public sealed class MapLightReader(Packages packages)
                     _ => "both",
                 }));
         }
-        return new MapLighting(lights, sky, exposure, main, manual);
+        return new MapLighting(lights, sky, exposure, main, manual, reflections);
+    }
+
+    private MapReflection? Reflection(UObject e, string shape, Dictionary<string, UObject> byPath, Dictionary<string, UObject?> templates)
+    {
+        // A capture of the scene itself would need the baked data, which these levels leave empty.
+        if (shape != "sky" && Text(e, "ReflectionSourceType", templates)?.EndsWith("SpecifiedCubemap", StringComparison.Ordinal) != true) return null;
+        if (Tag(e, "Cubemap", templates)?.Tag?.GenericValue is not FPackageIndex index || packages.FilePath(index) is not { } cubemap) return null;
+        var world = WorldTransform(e, byPath, templates);
+        float[] tint = shape == "sky"
+            ? LinearColor(e, templates, "ReflectionLightColor")
+            : LinearColor(e, templates, "ReflectionTintColor");
+        var strength = Float(e, shape == "sky" ? "Intensity" : "Brightness", templates) ?? 1f;
+        float[] extent = [0, 0, 0];
+        if (shape == "sphere")
+        {
+            var radius = (Float(e, "InfluenceRadius", templates) ?? 1000f) * MathF.Max(world.Scale3D.X, MathF.Max(world.Scale3D.Y, world.Scale3D.Z)) / 100f;
+            extent = [radius, radius, radius];
+        }
+        // A box capture's influence is the component's transform applied to a ±1 cm box.
+        else if (shape == "box") extent = [MathF.Abs(world.Scale3D.X) / 100f, MathF.Abs(world.Scale3D.Z) / 100f, MathF.Abs(world.Scale3D.Y) / 100f];
+        return new MapReflection(shape, Coord.Position(world.Translation), extent, cubemap,
+            [tint[0] * strength, tint[1] * strength, tint[2] * strength], Float(e, "SourceCubemapAngle", templates) ?? 0f);
     }
 
     /// <summary>
@@ -188,9 +233,9 @@ public sealed class MapLightReader(Packages packages)
         _ => 16f / 10000f,
     };
 
-    private static float[] LinearColor(UObject e, Dictionary<string, UObject?> templates)
+    private static float[] LinearColor(UObject e, Dictionary<string, UObject?> templates, string name = "LightColor")
     {
-        if (Tag(e, "LightColor", templates)?.Tag?.GenericValue is not { } value) return [1, 1, 1];
+        if (Tag(e, name, templates)?.Tag?.GenericValue is not { } value) return [1, 1, 1];
         var c = value switch
         {
             FColor f => f,

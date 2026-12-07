@@ -93,7 +93,7 @@ public sealed class MediaService
     }
 
     /// <summary><c>GET model</c>: DMDL.</summary>
-    public byte[] Model(string path) => _cache.GetOrAdd("model-v6", Canonical(path), () => WithGate(_convertGate, () => ReadModel(path).ToDmdl()));
+    public byte[] Model(string path) => _cache.GetOrAdd("model-v8", Canonical(path), () => WithGate(_convertGate, () => ReadModel(path).ToDmdl()));
 
     public MeshData ReadModel(string path) => IsSkeletal(path) ? _skeletal.Convert(path) : _static.Convert(path);
 
@@ -386,6 +386,10 @@ public sealed class MediaService
     private MapLightReader? _lights;
     /// <summary>Point, spot and rect lights placed in a level.</summary>
     public MapLighting ReadMapLights(string path) => (_lights ??= new MapLightReader(_packages)).Read(Canonical(path));
+    /// <summary>A reflection source as an HDR equirectangular map; see <see cref="ReflectionCube"/>.</summary>
+    public byte[] ReflectionMap(string path, float[] tint, float angle, bool blackBelow) =>
+        ReflectionCube.Equirect(_packages.Load(Canonical(path)).GetExports().OfType<CUE4Parse.UE4.Assets.Exports.Texture.UTextureCube>().FirstOrDefault()
+            ?? throw new TextureException("not a cubemap"), tint, angle, blackBelow);
     public object DumpMapLights(string path) => (_lights ??= new MapLightReader(_packages)).Dump(Canonical(path));
 
     public WorldScenePage ReadWorldScene(string path, int offset = 0, int limit = 250) =>
@@ -397,7 +401,7 @@ public sealed class MediaService
     public byte[]? ReadEmbeddedWorldMeshDmdl(string umapPath, int exportIndex)
     {
         var canon = Canonical(umapPath);
-        return _cache.GetOrAdd("wmesh-v2", $"{canon}|{exportIndex}", () =>
+        return _cache.GetOrAdd("wmesh-v4", $"{canon}|{exportIndex}", () =>
             WorldScene.ReadEmbeddedStaticMeshDmdl(canon, exportIndex) ?? []);
     }
 

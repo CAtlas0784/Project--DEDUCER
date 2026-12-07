@@ -54,6 +54,7 @@ export class Viewport {
   private selected = -1
   private proxy = new THREE.Object3D()
   private environment: THREE.WebGLRenderTarget
+  private lighting: Lighting = 'studio'
   private observer: ResizeObserver
   private timer = new THREE.Timer()
   private down = { x: 0, y: 0 }
@@ -234,7 +235,15 @@ export class Viewport {
     }
   }
 
+  /** A map's own reflection source in place of the stand-in room; call after `setLighting('map')`. */
+  setReflection(texture: THREE.Texture | null) {
+    this.scene.environment = texture ?? this.environment.texture
+    this.scene.environmentIntensity = texture ? 1 : presets[this.lighting].env
+  }
+
   setLighting(name: Lighting, exposure?: number) {
+    this.lighting = name
+    this.scene.environment = this.environment.texture
     const p = presets[name]
     this.renderer.toneMappingExposure = exposure ?? 0.88
     this.scene.environmentIntensity = p.env

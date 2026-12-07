@@ -116,6 +116,15 @@ public static class MaterialRules
             dedicatedOpacity ??= cloud;
             if (p.Scalars.FirstOrDefault(s => Normalize(s.Key) == "fadedistance") is { Key: not null } fade) cameraFade = fade.Value / 100f;
         }
+        // Layered scenery (MIT_PBR_MutilLayer…) has no base map of its own: its surface is the tiled DetailColorMap,
+        // over which a mask blends rust, dirt and edge layers. Only that first layer is drawn; without it the
+        // surface came out plain white.
+        var layered = false;
+        if (baseColor == null && file(Pick(p, ["detailcolormap"], []) ?? "") is { } detail)
+        {
+            baseColor = detail;
+            layered = true;
+        }
         var blend = p.Blend switch
         {
             EBlendMode.BLEND_Masked => "masked",
@@ -125,7 +134,7 @@ public static class MaterialRules
             _ => "opaque",
         };
         float[] color = [1, 1, 1, 1];
-        foreach (var name in cameraFade != null ? ["color", .. TintNames] : TintNames)
+        foreach (var name in cameraFade != null ? ["color", .. TintNames] : layered ? ["detailmapcolor", .. TintNames] : TintNames)
         {
             var hit = p.Vectors.FirstOrDefault(v => Normalize(v.Key) == name);
             if (hit.Key == null) continue;
@@ -155,25 +164,24 @@ public static class MaterialRules
                      || shadingNorm.Contains("hair", StringComparison.OrdinalIgnoreCase);
 
         float emissiveIntensity = 1f;
-        var hasPositiveEmissiveScalar = false;
         foreach (var sName in (string[])["emissiveintensitylight", "emissiveintensity", "emissiveboost", "emissivestrength", "glowintensity", "burnintensity", "fireintensity"])
         {
             var hit = p.Scalars.FirstOrDefault(s => Normalize(s.Key) == sName);
             if (hit.Key != null)
             {
                 emissiveIntensity = Math.Clamp(hit.Value, 0f, 12f);
-                if (hit.Value > 0.01f) hasPositiveEmissiveScalar = true;
                 break;
             }
         }
-        var hasEmissiveTintParam = p.Vectors.Any(v => EmissiveTintNames.Contains(Normalize(v.Key)) && (v.Value.R > 0.01f || v.Value.G > 0.01f || v.Value.B > 0.01f));
 
+        // A name alone must not make a surface fire: the fire path floods it with light and scrolls its UVs, which
+        // turned opaque surfaces (every material of the boss "Paraffin", "Fire…"/"Burn…" props) white. Flames are
+        // see-through; a solid material shows its glow through its own emissive map or mask.
         var isFire = (p.Name.Contains("Burn", StringComparison.OrdinalIgnoreCase) ||
                       p.Name.Contains("Fire", StringComparison.OrdinalIgnoreCase) ||
                       p.Name.Contains("Flame", StringComparison.OrdinalIgnoreCase) ||
-                      p.Name.Contains("Paraffin", StringComparison.OrdinalIgnoreCase) ||
                       (p.ParentPath?.Contains("Fire", StringComparison.OrdinalIgnoreCase) ?? false))
-                     && (emissive != null || emissiveMask != null || blend is "additive" or "translucent" || hasEmissiveTintParam || hasPositiveEmissiveScalar);
+                     && blend is "additive" or "translucent";
 
         // Emissive color + intensity: only emit when an actual emissive map, emissive mask, fire shader, or additive blend exists.
         float[]? emissiveColor = null;
@@ -218,6 +226,12 @@ public static class MaterialRules
         float panU = ScalarOf(p, ["speedu", "pannerx", "uscrollspeed"], 0f);
         float panV = ScalarOf(p, ["speedv", "pannery", "vscrollspeed"], 0f);
         var warnings = new List<string>();
+        if (layered)
+        {
+            su *= ScalarOf(p, ["detailmapcolortiling"], 1f);
+            sv *= ScalarOf(p, ["detailmapcolortiling"], 1f);
+            warnings.Add("Layered material: only the detail colour layer is drawn (no mask, rust, dirt or edge layers).");
+        }
         if (shaderProfile == "emissiveFire" && panU == 0f && panV == 0f)
         {
             panV = 0.22f;

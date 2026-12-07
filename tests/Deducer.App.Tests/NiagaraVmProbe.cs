@@ -1,4 +1,4 @@
-using System.Collections;
+﻿using System.Collections;
 using System.Reflection;
 using System.Text;
 using CUE4Parse.UE4.Assets;
@@ -226,6 +226,62 @@ public class NiagaraVmProbe
             foreach (var e in pkgs.Load(pkgPath).GetExports().Where(x => x.ExportType == type).Take(8))
                 sb.AppendLine(Newtonsoft.Json.JsonConvert.SerializeObject(e, Newtonsoft.Json.Formatting.Indented));
             File.WriteAllText(outFile, sb.ToString());
+            return;
+        }
+        if (path.StartsWith("reflect:"))
+        {
+            // reflect:<BuiltData package>: its baked reflection captures.
+            var reg = pkgs.Load(path[8..]).GetExports().OfType<CUE4Parse.UE4.Assets.Exports.BuildData.UMapBuildDataRegistry>().FirstOrDefault();
+            sb.AppendLine($"registry={reg != null} captures={reg?.ReflectionCaptureBuildData?.Count}");
+            foreach (var (id, d) in reg?.ReflectionCaptureBuildData ?? [])
+                sb.AppendLine($"{id} size={d.CubemapSize} avg={d.AverageBrightness} bright={d.Brightness} hdr={d.FullHDRCapturedData?.Length} encoded={d.EncodedCaptureData?.Name}");
+            File.WriteAllText(outFile, sb.ToString());
+            return;
+        }
+        if (path.StartsWith("cube:"))
+        {
+            // cube:<TextureCube package>: what the decoder returns for it.
+            var cube = pkgs.Load(path[5..]).GetExports().OfType<CUE4Parse.UE4.Assets.Exports.Texture.UTextureCube>().First();
+            var mip = cube.PlatformData.Mips[0];
+            AssetRipper.TextureDecoder.Bc.Bc6h.Decompress<AssetRipper.TextureDecoder.Rgb.Formats.ColorRGBA<Half>, Half>(mip.BulkData!.Data!, mip.SizeX, mip.SizeY * 6, false, out var half);
+            sb.AppendLine($"{cube.Format} {mip.SizeX}x{mip.SizeY} in={mip.BulkData.Data!.Length} out={half.Length}");
+            File.WriteAllText(outFile, sb.ToString());
+            for (var face = 0; face < 6; face++)
+            {
+                double sum = 0, max = 0;
+                var n = mip.SizeX * mip.SizeY;
+                for (var i = 0; i < n; i++)
+                    for (var c = 0; c < 3; c++)
+                    {
+                        var v = (double)BitConverter.ToHalf(half, (face * n + i) * 8 + c * 2);
+                        sum += v; max = Math.Max(max, v);
+                    }
+                sb.AppendLine($"face {face} mean={sum / n / 3:0.###} max={max:0.##}");
+            }
+            File.WriteAllText(outFile, sb.ToString());
+            return;
+        }
+        if (path.StartsWith("whitescan:"))
+        {
+            // whitescan:<name prefix>: every material instance, reporting the ones that would draw white.
+            var files = pkgs.Provider.Files.Values.Where(f => f.Extension == "uasset" && f.Name.StartsWith(path[10..], StringComparison.OrdinalIgnoreCase)).ToArray();
+            var lines = new System.Collections.Concurrent.ConcurrentBag<string>();
+            int read = 0, failed = 0;
+            Parallel.ForEach(files, new ParallelOptions { MaxDegreeOfParallelism = 6 }, f =>
+            {
+                try
+                {
+                    var mi = pkgs.Load(f.PathWithoutExtension).GetExports().OfType<CUE4Parse.UE4.Assets.Exports.Material.UMaterialInterface>().FirstOrDefault();
+                    if (mi == null) return;
+                    var m = new MaterialReader(pkgs).Read(mi);
+                    Interlocked.Increment(ref read);
+                    var named = new[] { "Burn", "Fire", "Flame", "Paraffin" }.Any(n => f.NameWithoutExtension.Contains(n, StringComparison.OrdinalIgnoreCase));
+                    if (named && m.Blend is not ("additive" or "translucent")) lines.Add($"FIRENAME	{m.ShaderProfile}	{f.Path}");
+                    if (m.BaseColor == null && m.Color.Take(3).All(c => c > 0.9f) && m.Blend is "opaque" or "masked") lines.Add($"NOBASE	{m.ShaderProfile}	{f.Path}	{m.ParentPath?.Split('.').Last()}");
+                }
+                catch { Interlocked.Increment(ref failed); }
+            });
+            File.WriteAllLines(outFile, new[] { $"files={files.Length} read={read} failed={failed}" }.Concat(lines.OrderBy(l => l)));
             return;
         }
         if (path.StartsWith("types:"))

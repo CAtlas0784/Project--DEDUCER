@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import { get, type WorldOverview } from '@/lib/api'
+import { get, getBinary, type WorldOverview } from '@/lib/api'
 import { levelKey } from './world'
 
 /** `GET world/lights`: the lights a level places (see `MapLightReader`). */
@@ -23,7 +23,17 @@ export interface MapLightJson {
   /** Which materials the light reaches: the game lights characters ("limited" materials) and the set apart. */
   affects?: 'both' | 'characters' | 'world' | 'none'
 }
+/** A reflection capture's authored cubemap, or the sky light's (`sky`, used outside every capture). */
+export interface MapReflectionJson {
+  shape: 'box' | 'sphere' | 'sky'
+  position: [number, number, number]
+  extent: [number, number, number]
+  cubemap: string
+  tint: [number, number, number]
+  angle: number
+}
 export interface MapLightingJson {
+  reflections?: MapReflectionJson[] | null
   lights: MapLightJson[]
   sky: { sh: number[]; intensity: number; color: [number, number, number]; source: string | null } | null
   exposureEv100: number | null
@@ -71,7 +81,46 @@ export function markCharacterMaterial(material: THREE.Material) {
 
 interface Placed extends MapLightJson { level: string; world: THREE.Vector3; aim: THREE.Vector3 }
 /** A shot's own light level and the root time range it is loaded in. */
-interface ShotLights { start: number; end: number; level: string; lights: Placed[]; main: MapLightingJson['mainLight']; ev: number | null }
+interface ShotLights { start: number; end: number; level: string; lights: Placed[]; main: MapLightingJson['mainLight']; ev: number | null; reflections: Reflection[] }
+interface Reflection { shape: MapReflectionJson['shape']; centre: THREE.Vector3; extent: THREE.Vector3; volume: number; texture: THREE.DataTexture }
+
+/** `ReflectionCube.Width`/`Height`: RGBA half floats, which three.js turns into its PMREM cube itself. */
+const ENV_WIDTH = 1024, ENV_HEIGHT = 512
+const environments = new Map<string, Promise<THREE.DataTexture | null>>()
+function environment(r: MapReflectionJson): Promise<THREE.DataTexture | null> {
+  const tint = r.tint.map((v) => v.toFixed(4)).join(',')
+  const key = `${r.cubemap}|${tint}|${r.angle}|${r.shape === 'sky'}`
+  let found = environments.get(key)
+  if (!found) {
+    found = getBinary('world/cubemap', { path: r.cubemap, tint, angle: String(r.angle), sky: r.shape === 'sky' ? '1' : '0' })
+      .then((buffer) => {
+        const texture = new THREE.DataTexture(new Uint16Array(buffer), ENV_WIDTH, ENV_HEIGHT, THREE.RGBAFormat, THREE.HalfFloatType)
+        texture.mapping = THREE.EquirectangularReflectionMapping
+        texture.colorSpace = THREE.LinearSRGBColorSpace
+        texture.minFilter = texture.magFilter = THREE.LinearFilter
+        texture.needsUpdate = true
+        return texture
+      })
+      .catch(() => { environments.delete(key); return null })
+    environments.set(key, found)
+  }
+  return found
+}
+
+async function reflectionsOf(list: MapReflectionJson[] | null | undefined, matrix: THREE.Matrix4): Promise<Reflection[]> {
+  const loaded = await Promise.all((list ?? []).map(async (r) => {
+    const texture = await environment(r)
+    if (!texture) return null
+    const extent = new THREE.Vector3(...r.extent)
+    return { shape: r.shape, centre: new THREE.Vector3(...r.position).applyMatrix4(matrix), extent, volume: extent.x * extent.y * extent.z, texture }
+  }))
+  return loaded.filter((r) => r !== null)
+}
+
+function covers(r: Reflection, point: THREE.Vector3) {
+  if (r.shape === 'sphere') return r.centre.distanceTo(point) <= r.extent.x
+  return Math.abs(point.x - r.centre.x) <= r.extent.x && Math.abs(point.y - r.centre.y) <= r.extent.y && Math.abs(point.z - r.centre.z) <= r.extent.z
+}
 
 const xAxis = new THREE.Vector3(1, 0, 0)
 
@@ -99,6 +148,9 @@ export class MapLightRig {
   exposureNow: number | null = null
   /** Tuning against the game's own frames: one factor per falloff kind, and for the sky. */
   scale = { exponent: 1, squared: 1, sky: 1, sun: 1, main: 1 }
+  /** What shiny surfaces reflect where the camera looks; null when the map has no authored cubemap. Set by `update`. */
+  reflection: THREE.DataTexture | null = null
+  private reflections: Reflection[] = []
 
   private lights: Placed[] = []
   private shots: ShotLights[] = []
@@ -142,10 +194,11 @@ export class MapLightRig {
       const level = levelKey(path)
       const lights = (data?.lights ?? []).filter((l) => l.intensity > 0 && l.kind !== 'directional' && l.affects !== 'none')
         .map((l): Placed => ({ ...l, level, world: new THREE.Vector3(...l.position), aim: new THREE.Vector3(...l.direction).normalize() }))
-      return { start: s.start, end: s.end, level, lights, main: data?.mainLight ?? null, ev: data?.manualEv100 ?? null }
+      const reflections = await reflectionsOf(data?.reflections, new THREE.Matrix4())
+      return { start: s.start, end: s.end, level, lights, reflections, main: data?.mainLight ?? null, ev: data?.manualEv100 ?? null }
     }))
     if (token !== this.shotToken || signal?.aborted) return
-    this.shots = found.filter((s) => s.lights.length || s.main || s.ev != null)
+    this.shots = found.filter((s) => s.lights.length || s.main || s.ev != null || s.reflections.length)
     this.lastPos.set(Infinity, 0, 0)
   }
 
@@ -156,6 +209,8 @@ export class MapLightRig {
     this.sunSource = null
     this.skyBase = null
     this.exposure = null
+    this.reflections = []
+    this.reflection = null
     const levels: { path: string; matrix: THREE.Matrix4 }[] = [{ path: mapPath, matrix: new THREE.Matrix4() }]
     for (const s of overview.streamingLevels) {
       if (s.state !== 'readable' || !s.packagePath) continue
@@ -174,6 +229,9 @@ export class MapLightRig {
         if (l.kind === 'directional') { this.sunSource ??= placed; continue }
         this.lights.push(placed)
       }
+      const reflections = await reflectionsOf(data.reflections, lv.matrix)
+      if (token !== this.loadToken || signal?.aborted) return
+      this.reflections.push(...reflections)
       if (data.sky && !this.skyBase) {
         this.skyBase = data.sky.sh.map((v, i) => v * data.sky!.intensity * data.sky!.color[i % 3])
       }
@@ -237,6 +295,10 @@ export class MapLightRig {
     this.lastDir.copy(dir)
     this.lastOff = off
     const focus = pos.clone().addScaledVector(dir, 3)
+    // Unreal picks per pixel; one pick for the subject: the smallest capture around it, else the sky's cubemap.
+    const captures = [...shot.flatMap((s) => s.reflections), ...this.reflections]
+    const inside = captures.filter((r) => r.shape !== 'sky' && covers(r, focus)).sort((a, b) => a.volume - b.volume)[0]
+    this.reflection = (inside ?? captures.find((r) => r.shape === 'sky'))?.texture ?? null
     const rank = (l: Placed) => {
       if (levelsOff.has(l.level) || hiddenActors.has(`${l.level}|${l.actor.toLowerCase()}`)) return 0
       const fromCamera = l.world.distanceTo(pos)

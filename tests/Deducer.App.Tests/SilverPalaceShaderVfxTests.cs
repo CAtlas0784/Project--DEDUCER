@@ -68,8 +68,12 @@ public class SilverPalaceShaderVfxTests
         var mats = live.Value.Mats;
         var previewReader = new MaterialPreviewReader(pkgs, mats);
 
+        // A solid material with a glow of its own. Its name must not turn it into a flame: that flooded it white.
+        var solid = lib.Files.Keys.FirstOrDefault(k => k.EndsWith("MI_MrWatchBurn_Hair01_A.uasset", StringComparison.OrdinalIgnoreCase));
+        Assert.NotNull(solid);
+        Assert.Equal("hair", previewReader.ReadPreview(solid!)!.Pbr.ShaderProfile);
+
         var firePath = lib.Files.Keys.FirstOrDefault(k =>
-            k.EndsWith("MI_MrWatchBurn_Hair01_A.uasset", StringComparison.OrdinalIgnoreCase) ||
             k.EndsWith("MI_Paraffin_01_B.uasset", StringComparison.OrdinalIgnoreCase));
         Assert.NotNull(firePath);
 

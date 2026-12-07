@@ -814,6 +814,12 @@ internal sealed class Backend : IDisposable
                 return Reply.Json(s.Media.ReadWorldOverview(Need("path")));
             case ("GET", "world/lights"):
                 return Reply.Json(Text("dump") is "1" ? s.Media.DumpMapLights(Need("path")) : s.Media.ReadMapLights(Need("path")));
+            case ("GET", "world/cubemap"):
+            {
+                var tint = (Text("tint") ?? "1,1,1").Split(',').Select(v => float.Parse(v, System.Globalization.CultureInfo.InvariantCulture)).ToArray();
+                var angle = float.Parse(Text("angle") ?? "0", System.Globalization.CultureInfo.InvariantCulture);
+                return Reply.Bytes(s.Media.ReflectionMap(Need("path"), tint, angle, Text("sky") is "1"));
+            }
             case ("GET", "world/scene"):
                 return Reply.Json(s.Media.ReadWorldScene(Need("path"), offset, Number("limit") ?? 250));
             case ("POST", "world/materials"):

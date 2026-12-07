@@ -393,6 +393,7 @@ export default function Timeline({ params }: PageProps) {
             rig.update(camera, envStreamerRef.current?.hiddenLevels ?? new Set(), p.mapActorShown, time, p.shotActors)
             // Each shot fixes its own exposure; a uniform, so no shader changes.
             if (rig.exposureNow != null) v.renderer.toneMappingExposure = rig.exposureNow
+            v.setReflection(rig.reflection)
           }
           envStreamerRef.current?.driveActorVisibility(p.mapActorShown, p.possessedNow)
           return camera
