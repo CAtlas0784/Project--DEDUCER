@@ -24,7 +24,17 @@ public sealed record MapLight(string Id, string Actor, string Kind, float[] Posi
 public sealed record MapSky(float[] Sh, float Intensity, float[] Color, string? Source);
 
 /// <param name="ExposureEv100">Exposure of the level's unbound post-process volume (EV100), when it fixes one.</param>
-public sealed record MapLighting(IReadOnlyList<MapLight> Lights, MapSky? Sky, float? ExposureEv100);
+/// <param name="MainLight">The characters' main light a shot sets (<c>BP_CloseDoorTrigger.OverrideMainLightParam</c>).</param>
+public sealed record MapLighting(IReadOnlyList<MapLight> Lights, MapSky? Sky, float? ExposureEv100, MapMainLight? MainLight = null);
+
+/// <summary>
+/// Silver Palace's character key light: a directional light only character materials see. A level overrides it
+/// with a <c>BP_CloseDoorTrigger</c>; the airship's own triggers are disabled, each shot's LGTMap sets one.
+/// </summary>
+/// <param name="Intensity">Unreal's directional intensity (lux).</param>
+/// <param name="Color">Linear RGB, temperature tint applied.</param>
+/// <param name="Direction">three.js unit vector the light travels along (57 of 64 airship shots point it down).</param>
+public sealed record MapMainLight(float Intensity, float[] Color, float[] Direction);
 
 /// <summary>
 /// Lights placed in a level. Silver Palace bakes no lightmaps (every airship <c>_BuiltData</c> outside the
@@ -41,10 +51,12 @@ public sealed class MapLightReader(Packages packages)
         var lights = new List<MapLight>();
         MapSky? sky = null;
         float? exposure = null;
+        MapMainLight? main = null;
         foreach (var e in exports)
         {
             if (e.ExportType == "SkyLightComponent") { sky ??= Sky(e, templates); continue; }
             if (e.ExportType == "PostProcessVolume") { exposure ??= Exposure(e); continue; }
+            if (e.ExportType == "BP_CloseDoorTrigger_C") { main ??= MainLight(e); continue; }
             var kind = e.ExportType switch
             {
                 "PointLightComponent" => "point",
@@ -79,8 +91,33 @@ public sealed class MapLightReader(Packages packages)
                     _ => "both",
                 }));
         }
-        return new MapLighting(lights, sky, exposure);
+        return new MapLighting(lights, sky, exposure, main);
     }
+
+    /// <summary>An enabled, desktop trigger's main light (each LGTMap also holds a <c>bMobileOnly</c> copy).</summary>
+    private static MapMainLight? MainLight(UObject trigger)
+    {
+        object? Prop(IEnumerable<FPropertyTag> props, string name) => props.FirstOrDefault(p => p.Name.Text == name)?.Tag?.GenericValue;
+        if (Prop(trigger.Properties, "bMobileOnly") is true || Prop(trigger.Properties, "bEnable") is false) return null;
+        if (Prop(trigger.Properties, "OverrideMainLightParam") is not FScriptStruct { StructType: FStructFallback p }) return null;
+        float? Num(string name) => Prop(p.Properties, name) switch { float f => f, double d => (float)d, _ => null };
+        // Cooked as a three-float struct that CUE4Parse may type as FVector or TIntVector3<float>: read X/Y/Z by name.
+        if (Num("Intensity") is not { } intensity || Prop(p.Properties, "LightDirection") is not FScriptStruct { StructType: { } dirStruct }) return null;
+        static float Axis(object s, string name) => (s.GetType().GetField(name)?.GetValue(s) ?? s.GetType().GetProperty(name)?.GetValue(s)) switch
+        {
+            float f => f, double d => (float)d, int i => i, _ => float.NaN,
+        };
+        var dir = (X: Axis(dirStruct, "X"), Y: Axis(dirStruct, "Y"), Z: Axis(dirStruct, "Z"));
+        if (float.IsNaN(dir.X + dir.Y + dir.Z)) return null;
+        float[] color = [1, 1, 1];
+        if (Prop(p.Properties, "LightColor") is FScriptStruct { StructType: FColor c }) color = [Srgb(c.R), Srgb(c.G), Srgb(c.B)];
+        if (Prop(p.Properties, "bUseTemperature") is true) color = Tint(color, Num("Temperature") ?? 6500f);
+        var d = Coord.Direction((float)dir.X, (float)dir.Y, (float)dir.Z);
+        var length = MathF.Sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        return length > 1e-6f ? new MapMainLight(intensity, color, [d[0] / length, d[1] / length, d[2] / length]) : null;
+    }
+
+    private static float Srgb(byte v) { var c = v / 255f; return c <= 0.04045f ? c / 12.92f : MathF.Pow((c + 0.055f) / 1.055f, 2.4f); }
 
     /// <summary>Fixed exposure of an unbound, enabled volume: the middle of its auto-exposure range plus bias.</summary>
     private static float? Exposure(UObject volume)

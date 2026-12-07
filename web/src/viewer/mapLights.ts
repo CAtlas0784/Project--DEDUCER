@@ -27,6 +27,8 @@ export interface MapLightingJson {
   lights: MapLightJson[]
   sky: { sh: number[]; intensity: number; color: [number, number, number]; source: string | null } | null
   exposureEv100: number | null
+  /** The characters' key light a shot sets; see `MapMainLight`. */
+  mainLight?: { intensity: number; color: [number, number, number]; direction: [number, number, number] } | null
 }
 
 // Unreal's exponent falloff, pow(1 - saturate(d²/R²), E), is far tighter than three.js's window for large E. A
@@ -47,6 +49,16 @@ if (!THREE.ShaderChunk.lights_pars_begin.includes('decayMode')) {
 	float distanceFalloff = 1.0 / max( pow( lightDistance, decayE ), 0.01 );`)
 }
 
+// A directional light with a negative red channel reaches character materials only (the shot's main light).
+const directional = 'light.color = directionalLight.color;'
+if (!THREE.ShaderChunk.lights_pars_begin.includes('DEDUCER_DIRECTIONAL')) {
+  THREE.ShaderChunk.lights_pars_begin = THREE.ShaderChunk.lights_pars_begin.replace(directional, `${directional} // DEDUCER_DIRECTIONAL
+		#ifndef DEDUCER_CHARACTER
+		if ( light.color.r < 0.0 ) light.color = vec3( 0.0 );
+		#endif
+		light.color = abs( light.color );`)
+}
+
 /** Marks a character's material: the game's "limited" materials, lit by the face and rim lights meant for them. */
 export function markCharacterMaterial(material: THREE.Material) {
   const m = material as THREE.Material & { defines?: Record<string, string> }
@@ -57,7 +69,7 @@ export function markCharacterMaterial(material: THREE.Material) {
 
 interface Placed extends MapLightJson { level: string; world: THREE.Vector3; aim: THREE.Vector3 }
 /** A shot's own light level and the root time range it is loaded in. */
-interface ShotLights { start: number; end: number; level: string; lights: Placed[] }
+interface ShotLights { start: number; end: number; level: string; lights: Placed[]; main: MapLightingJson['mainLight'] }
 
 const xAxis = new THREE.Vector3(1, 0, 0)
 
@@ -82,7 +94,7 @@ export class MapLightRig {
   /** Display exposure for `renderer.toneMappingExposure`, from the level's EV100; null when the map sets none. */
   exposure: number | null = null
   /** Tuning against the game's own frames: one factor per falloff kind, and for the sky. */
-  scale = { exponent: 1, squared: 1, sky: 1, sun: 1 }
+  scale = { exponent: 1, squared: 1, sky: 1, sun: 1, main: 1 }
 
   private lights: Placed[] = []
   private shots: ShotLights[] = []
@@ -90,6 +102,9 @@ export class MapLightRig {
   private readonly points: THREE.PointLight[] = []
   private readonly spots: THREE.SpotLight[] = []
   private readonly sun = new THREE.DirectionalLight()
+  /** The active shot's character key light (characters only). */
+  private readonly main = new THREE.DirectionalLight()
+  private mainShot: ShotLights | null | undefined = undefined
   private readonly probe = new THREE.LightProbe()
   private sunSource: Placed | null = null
   private skyBase: number[] | null = null
@@ -102,7 +117,8 @@ export class MapLightRig {
     for (let i = 0; i < POINTS; i++) { const l = new THREE.PointLight(0xffffff, 0); this.points.push(l); this.group.add(l) }
     for (let i = 0; i < SPOTS; i++) { const l = new THREE.SpotLight(0xffffff, 0); this.spots.push(l); this.group.add(l, l.target) }
     this.sun.intensity = 0
-    this.group.add(this.sun, this.sun.target, this.probe)
+    this.main.intensity = 0
+    this.group.add(this.sun, this.sun.target, this.main, this.main.target, this.probe)
     this.probe.intensity = 0
   }
 
@@ -122,10 +138,10 @@ export class MapLightRig {
       const level = levelKey(path)
       const lights = (data?.lights ?? []).filter((l) => l.intensity > 0 && l.kind !== 'directional' && l.affects !== 'none')
         .map((l): Placed => ({ ...l, level, world: new THREE.Vector3(...l.position), aim: new THREE.Vector3(...l.direction).normalize() }))
-      return { start: s.start, end: s.end, level, lights }
+      return { start: s.start, end: s.end, level, lights, main: data?.mainLight ?? null }
     }))
     if (token !== this.shotToken || signal?.aborted) return
-    this.shots = found.filter((s) => s.lights.length)
+    this.shots = found.filter((s) => s.lights.length || s.main)
     this.lastPos.set(Infinity, 0, 0)
   }
 
@@ -166,6 +182,7 @@ export class MapLightRig {
 
   /** Sun and sky, after a load or a change of `scale`. */
   applyStatic() {
+    this.mainShot = undefined
     const s = this.sunSource
     this.sun.intensity = s ? s.intensity * this.scale.sun : 0
     if (s) {
@@ -194,6 +211,7 @@ export class MapLightRig {
     // The active shot's lights. Those its sequence possesses follow their actor (moved, attached to a character,
     // hidden); the rest stay where the level puts them.
     const shot = time === undefined ? [] : this.shots.filter((s) => time >= s.start && time < s.end)
+    this.setMain(shot.find((s) => s.main) ?? null)
     let moving = false
     const shotLights: Placed[] = []
     for (const s of shot) for (const l of s.lights) {
@@ -230,6 +248,20 @@ export class MapLightRig {
     this.spots.forEach((light, i) => this.assign(light, spots[i]))
   }
 
+  /** Unreal's directional intensity is lux, as three.js's (both light diffuse as albedo/π · E). */
+  private setMain(shot: ShotLights | null) {
+    if (shot === this.mainShot) return
+    this.mainShot = shot
+    const m = shot?.main
+    this.main.intensity = m ? m.intensity * this.scale.main : 0
+    if (!m) return
+    // Negative red: characters only (see the lights_pars_begin patch).
+    this.main.color.setRGB(-Math.max(m.color[0], 1e-4), m.color[1], m.color[2])
+    // The direction the light travels (57 of 64 airship shots point down), so the light sits opposite it.
+    this.main.position.set(...m.direction).multiplyScalar(-1000)
+    this.main.target.position.set(0, 0, 0)
+  }
+
   private assign(light: THREE.PointLight | THREE.SpotLight, l: Placed | undefined) {
     if (!l) { light.intensity = 0; return }
     light.position.copy(l.world)
@@ -249,6 +281,6 @@ export class MapLightRig {
     this.loadToken++
     this.shotToken++
     this.group.removeFromParent()
-    for (const l of [...this.points, ...this.spots, this.sun]) l.dispose()
+    for (const l of [...this.points, ...this.spots, this.sun, this.main]) l.dispose()
   }
 }

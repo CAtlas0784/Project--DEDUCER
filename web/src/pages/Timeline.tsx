@@ -257,15 +257,24 @@ export default function Timeline({ params }: PageProps) {
     const abort = new AbortController()
     const rig = (mapLightsRef.current ??= new MapLightRig())
     setLightsReady(false)
-    const shots = player?.root?.shots.map((s) => s.section) ?? []
-    void Promise.all([rig.load(effectiveEnvMap, overview, abort.signal), rig.loadShots(shots, abort.signal)]).finally(() => {
+    void rig.load(effectiveEnvMap, overview, abort.signal).finally(() => {
       if (abort.signal.aborted) return
       setMapLit(rig.count > 0)
       setLightsReady(true)
       evalDirty.current = true
     })
     return () => abort.abort()
-  }, [showEnv, effectiveEnvMap, envLoading, player])
+  }, [showEnv, effectiveEnvMap, envLoading])
+
+  // Each shot's own lights (its LGTMap). They only fill the fixed light pool, so shaders do not change and the
+  // warm-up need not wait for them.
+  useEffect(() => {
+    if (!player?.root || !showEnv) return
+    const abort = new AbortController()
+    const rig = (mapLightsRef.current ??= new MapLightRig())
+    void rig.loadShots(player.root.shots.map((s) => s.section), abort.signal).finally(() => { evalDirty.current = true })
+    return () => abort.abort()
+  }, [player, showEnv])
 
   // Shader warm-up: once the sequence, the map and its lights are in, visit every shot off screen.
   // Wait for the final light set: a program compiled under other lights is a different program.
