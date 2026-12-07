@@ -69,6 +69,8 @@ export type MaterialInfo = {
   emissiveMask?: string | null; emissiveColor?: number[] | null; frontHairOpacity?: number | null
   /** Fake cloud / light cards: fully faded out when the camera is this close (m). */
   cameraFadeDistance?: number | null
+  /** Pearl skin and crystal gloss: an additive matcap and a coloured rim; see `SheenParams`. */
+  sheen?: { matcap: string | null; matcapLight: number; matcapShade: number; rimColor: number[] | null; rimStrength: number; rimWidth: number; rimSmooth: number } | null
   uvTransform?: number[] | null; flipbook?: number[] | null; fresnel?: number[] | null; warnings?: string[] | null
   fxBaseNew?: FxBaseNewParams | null; characterShader?: CharacterShaderParams | null
 }

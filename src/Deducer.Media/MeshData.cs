@@ -46,6 +46,12 @@ public sealed record CharacterShaderParams(
     float? RimFraction = null,
     float? RimExponent = null);
 
+/// <summary>
+/// The gloss of Silver Palace's pearl skin and crystal materials: an additive matcap (a picture of a shiny ball,
+/// looked up by the view-space normal) with its strength on the lit and shaded side, and a coloured rim.
+/// </summary>
+public sealed record SheenParams(string? Matcap, float MatcapLight, float MatcapShade, float[]? RimColor, float RimStrength, float RimWidth, float RimSmooth);
+
 public sealed record MaterialInfo(string Name, string? BaseColor, string? Normal, string? Orm, string? OrmLayout, string? Emissive,
     string? Opacity, float[] Color, float Metallic, float Roughness, string Blend, float AlphaCutoff, bool DoubleSided,
     string ShadingModel = "defaultLit",
@@ -61,7 +67,8 @@ public sealed record MaterialInfo(string Name, string? BaseColor, string? Normal
     FxBaseNewParams? FxBaseNew = null,
     CharacterShaderParams? CharacterShader = null,
     /// <summary>Fake cloud / light cards (MIT_Fake_Cloud…): fully faded out when the camera is this close, in metres.</summary>
-    float? CameraFadeDistance = null);
+    float? CameraFadeDistance = null,
+    SheenParams? Sheen = null);
 
 public sealed record MeshSection(int Material, int First, int Count);
 

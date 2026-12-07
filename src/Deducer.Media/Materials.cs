@@ -97,6 +97,18 @@ public static class MaterialRules
     }
 
     /// <param name="linear">Whether a texture is stored without sRGB; such emissive textures are masks, not colours.</param>
+    private static SheenParams? Sheen(MaterialParameters p, Func<string, string?> file)
+    {
+        bool Parent(string name) => p.ParentNames.Any(n => n.Contains(name, StringComparison.OrdinalIgnoreCase));
+        if (Parent("PearllikeSkin"))
+            return file(Pick(p, ["matcap"], []) ?? "") is { } matcap
+                ? new SheenParams(matcap, ScalarOf(p, ["matcaplightintensity"], 1f), ScalarOf(p, ["matcapshadowintensity"], 1f), null, 0f, 0f, 0f)
+                : null;
+        if (Parent("M_Crystal") && TryVectorOf(p, ["fresnelcolor"]) is { } rim)
+            return new SheenParams(null, 0f, 0f, rim, ScalarOf(p, ["fresnelinlightstrength"], 0f), ScalarOf(p, ["fresnelwidth"], 0.5f), ScalarOf(p, ["fresnelsmooth"], 0.5f));
+        return null;
+    }
+
     public static MaterialInfo ToPbr(MaterialParameters p, Func<string, string?> file, Func<string, bool> linear)
     {
         var baseColor = file(Pick(p, BaseNames, BaseSuffix) ?? "");
@@ -345,7 +357,7 @@ public static class MaterialRules
         return new MaterialInfo(p.Name, baseColor, normal, orm, layout, emissive, opacityOut, color,
             orm == null ? 0 : 1, orm == null ? 0.8f : 1, blend, p.Clip ?? 0.3333f, (p.TwoSided ?? false) || isHair,
             shadingNorm, shaderProfile, p.ParentPath, emissiveMask, emissiveColor, frontHairOpacity,
-            uvTransform, flipbook, fresnel, warnings.Count > 0 ? warnings : null, fxBaseNew, characterShader, cameraFade);
+            uvTransform, flipbook, fresnel, warnings.Count > 0 ? warnings : null, fxBaseNew, characterShader, cameraFade, Sheen(p, file));
     }
 
     private static float? TryScalarOf(MaterialParameters p, string[] names)

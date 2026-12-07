@@ -321,7 +321,42 @@ export async function buildMaterial(info: MaterialInfo, textures: TextureStore):
     }
   }
 
-  material.customProgramCacheKey = () => `deducer-${profile}-${JSON.stringify(layout)}-${hasAnimUv ? 1 : 0}-${emissiveMask ? 1 : 0}-${fr[0] > 0 ? 1 : 0}-${hasCharShader ? 1 : 0}-${baseArray ? 'arr' : ''}${normalArray ? 'n' : ''}${ormArray ? 'o' : ''}`
+  const sheen = info.sheen
+  if (sheen) {
+    const matcap = await load(sheen.matcap, true)
+    const base = material.onBeforeCompile
+    material.onBeforeCompile = (shader, renderer) => {
+      base.call(material, shader, renderer)
+      let code = ''
+      if (matcap) {
+        shader.uniforms.uMatcap = { value: matcap }
+        shader.uniforms.uMatcapGain = { value: new THREE.Vector2(sheen.matcapShade, sheen.matcapLight) }
+        // The lit side is the one a directional light (the shot's character key light) reaches.
+        code += `
+        vec3 sheenView = normalize(vViewPosition);
+        vec3 sheenX = normalize(vec3(sheenView.z, 0.0, -sheenView.x));
+        vec2 sheenUv = vec2(dot(sheenX, normal), dot(cross(sheenView, sheenX), normal)) * 0.495 + 0.5;
+        float sheenLit = 0.0;
+        #if NUM_DIR_LIGHTS > 0
+        for (int i = 0; i < NUM_DIR_LIGHTS; i++)
+          if (dot(directionalLights[i].color, vec3(1.0)) > 0.0) sheenLit = max(sheenLit, saturate(dot(normal, directionalLights[i].direction)));
+        #endif
+        totalEmissiveRadiance += texture2D(uMatcap, vec2(sheenUv.x, 1.0 - sheenUv.y)).rgb * mix(uMatcapGain.x, uMatcapGain.y, smoothstep(0.0, 0.3, sheenLit));`
+      }
+      if (sheen.rimColor && sheen.rimStrength > 0) {
+        shader.uniforms.uRimColor = { value: new THREE.Color(sheen.rimColor[0], sheen.rimColor[1], sheen.rimColor[2]) }
+        shader.uniforms.uRim = { value: new THREE.Vector3(sheen.rimStrength, sheen.rimWidth, sheen.rimSmooth) }
+        code += `
+        float rimAt = 1.0 - saturate(dot(normal, normalize(vViewPosition)));
+        totalEmissiveRadiance += uRimColor * uRim.x * smoothstep(1.0 - uRim.y, 1.0 - uRim.y + max(uRim.z, 0.01), rimAt);`
+      }
+      const declare = ['uniform sampler2D uMatcap;', 'uniform vec2 uMatcapGain;', 'uniform vec3 uRimColor;', 'uniform vec3 uRim;'].join(String.fromCharCode(10))
+      // The lights are declared before main(), so the loop above can read them where emissive light is added.
+      shader.fragmentShader = declare + String.fromCharCode(10) + shader.fragmentShader.replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>' + code)
+    }
+  }
+
+  material.customProgramCacheKey = () => `deducer-${sheen ? (sheen.matcap ? 'matcap' : 'rim') : ''}${cameraFade > 0 ? 'fade' : ''}-${profile}-${JSON.stringify(layout)}-${hasAnimUv ? 1 : 0}-${emissiveMask ? 1 : 0}-${fr[0] > 0 ? 1 : 0}-${hasCharShader ? 1 : 0}-${baseArray ? 'arr' : ''}${normalArray ? 'n' : ''}${ormArray ? 'o' : ''}`
   return material
 }
 
