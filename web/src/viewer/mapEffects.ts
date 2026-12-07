@@ -15,6 +15,9 @@ export class MapEffects {
   readonly group = new THREE.Group()
   private items: { level: string; place: THREE.Group; vfx: NiagaraVfxGroup }[] = []
   private token = 0
+  /** The effects' own clock. A system is simulated step by step, so it only ever runs forward. */
+  private clock = prewarm
+  private last = 0
 
   async load(effects: readonly MapEffect[], textures: TextureStore, signal?: AbortSignal) {
     const token = ++this.token
@@ -32,10 +35,14 @@ export class MapEffects {
   }
 
   update(time: number, camera: THREE.Camera, levelsOff: ReadonlySet<string>) {
+    // Playing advances it; a seek (or a warm-up visit) does not, or each jump would simulate all the time between.
+    const step = time - this.last
+    this.last = time
+    if (step > 0 && step < 0.5) this.clock += step
     const eye = camera.getWorldPosition(new THREE.Vector3())
     for (const item of this.items) {
       item.place.visible = !levelsOff.has(item.level) && eye.distanceTo(item.place.position) < range
-      if (item.place.visible) item.vfx.setTime(prewarm + time, camera)
+      if (item.place.visible) item.vfx.setTime(this.clock, camera)
     }
   }
 

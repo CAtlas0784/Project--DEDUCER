@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import { get, getBinary, type NiagaraVfxRendererData, type NiagaraVfxSystemData } from '@/lib/api'
+import { EffectLight } from './vfxLights'
 import type { EmitterRuntimeDiagnostics } from '@/ui/VfxDebugPanel'
 import { Container, type ModelJson } from './binary'
 import type { Character } from './character'
@@ -15,7 +16,7 @@ type EmitterInstance = {
   kind: 'sprite' | 'mesh' | 'ribbon' | 'light'
   mesh?: THREE.InstancedMesh
   ribbonMesh?: THREE.Mesh
-  light?: THREE.PointLight
+  light?: EffectLight
   geometry: THREE.BufferGeometry
   material: THREE.Material
   capacity: number
@@ -104,7 +105,7 @@ export class NiagaraVfxGroup {
       if (r.rendererKind === 'light') {
         const c = r.color ?? [1, 0.7, 0.35, 1]
         const radius = r.lightSettings?.radiusMeters ?? 6.0
-        const lt = new THREE.PointLight(new THREE.Color(c[0] ?? 1, c[1] ?? 0.7, c[2] ?? 0.35), 2.0, radius)
+        const lt = new EffectLight(new THREE.Color(c[0] ?? 1, c[1] ?? 0.7, c[2] ?? 0.35), 2.0, radius)
         const dummyGeom = new THREE.BufferGeometry()
         const dummyMat = new THREE.MeshBasicMaterial()
         this.ownGeometries.push(dummyGeom)
@@ -581,6 +582,7 @@ export class NiagaraVfxGroup {
   }
 
   dispose() {
+    for (const em of this.emitters) em.light?.dispose()
     this.disposed = true
     this.group.clear()
     this.ownGeometries.forEach((g) => g.dispose())

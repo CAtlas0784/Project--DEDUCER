@@ -21,7 +21,7 @@ import { levelKey, WorldSceneStreamer, type WorldStreamStats } from '@/viewer/wo
 import { levelStateAt, type StoryLevels } from '@/viewer/storyLevels'
 import { MapLightRig } from '@/viewer/mapLights'
 import { MapEffects } from '@/viewer/mapEffects'
-import { warmUp, warmUpTimes, type WarmUpProgress } from '@/viewer/warmup'
+import { warmUp, warmUpStats, warmUpTimes, type WarmUpProgress } from '@/viewer/warmup'
 
 type Snapshot = { time: number; hidden: string[] }
 type TimelineSound = { voice: number; sound: number; music: number; locked: number }
@@ -306,14 +306,16 @@ export default function Timeline({ params }: PageProps) {
     const times = warmUpTimes(sections, root.sequence.start, root.sequence.end)
     const canvas = v.renderer.domElement
     canvas.style.visibility = 'hidden'
+    v.suspended = true
     void warmUp(v.renderer, v.scene, times, (t) => {
       const camera = applyTimeRef.current!(t)
       v.activeCamera = c.gameCamera ? player.camera : null
       return camera
-    }, () => v.renderNow(), setWarming, abort.signal)
+    }, (camera) => v.sceneTarget(camera), () => v.renderNow(), setWarming, abort.signal)
       .catch(() => {})
       .finally(() => {
         canvas.style.visibility = ''
+        v.suspended = false
         warmingRef.current = false
         setWarming(null)
         if (abort.signal.aborted) return
@@ -446,7 +448,7 @@ export default function Timeline({ params }: PageProps) {
         }
         setState({})
         setPlayer(p)
-        window.deducer = { player: p, viewport: v, clock: c, audio: audio.current, get world() { return envStreamerRef.current }, get lights() { return mapLightsRef.current }, get warming() { return warmingRef.current } }
+        window.deducer = { player: p, viewport: v, clock: c, audio: audio.current, get world() { return envStreamerRef.current }, get lights() { return mapLightsRef.current }, get warming() { return warmingRef.current }, warmUpStats }
       } catch (error) {
         if (!abort.signal.aborted) setState({ error: errorText(error) })
       }

@@ -4,19 +4,28 @@ export interface WarmUpProgress { done: number; total: number }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
+/** Where the last warm-up spent its time (ms), for diagnostics. */
+export const warmUpStats = { moments: 0, visit: 0, settle: 0, compile: 0, draw: 0, show: 0, programs: 0, slowest: [] as { at: number; compile: number; draw: number; programs: number }[] }
+
 /**
  * Prepares a timeline before it plays, the way a game compiles shaders before a level: every shot is shown once
  * off screen, so models, effects and textures it loads lazily arrive, their shader programs compile and their
  * textures reach the GPU. Without it Cut014 compiled 25 programs and uploaded 200 textures while playing, with
  * frames of up to 5 s.
  *
- * `show(time)` puts the scene in its state at `time` (story levels, evaluate, lights) and returns the camera.
+ * `show(time)` puts the scene in its state at `time` (story levels, evaluate, lights) and returns the camera;
+ * `target(camera)` is what the scene is drawn into with it. The caller stops its render loop meanwhile.
  */
 export async function warmUp(renderer: THREE.WebGLRenderer, scene: THREE.Scene, times: number[],
-  show: (time: number) => THREE.Camera, draw: () => void, onProgress: (p: WarmUpProgress) => void, signal: AbortSignal) {
+  show: (time: number) => THREE.Camera, target: (camera: THREE.Camera) => THREE.WebGLRenderTarget | null,
+  draw: () => void, onProgress: (p: WarmUpProgress) => void, signal: AbortSignal) {
   const total = times.length * 2
   let done = 0
   const step = () => onProgress({ done: ++done, total })
+  const stats = warmUpStats
+  Object.assign(stats, { moments: times.length, visit: 0, settle: 0, compile: 0, draw: 0, show: 0, programs: 0, slowest: [] })
+  let mark = performance.now()
+  const spent = () => { const now = performance.now(), ms = now - mark; mark = now; return Math.round(ms) }
 
   // 1. Visit every shot so whatever it loads lazily starts loading.
   for (const t of times) {
@@ -25,6 +34,7 @@ export async function warmUp(renderer: THREE.WebGLRenderer, scene: THREE.Scene, 
     await sleep(20)
     step()
   }
+  stats.visit = spent()
   // 2. Wait until loading settles: programs and textures stop changing for a while.
   const until = performance.now() + 25000
   let last = '', stableSince = performance.now()
@@ -34,18 +44,46 @@ export async function warmUp(renderer: THREE.WebGLRenderer, scene: THREE.Scene, 
     else if (performance.now() - stableSince > 1500) break
     await sleep(250)
   }
-  // 3. Compile everything each shot could show (hidden objects too: they appear later in the shot), then draw
-  //    the shot once through the real render path, so programs match what playing uses (a program's key holds
-  //    the light counts and the output target) and textures upload. The caller hides the canvas meanwhile.
+  stats.settle = spent()
+  // 3. Hand every program to the driver before waiting for any, so it compiles them side by side. Each shot is
+  //    compiled with everything it could show (hidden objects too: they appear later in the shot), for the
+  //    target and light counts that playing uses.
+  const compiling: Promise<unknown>[] = []
   for (const t of times) {
     if (signal.aborted) return
+    spent()
     const camera = show(t)
-    const hidden: THREE.Object3D[] = []
-    scene.traverse((o) => { if (!o.visible && !(o as THREE.Light).isLight) { hidden.push(o); o.visible = true } })
-    try { await renderer.compileAsync(scene, camera) }
-    finally { for (const o of hidden) o.visible = false }
+    stats.show += spent()
+    // Showing hidden objects must not show lights with them: the light counts are part of each program.
+    const lit = new Set<THREE.Object3D>()
+    scene.traverseVisible((o) => { if ((o as THREE.Light).isLight) lit.add(o) })
+    const hidden: THREE.Object3D[] = [], unlit: THREE.Object3D[] = []
+    scene.traverse((o) => {
+      if ((o as THREE.Light).isLight) { if (o.visible && !lit.has(o)) { unlit.push(o); o.visible = false } }
+      else if (!o.visible) { hidden.push(o); o.visible = true }
+    })
+    renderer.setRenderTarget(target(camera))
+    try { compiling.push(renderer.compileAsync(scene, camera)) }
+    finally {
+      renderer.setRenderTarget(null)
+      for (const o of hidden) o.visible = false
+      for (const o of unlit) o.visible = true
+    }
+    await sleep(0)
+  }
+  await Promise.all(compiling)
+  stats.compile = spent()
+  stats.programs = renderer.info.programs?.length ?? 0
+  // 4. Draw each shot once through the real render path, so its textures and geometry reach the GPU.
+  for (const t of times) {
+    if (signal.aborted) return
+    spent()
     show(t)
     draw()
+    const drawn = spent()
+    stats.draw += drawn
+    stats.slowest = [...stats.slowest, { at: +t.toFixed(2), compile: 0, draw: drawn, programs: (renderer.info.programs?.length ?? 0) - stats.programs }].sort((a, b) => b.draw - a.draw).slice(0, 8)
+    stats.programs = renderer.info.programs?.length ?? 0
     step()
     await sleep(0)
   }

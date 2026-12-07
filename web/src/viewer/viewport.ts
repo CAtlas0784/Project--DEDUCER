@@ -7,6 +7,7 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js'
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js'
 import { DofPass, type Lens } from './dof'
+import { VfxLightPool } from './vfxLights'
 import { GradePass, type PostSettings } from './grade'
 import type { Character } from './character'
 import { Navigator } from './navigator'
@@ -40,6 +41,9 @@ export class Viewport {
   readonly nav: Navigator
   onFrame: (delta: number) => void = () => {}
   onPick: (bone: number) => void = () => {}
+  /** Whether clicks may select cloth, hair and other helper bones. */
+  pickHelpers = false
+  onDragStart: () => void = () => {}
   onDrag: () => void = () => {}
   onDragEnd: () => void = () => {}
 
@@ -65,6 +69,7 @@ export class Viewport {
   private down = { x: 0, y: 0 }
   private gizmoWasUsed = false
   private removeListeners: () => void
+  private readonly effectLights = new VfxLightPool()
   private bloomEnabled = false
   private composer: EffectComposer | null = null
   private renderPass: RenderPass | null = null
@@ -97,7 +102,7 @@ export class Viewport {
     key.position.set(2, 4, 4)
     fill.position.set(-4, 2, 3)
     rim.position.set(-2, 4, -5)
-    this.scene.add(key, fill, rim, ambient, hemi, this.grid, this.helpers)
+    this.scene.add(key, fill, rim, ambient, hemi, this.grid, this.helpers, this.effectLights.group)
     this.setLighting('studio')
 
     this.orbit = new OrbitControls(this.camera, canvas)
@@ -113,7 +118,8 @@ export class Viewport {
     this.gizmo.addEventListener('dragging-changed', (e) => {
       this.orbit.enabled = !e.value
       this.gizmoWasUsed = true
-      if (!e.value) this.onDragEnd()
+      if (e.value) this.onDragStart()
+      else this.onDragEnd()
     })
     this.gizmo.addEventListener('objectChange', () => this.onDrag())
 
@@ -137,7 +143,11 @@ export class Viewport {
     this.renderer.setAnimationLoop(this.tick)
   }
 
+  /** While true the loop draws nothing, so a warm-up can prepare programs without compiling them one by one. */
+  suspended = false
+
   private tick = (time: number) => {
+    if (this.suspended) return
     this.timer.update(time)
     const delta = Math.min(this.timer.getDelta(), 0.1)
     this.onFrame(delta)
@@ -229,6 +239,13 @@ export class Viewport {
     this.syncComposerSize(w, h)
   }
 
+  /** The target the scene is drawn into with `camera`: a program compiled for another one is not the one used. */
+  sceneTarget(camera: THREE.Camera): THREE.WebGLRenderTarget | null {
+    if (!(camera.userData.lens || camera.userData.post || this.bloomEnabled)) return null
+    this.ensureComposer()
+    return this.composer?.readBuffer ?? null
+  }
+
   /** Draws one frame now through the same path as the render loop (canvas or bloom composer). */
   renderNow() { this.render() }
 
@@ -240,6 +257,7 @@ export class Viewport {
       camera.aspect = this.camera.aspect
       camera.updateProjectionMatrix()
     }
+    this.effectLights.update(this.scene, camera)
     const lens = camera.userData.lens as Lens | null | undefined
     const post = camera.userData.post as PostSettings | null | undefined
     if (lens || post) this.ensureComposer()
@@ -331,6 +349,16 @@ export class Viewport {
       item.renderOrder = 10
       this.helpers.add(item)
     }
+    this.indexSkeleton()
+  }
+
+  /** Draw only the bones a click can select, plus the selected one. */
+  indexSkeleton() {
+    const { skeletonOwner: owner, points, lines } = this
+    if (!owner || !points || !lines) return
+    const shown = owner.bones.flatMap((_, i) => (this.pickHelpers || i === this.selected || !owner.isHelper(i) ? [i] : []))
+    points.geometry.setIndex(shown)
+    lines.geometry.setIndex(shown.flatMap((i) => [i * 2, i * 2 + 1]))
   }
 
   private updateSkeleton() {
@@ -356,29 +384,59 @@ export class Viewport {
     const owner = this.skeletonOwner
     if (!owner) return
     const rect = this.renderer.domElement.getBoundingClientRect(), v = new THREE.Vector3()
-    let best = -1, bestDistance = 12
-    owner.bones.forEach(({ node }, i) => {
+    // Screen pixels of each joint; null behind the camera.
+    const at = owner.bones.map(({ node }) => {
       v.setFromMatrixPosition(node.matrixWorld).project(this.activeCamera ?? this.camera)
-      if (v.z > 1) return
-      const d = Math.hypot(rect.left + ((v.x + 1) / 2) * rect.width - e.clientX, rect.top + ((1 - v.y) / 2) * rect.height - e.clientY)
-      if (d < bestDistance) { best = i; bestDistance = d }
+      return v.z > 1 ? null : { x: rect.left + ((v.x + 1) / 2) * rect.width - e.clientX, y: rect.top + ((1 - v.y) / 2) * rect.height - e.clientY }
     })
+    const radius = 12
+    let joint = -1, jointDistance = radius, line = -1, lineDistance = radius, helper = -1, helperDistance = radius
+    owner.bones.forEach(({ parent }, i) => {
+      const p = at[i]
+      if (!p) return
+      const d = Math.hypot(p.x, p.y)
+      if (!this.pickHelpers && owner.isHelper(i)) {
+        if (d < helperDistance) { helper = i; helperDistance = d }
+        return
+      }
+      if (d < jointDistance) { joint = i; jointDistance = d }
+      // The line from the parent to this joint belongs to the parent: clicking a forearm selects the forearm.
+      const q = parent >= 0 ? at[parent] : null
+      if (this.pickHelpers || !q || owner.isHelper(parent)) return
+      const dx = p.x - q.x, dy = p.y - q.y
+      const t = Math.min(1, Math.max(0, -(q.x * dx + q.y * dy) / (dx * dx + dy * dy || 1)))
+      const away = Math.hypot(q.x + dx * t, q.y + dy * t)
+      if (away < lineDistance) { line = parent; lineDistance = away }
+    })
+    const best = joint >= 0 ? joint : line >= 0 ? line : helper >= 0 ? owner.mainBone(helper) : -1
     if (best >= 0) this.onPick(best)
   }
 
-  /** The gizmo moves a stand-in beside the bone, because the bone itself is rewritten every frame. */
-  select(character: Character | null, index: number) {
+  /**
+   * The gizmo moves a stand-in beside the bone, because the bone itself is rewritten every frame.
+   * With `world` the stand-in stays outside the skeleton, so bending the limb does not move it mid-drag.
+   */
+  select(character: Character | null, index: number, world = false) {
     this.gizmo.detach()
     this.proxy.removeFromParent()
     this.selected = index
+    this.indexSkeleton()
     if (!character || index < 0) return
-    character.bones[index].node.parent!.add(this.proxy)
+    const parent = world ? this.helpers : character.bones[index].node.parent!
+    parent.add(this.proxy)
+    this.gizmo.setSpace(world ? 'world' : 'local')
     this.followBone(character, index)
     this.gizmo.attach(this.proxy)
   }
   followBone(character: Character, index: number, only = false) {
     if (this.gizmo.dragging || index < 0) return
     const { node } = character.bones[index]
+    if (this.proxy.parent === this.helpers) {
+      node.getWorldPosition(this.proxy.position)
+      this.proxy.quaternion.identity()
+      this.proxy.scale.set(1, 1, 1)
+      return
+    }
     this.proxy.position.copy(node.position)
     this.proxy.quaternion.copy(node.quaternion)
     character.gizmoScale(index, only, this.proxy.scale)
