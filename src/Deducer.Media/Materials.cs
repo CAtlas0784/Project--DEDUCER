@@ -163,18 +163,18 @@ public static class MaterialRules
         var shading = (p.ShadingModel ?? "MSM_DefaultLit").Replace("MSM_", "", StringComparison.OrdinalIgnoreCase);
         var shadingNorm = shading.Length > 0 ? char.ToLowerInvariant(shading[0]) + shading[1..] : "defaultLit";
 
-        // Front hair / bangs detection (MIT_NewHair_FrontHair / Scatter Opacity / OpacityBrow)
+        // Front hair / bangs: how solid they stay over the eyes and brows, which the game calls "OpacityBrow".
         float? frontHairOpacity = null;
         var isFrontHair = (p.ParentPath != null && p.ParentPath.Contains("FrontHair", StringComparison.OrdinalIgnoreCase))
                           || p.ParentNames.Any(n => n.Contains("FrontHair", StringComparison.OrdinalIgnoreCase));
-        if (p.Scalars.FirstOrDefault(s => Normalize(s.Key) is "scatteropacity" or "opacitybrowshadeopacityintensity") is { Key: not null } fho)
+        // The lit value first; `ScatterOpacity` is the light shining through hair, a different thing.
+        foreach (var name in (string[])["opacitybrowlightopacityintensity", "opacitybrowshadeopacityintensity"])
         {
-            frontHairOpacity = Math.Clamp(fho.Value, 0.30f, 0.90f);
+            if (p.Scalars.FirstOrDefault(s => Normalize(s.Key) == name) is not { Key: not null } fho) continue;
+            frontHairOpacity = Math.Clamp(fho.Value, 0.20f, 0.90f);
+            break;
         }
-        else if (isFrontHair)
-        {
-            frontHairOpacity = 0.72f;
-        }
+        if (frontHairOpacity == null && isFrontHair) frontHairOpacity = 0.5f;
 
         var isHair = isFrontHair || (p.ParentPath != null && p.ParentPath.Contains("NewHair", StringComparison.OrdinalIgnoreCase))
                      || p.ParentNames.Any(n => n.Contains("NewHair", StringComparison.OrdinalIgnoreCase))

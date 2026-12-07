@@ -110,9 +110,9 @@ export async function buildMaterial(info: MaterialInfo, textures: TextureStore):
     material.depthWrite = false
     material.side = THREE.DoubleSide
   } else if (profile === 'frontHair') {
-    // MIT_NewHair_FrontHair: the bangs are solid, except over the eyes, which show through where their alpha fades
-    // (down to FrontHairOpacity). The eyes mark the stencil; this material draws everywhere else, and the copy made
-    // below draws the marked pixels see-through. Both are in the transparent list so the eyes are drawn first.
+    // MIT_NewHair_FrontHair: the bangs are solid, except over the eyes and brows, where they are only as solid as
+    // the game's "OpacityBrow" value. Those mark the stencil; this material draws everywhere else, and the copy
+    // made below draws the marked pixels see-through. Both are in the transparent list so the face is drawn first.
     material.stencilWrite = true
     material.stencilRef = eyeStencil
     material.stencilFunc = THREE.NotEqualStencilFunc
@@ -256,32 +256,34 @@ export async function buildMaterial(info: MaterialInfo, textures: TextureStore):
       `uniform vec4 uEmissiveCol;\nuniform vec4 uFresnel;\nuniform float uFresnelB;\nuniform float uFrontHairOpacity;\nuniform vec3 uCharDivCol;\nuniform float uCharDivOff;\nuniform vec2 uCharRim;\n` +
       shader.fragmentShader
 
+    // Alpha changes go before the alpha test: `patch` above has already written out `alphamap_fragment`, so its
+    // include is no longer there to hook on (the bangs, cloud cards and flames silently lost these lines).
     if (cameraFade > 0) {
       shader.uniforms.uCameraFade = { value: cameraFade }
       shader.fragmentShader = 'uniform float uCameraFade;' + String.fromCharCode(10) + shader.fragmentShader.replace(
-        '#include <alphamap_fragment>',
-        `#include <alphamap_fragment>
-        #ifdef USE_MAP
+        '#include <alphatest_fragment>',
+        `        #ifdef USE_MAP
         diffuseColor.a *= texture2D( map, vMapUv ).r;
         #endif
-        diffuseColor.a *= smoothstep( 0.0, uCameraFade, length( vViewPosition ) );`,
+        diffuseColor.a *= smoothstep( 0.0, uCameraFade, length( vViewPosition ) );
+        #include <alphatest_fragment>`,
       )
     }
 
     if (profile === 'frontHair') {
       shader.fragmentShader = shader.fragmentShader.replace(
-        '#include <alphamap_fragment>',
-        `#include <alphamap_fragment>
-        diffuseColor.a = mix(uFrontHairOpacity, 1.0, diffuseColor.a);`,
+        '#include <alphatest_fragment>',
+        `        diffuseColor.a = uFrontHairOpacity;
+        #include <alphatest_fragment>`,
       )
     }
 
     if (profile === 'emissiveFire' && !opacity) {
       shader.fragmentShader = shader.fragmentShader.replace(
-        '#include <alphamap_fragment>',
-        `#include <alphamap_fragment>
-        float lumAlpha = clamp(max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b)) * 1.4, 0.0, 1.0);
-        diffuseColor.a *= lumAlpha;`,
+        '#include <alphatest_fragment>',
+        `        float lumAlpha = clamp(max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b)) * 1.4, 0.0, 1.0);
+        diffuseColor.a *= lumAlpha;
+        #include <alphatest_fragment>`,
       )
     }
 
@@ -376,6 +378,19 @@ export async function buildMaterial(info: MaterialInfo, textures: TextureStore):
     material.stencilWrite = true
     material.stencilRef = eyeStencil
     material.stencilZPass = THREE.ReplaceStencilOp
+  }
+  if (profile === 'characterFace' && map) {
+    // Brows and lashes are their own strips of geometry, textured from the bottom of the face's atlas (the skin
+    // ends near 0.66). They mark the stencil too: a second, colourless draw of the face that keeps only them.
+    const marker = new THREE.MeshBasicMaterial({ name: info.name, map, side: material.side, colorWrite: false, depthWrite: false })
+    marker.stencilWrite = true
+    marker.stencilRef = eyeStencil
+    marker.stencilZPass = THREE.ReplaceStencilOp
+    marker.onBeforeCompile = (shader) => {
+      shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', 'if (vMapUv.y < 0.7) discard;')
+    }
+    marker.customProgramCacheKey = () => 'deducer-brow-marker'
+    material.userData.seeThrough = marker
   }
   if (profile === 'frontHair') {
     const compile = material.onBeforeCompile, key = material.customProgramCacheKey
