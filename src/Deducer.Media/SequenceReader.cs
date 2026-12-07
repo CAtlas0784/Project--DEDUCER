@@ -495,6 +495,7 @@ public sealed class SequenceReader(ISequenceSource source)
             "MovieSceneFloatTrack" or "MovieSceneDoubleTrack" => "float",
             "MovieSceneNiagaraSystemTrack" => "vfx",
             "MovieSceneGeometryCacheTrack" => "geocache",
+            "MovieSceneColorTrack" => "color",
             // The game's own track: numbered keys that start dialogue nodes, which hold the voices.
             "SPSequenceEventTrack" => "event",
             _ => "other",
@@ -560,6 +561,12 @@ public sealed class SequenceReader(ISequenceSource source)
                     var keys_ = at.Zip(values, (t, v) => new SequenceKey(t, v, "constant")).ToList();
                     if (keys_.Count == 0 && channel?["DefaultValue"] is { } fixedValue) keys_.Add(new SequenceKey(start, Number(fixedValue, 0), "constant"));
                     if (keys_.Count > 0) result.Channels = new() { ["value"] = keys_ };
+                    break;
+                case "color":
+                    // Linear RGB, as the sequencer keys colours.
+                    var rgb = new (string Name, JToken? Curve)[] { ("r", section["RedCurve"]), ("g", section["GreenCurve"]), ("b", section["BlueCurve"]) };
+                    var colour = rgb.Select(c => (c.Name, Keys: _curves.Keys(c.Curve, null))).Where(c => c.Keys is { Count: > 0 }).ToDictionary(c => c.Name, c => c.Keys!);
+                    if (colour.Count == 3) result.Channels = colour;
                     break;
                 case "float":
                     if (_curves.Keys(section["FloatCurve"] ?? section["DoubleCurve"], null) is { Count: > 0 } keys) result.Channels = new() { ["value"] = keys };

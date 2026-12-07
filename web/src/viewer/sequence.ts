@@ -104,6 +104,9 @@ function applyTransform(channels: Map<string, Sampler>, time: number, object: TH
 const cameraTurn = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -Math.PI / 2)
 
 type FloatSampler = { kind: 'fov' | 'focal' | 'other' | LensKey; sections: Section[] }
+/** What a sequence keys on its shot's lights, exposure volume and main-light trigger, in the component's own units. */
+export interface ShotKeys { intensity?: number; color?: [number, number, number]; bias?: number; main?: number }
+const lightKeys: Record<string, keyof ShotKeys | undefined> = { intensity: 'intensity', lightcolor: 'color', settingsautoexposurebias: 'bias', overridemainlightparamintensity: 'main' }
 /** The game camera's lens: focus distance (cm), f-stop, focal length and sensor width (mm), foreground blur cap (of view width). */
 const lensKeys = { lensfocus: 'focus', lensaperture: 'fstop', lensfocal: 'focal_mm', lenssensor: 'sensor', lensmaxforeground: 'maxForeground' } as const
 type LensKey = (typeof lensKeys)[keyof typeof lensKeys]
@@ -114,6 +117,7 @@ type Actor = {
   geo: GeometryCacheMesh | null; geocache: Section[]
   /** The blueprint's `Status` over time, and the value last applied to the mesh. */
   states: Section[]; shownState?: number; owner?: Actor
+  keyed: { key: keyof ShotKeys; sections: Section[] }[]
 }
 type ActorSpec = { actor: Actor; key: string; modelPath: string; assemble: boolean; interval: [number, number] }
 type PoolEntry = { all: Character[]; free: Character[] }
@@ -189,6 +193,8 @@ export class SequencePlayer {
   /** After each evaluate: `level|actor` → object for actors placed in the active shot's own levels (its LGTMap
    *  lights among them), or null while the shot hides them. */
   readonly shotActors = new Map<string, THREE.Object3D | null>()
+  /** Keyed light values now, by `level|actor` of the shot's light level. */
+  readonly shotKeys = new Map<string, ShotKeys>()
 
   /**
    * Every possessed actor placed in a level, with whether the sequence draws a model for it and the first time it
@@ -266,6 +272,7 @@ export class SequencePlayer {
           geo: null,
           geocache: [],
           states: [],
+          keyed: [],
         }
         level.actors.set(binding.id, actor)
         level.group.add(actor.object)
@@ -318,8 +325,12 @@ export class SequencePlayer {
           }
         }
         else if (actor && t.type === 'state') actor.states.push(...t.sections)
-        else if (actor && t.type === 'float') {
+        else if (actor && t.type === 'color') {
+          if (/lightcolor$/i.test(t.name)) actor.keyed.push({ key: 'color', sections: t.sections })
+        } else if (actor && t.type === 'float') {
           const name = t.name.toLowerCase().replace(/[^a-z]/g, '')
+          const light = lightKeys[name]
+          if (light) actor.keyed.push({ key: light, sections: t.sections })
           const kind: FloatSampler['kind'] = (lensKeys as Record<string, LensKey | undefined>)[name] ?? (name.includes('fieldofview') || name === 'fov' ? 'fov' : name.includes('focallength') ? 'focal' : 'other')
           if (kind !== 'other') actor.floats.push({ kind, sections: t.sections })
         }
@@ -332,6 +343,8 @@ export class SequencePlayer {
       }
       // A component's states follow its actor's `Status` track.
       for (const actor of level.actors.values()) if (actor.binding.hidden && actor.binding.parent) actor.owner = level.actors.get(actor.binding.parent)
+      // A light's keys are on its component's binding; the actor says which light it is.
+      for (const actor of level.actors.values()) if (actor.keyed.length && actor.binding.parent) actor.owner ??= level.actors.get(actor.binding.parent)
       // Deduplicate child NiagaraComponent* bindings that mirror their parent VFX actor
       for (const actor of level.actors.values()) {
         if (!actor.vfxPath || !actor.binding.parent) continue
@@ -575,6 +588,7 @@ export class SequencePlayer {
     this.mapActorShown.clear()
     this.possessedNow.clear()
     this.shotActors.clear()
+    this.shotKeys.clear()
     this.releaseInactive(this.root, time, true)
     this.evaluateLevel(this.root, time)
   }
@@ -623,10 +637,31 @@ export class SequencePlayer {
     }
   }
 
+  private sampleKeys(actor: Actor, time: number) {
+    const b = (actor.owner ?? actor).binding
+    if (!b.level || !b.actor || !/\/SeqRes\//i.test(b.level)) return
+    const key = `${levelKey(b.level)}|${b.actor.toLowerCase()}`
+    const values = this.shotKeys.get(key) ?? {}
+    for (const track of actor.keyed) {
+      const section = at(track.sections, time) ?? lastEnded(track.sections, time) ?? track.sections[0]
+      if (!section) continue
+      if (track.key === 'color') {
+        const c = this.read(section), r = c.get('r'), g = c.get('g'), bl = c.get('b')
+        const red = r?.(time), green = g?.(time), blue = bl?.(time)
+        if (red !== undefined && green !== undefined && blue !== undefined) values.color = [red, green, blue]
+      } else {
+        const v = this.firstSampler(section)?.sample(time)
+        if (v !== undefined) values[track.key] = v
+      }
+    }
+    this.shotKeys.set(key, values)
+  }
+
   private evaluateLevel(level: Level, time: number) {
     this.attachedLevels.add(level)
     level.group.visible = true
     for (const actor of level.actors.values()) this.evaluateActor(actor, level, time)
+    for (const actor of level.actors.values()) if (actor.keyed.length) this.sampleKeys(actor, time)
     const cut = at(level.cuts, time)
     if (cut?.binding) this.camera = level.actors.get(cut.binding)?.camera ?? this.camera
     for (const { section, level: child } of level.shots) {

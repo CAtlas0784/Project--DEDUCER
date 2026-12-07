@@ -403,7 +403,7 @@ export default function Timeline({ params }: PageProps) {
           if (levels) envStreamerRef.current?.setLevelShown(levels)
           const rig = mapLightsRef.current
           if (rig?.group.parent) {
-            rig.update(camera, envStreamerRef.current?.hiddenLevels ?? new Set(), p.mapActorShown, time, p.shotActors)
+            rig.update(camera, envStreamerRef.current?.hiddenLevels ?? new Set(), p.mapActorShown, time, p.shotActors, p.shotKeys)
             // Each shot fixes its own exposure; a uniform, so no shader changes.
             if (rig.exposureNow != null) v.renderer.toneMappingExposure = rig.exposureNow
             v.setReflection(rig.reflection)

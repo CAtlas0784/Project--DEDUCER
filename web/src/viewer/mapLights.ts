@@ -3,6 +3,7 @@ import { get, getBinary, type WorldOverview } from '@/lib/api'
 import { levelKey } from './world'
 import type { PostSettings } from './grade'
 import type { MapEffect } from './mapEffects'
+import type { ShotKeys } from './sequence'
 
 /** `GET world/lights`: the lights a level places (see `MapLightReader`). */
 export interface MapLightJson {
@@ -11,6 +12,9 @@ export interface MapLightJson {
   kind: 'point' | 'spot' | 'rect' | 'directional'
   position: [number, number, number]
   direction: [number, number, number]
+  /** `unit` × the component's own intensity, and the temperature tint `color` holds: for a sequence's keys. */
+  unit?: number
+  tint?: [number, number, number] | null
   /** Candelas (inverse-squared), raw brightness (exponent falloff) or lux (directional). */
   intensity: number
   range: number
@@ -43,6 +47,8 @@ export interface MapLightingJson {
   /** EV100 of a manual-exposure volume, bounded or not (a shot's own exposure). */
   manualEv100?: number | null
   post?: PostSettings | null
+  manualActor?: string | null
+  mainActor?: string | null
   effects?: { system: string; position: [number, number, number]; rotation: [number, number, number, number]; scale: [number, number, number] }[] | null
   mainLight?: { intensity: number; color: [number, number, number]; direction: [number, number, number] } | null
 }
@@ -85,7 +91,7 @@ export function markCharacterMaterial(material: THREE.Material) {
 
 interface Placed extends MapLightJson { level: string; world: THREE.Vector3; aim: THREE.Vector3 }
 /** A shot's own light level and the root time range it is loaded in. */
-interface ShotLights { start: number; end: number; level: string; lights: Placed[]; main: MapLightingJson['mainLight']; ev: number | null; reflections: Reflection[]; post: PostSettings | null }
+interface ShotLights { start: number; end: number; level: string; lights: Placed[]; main: MapLightingJson['mainLight']; ev: number | null; reflections: Reflection[]; post: PostSettings | null; manualActor?: string; mainActor?: string }
 interface Reflection { shape: MapReflectionJson['shape']; centre: THREE.Vector3; extent: THREE.Vector3; volume: number; texture: THREE.DataTexture }
 
 /** `ReflectionCube.Width`/`Height`: RGBA half floats, which three.js turns into its PMREM cube itself. */
@@ -200,10 +206,10 @@ export class MapLightRig {
       const path = shotLightMap(s.sequence!)
       const data = await get<MapLightingJson>('world/lights', { path }, signal).catch(() => null)
       const level = levelKey(path)
-      const lights = (data?.lights ?? []).filter((l) => l.intensity > 0 && l.kind !== 'directional' && l.affects !== 'none')
+      const lights = (data?.lights ?? []).filter((l) => l.kind !== 'directional' && l.affects !== 'none')
         .map((l): Placed => ({ ...l, level, world: new THREE.Vector3(...l.position), aim: new THREE.Vector3(...l.direction).normalize() }))
       const reflections = await reflectionsOf(data?.reflections, new THREE.Matrix4())
-      return { start: s.start, end: s.end, level, lights, reflections, main: data?.mainLight ?? null, ev: data?.manualEv100 ?? null, post: data?.post ?? null }
+      return { start: s.start, end: s.end, level, lights, reflections, main: data?.mainLight ?? null, ev: data?.manualEv100 ?? null, post: data?.post ?? null, manualActor: data?.manualActor?.toLowerCase(), mainActor: data?.mainActor?.toLowerCase() }
     }))
     if (token !== this.shotToken || signal?.aborted) return
     this.shots = found.filter((s) => s.lights.length || s.main || s.ev != null || s.reflections.length || s.post)
@@ -278,7 +284,7 @@ export class MapLightRig {
    * by their strength where the camera looks. Re-picks only when the view or the loaded levels change.
    */
   update(camera: THREE.Camera, levelsOff: ReadonlySet<string>, actorShown?: ReadonlyMap<string, boolean>,
-    time?: number, shotActors?: ReadonlyMap<string, THREE.Object3D | null>) {
+    time?: number, shotActors?: ReadonlyMap<string, THREE.Object3D | null>, keys?: ReadonlyMap<string, ShotKeys>) {
     const pos = camera.getWorldPosition(new THREE.Vector3())
     const dir = camera.getWorldDirection(new THREE.Vector3())
     // The sequence hides some light actors itself (`level|actor` → shown).
@@ -286,15 +292,31 @@ export class MapLightRig {
     // The active shot's lights. Those its sequence possesses follow their actor (moved, attached to a character,
     // hidden); the rest stay where the level puts them.
     const shot = time === undefined ? [] : this.shots.filter((s) => time >= s.start && time < s.end)
-    this.setMain(shot.find((s) => s.main) ?? null)
+    const keyed = (level: string, actor?: string) => (actor ? keys?.get(`${level}|${actor}`) : undefined)
+    const mainShot = shot.find((s) => s.main) ?? null
+    this.setMain(mainShot)
+    const mainKey = mainShot && keyed(mainShot.level, mainShot.mainActor)?.main
+    if (mainShot?.main) this.main.intensity = (mainKey ?? mainShot.main.intensity) * this.scale.main
     // Unreal: exposure = 1 / (1.2 · 2^EV100).
-    const ev = shot.find((s) => s.ev != null)?.ev
+    const exposed = shot.find((s) => s.ev != null)
+    // Manual exposure: EV100 is minus the bias.
+    const bias = exposed && keyed(exposed.level, exposed.manualActor)?.bias
+    const ev = bias !== undefined ? -bias : exposed?.ev
     this.exposureNow = ev != null ? 1 / (1.2 * 2 ** ev) : this.exposure
     this.postNow = shot.find((s) => s.post)?.post ?? null
     let moving = false
     const shotLights: Placed[] = []
-    for (const s of shot) for (const l of s.lights) {
-      const key = `${l.level}|${l.actor.toLowerCase()}`
+    for (const s of shot) for (const level_ of s.lights) {
+      const key = `${level_.level}|${level_.actor.toLowerCase()}`
+      let l = level_
+      const values = keys?.get(key)
+      if (values?.intensity !== undefined || values?.color) {
+        const tint = l.tint ?? [1, 1, 1]
+        l = { ...l, intensity: values.intensity !== undefined ? values.intensity * (l.unit ?? 1) : l.intensity,
+          color: values.color ? [values.color[0] * tint[0], values.color[1] * tint[1], values.color[2] * tint[2]] : l.color }
+        // Keys change from frame to frame: the pool must be filled again.
+        moving = true
+      }
       if (!shotActors?.has(key)) { shotLights.push(l); continue }
       const object = shotActors.get(key)
       if (!object) continue

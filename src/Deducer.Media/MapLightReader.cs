@@ -18,7 +18,11 @@ namespace Deducer.Media;
 /// ("limited") materials and the rest apart: a shot's face and rim lights set <c>bValidForNonLimitedMaterial</c>
 /// false, its set lights <c>bValidForLimitedMaterial</c> false.</param>
 public sealed record MapLight(string Id, string Actor, string Kind, float[] Position, float[] Direction, float Intensity, float Range,
-    float[] Color, float InnerCone, float OuterCone, float Exponent, bool Shadows, float SourceRadius, float MaxDistance, string Affects = "both");
+    float[] Color, float InnerCone, float OuterCone, float Exponent, bool Shadows, float SourceRadius, float MaxDistance, string Affects = "both",
+    /// <summary>Factor from the component's <c>Intensity</c> to <see cref="Intensity"/>, for a sequence's keys.</summary>
+    float Unit = 1,
+    /// <summary>The temperature tint in <see cref="Color"/>, which a keyed colour still gets.</summary>
+    float[]? Tint = null);
 
 /// <param name="Sh">Radiance as 9 spherical-harmonic RGB coefficients (27 floats, three.js axes and basis).</param>
 public sealed record MapSky(float[] Sh, float Intensity, float[] Color, string? Source);
@@ -28,7 +32,9 @@ public sealed record MapSky(float[] Sh, float Intensity, float[] Color, string? 
 /// <param name="ManualEv100">EV100 of a post-process volume with manual exposure, bounded or not: a shot's LGTMap sets
 /// one per shot (Cut020_H's biases run from -2.5 to 0). Exposure = 1 / (1.2 · 2^EV100).</param>
 public sealed record MapLighting(IReadOnlyList<MapLight> Lights, MapSky? Sky, float? ExposureEv100, MapMainLight? MainLight = null, float? ManualEv100 = null,
-    IReadOnlyList<MapReflection>? Reflections = null, MapPost? Post = null, IReadOnlyList<MapEffect>? Effects = null);
+    IReadOnlyList<MapReflection>? Reflections = null, MapPost? Post = null, IReadOnlyList<MapEffect>? Effects = null,
+    /// <summary>The actors whose keys set the manual exposure and the main light.</summary>
+    string? ManualActor = null, string? MainActor = null);
 
 /// <summary>A Niagara actor the level places and switches on itself; three.js space of the level.</summary>
 public sealed record MapEffect(string System, float[] Position, float[] Rotation, float[] Scale);
@@ -76,6 +82,7 @@ public sealed class MapLightReader(Packages packages)
         var reflections = new List<MapReflection>();
         (float Priority, MapPost Post)? post = null;
         var effects = new List<MapEffect>();
+        string? manualActor = null, mainActor = null;
         foreach (var e in exports)
         {
             if (e.ExportType == "SkyLightComponent")
@@ -100,11 +107,15 @@ public sealed class MapLightReader(Packages packages)
             if (e.ExportType == "PostProcessVolume")
             {
                 exposure ??= Exposure(e);
-                manual ??= ManualExposure(e);
+                if (manual == null && ManualExposure(e) is { } found_) { manual = found_; manualActor = e.Name; }
                 if (Post(e) is { } found && (post == null || found.Priority > post.Value.Priority)) post = found;
                 continue;
             }
-            if (e.ExportType == "BP_CloseDoorTrigger_C") { main ??= MainLight(e); continue; }
+            if (e.ExportType == "BP_CloseDoorTrigger_C")
+            {
+                if (main == null && MainLight(e) is { } light) { main = light; mainActor = e.Name; }
+                continue;
+            }
             var kind = e.ExportType switch
             {
                 "PointLightComponent" => "point",
@@ -121,9 +132,11 @@ public sealed class MapLightReader(Packages packages)
             var squared = kind != "directional" && (Bool(e, "bUseInverseSquaredFalloff", templates) ?? true);
             var intensity = Float(e, "Intensity", templates) ?? kind switch { "rect" => 4f, "directional" => 3.14159f, _ => 5000f };
             // Unreal converts units only for inverse-squared lights; exponent-falloff ones use Intensity as it is.
-            if (squared) intensity *= Units(Text(e, "IntensityUnits", templates), kind == "spot" ? MathF.Cos(outer * MathF.PI / 180f) : -1f);
+            var unit = squared ? Units(Text(e, "IntensityUnits", templates), kind == "spot" ? MathF.Cos(outer * MathF.PI / 180f) : -1f) : 1f;
+            intensity *= unit;
             var color = LinearColor(e, templates);
-            if (Bool(e, "bUseTemperature", templates) == true) color = Tint(color, Float(e, "Temperature", templates) ?? 6500f);
+            var warmth = Bool(e, "bUseTemperature", templates) == true ? Tint([1, 1, 1], Float(e, "Temperature", templates) ?? 6500f) : null;
+            if (warmth != null) color = [color[0] * warmth[0], color[1] * warmth[1], color[2] * warmth[2]];
             var forward = world.Rotation.RotateVector(new FVector(1, 0, 0));
             lights.Add(new MapLight(e.GetPathName(), e.Outer?.Name.Text ?? "", kind, Coord.Position(world.Translation),
                 Coord.Direction(forward.X, forward.Y, forward.Z), intensity,
@@ -137,9 +150,9 @@ public sealed class MapLightReader(Packages packages)
                     (false, true) => "world",
                     (false, false) => "none",
                     _ => "both",
-                }));
+                }, unit, warmth));
         }
-        return new MapLighting(lights, sky, exposure, main, manual, reflections, post?.Post, effects);
+        return new MapLighting(lights, sky, exposure, main, manual, reflections, post?.Post, effects, manualActor, mainActor);
     }
 
     private (float Priority, MapPost Post)? Post(UObject volume)
