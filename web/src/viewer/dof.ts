@@ -86,6 +86,8 @@ export class DofPass extends Pass {
         varying vec2 vUv;
         void main() {
           vec4 sharp = textureLod(tColor, vUv, 0.0);
+          // The scene's depth, for what is drawn over the blur.
+          gl_FragDepth = texture2D(tDepth, vUv).x;
           if (scale <= 0.0) { gl_FragColor = sharp; return; }
           float d = -perspectiveDepthToViewZ(texture2D(tDepth, vUv).x, near, far);
           float radius = abs(clamp(scale * (d - focus) / max(d, 1e-3), -maxFront, maxBack)) * width;
@@ -94,8 +96,7 @@ export class DofPass extends Pass {
           float amount = max(smoothstep(0.75, 2.5, radius), soft.a);
           gl_FragColor = vec4(mix(sharp.rgb, soft.rgb, amount), sharp.a);
         }`,
-      depthTest: false,
-      depthWrite: false,
+      depthFunc: THREE.AlwaysDepth,
     })
     this.quad = new FullScreenQuad(this.material)
   }
@@ -123,9 +124,15 @@ export class DofPass extends Pass {
   }
 
   render(renderer: THREE.WebGLRenderer, _write: THREE.WebGLRenderTarget, read: THREE.WebGLRenderTarget) {
+    // Unreal draws translucent effects after the depth of field (its materials' default), so they stay sharp
+    // wherever the camera focuses: leave them out of the blurred picture and draw them over it.
+    const late: THREE.Object3D[] = []
+    if (this.lensed) this.scene.traverseVisible((o) => { if (o.name.startsWith('vfx:')) late.push(o) })
+    for (const effect of late) effect.visible = false
     renderer.setRenderTarget(this.target)
     renderer.clear()
     renderer.render(this.scene, this.camera)
+    for (const effect of late) effect.visible = true
     if (this.lensed) {
       this.quad.material = this.material
       renderer.setRenderTarget(this.blur)
@@ -134,6 +141,10 @@ export class DofPass extends Pass {
     this.quad.material = this.combine
     renderer.setRenderTarget(this.renderToScreen ? null : read)
     this.quad.render(renderer)
+    const clearing = renderer.autoClear
+    renderer.autoClear = false
+    for (const effect of late) renderer.render(effect, this.camera)
+    renderer.autoClear = clearing
   }
 
   dispose() {
