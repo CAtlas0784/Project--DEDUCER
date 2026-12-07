@@ -33,6 +33,7 @@ public interface IMediaConverterBridge
     byte[] ConvertTexturePng(string path);
     byte[] ConvertModelGlb(string path);
     MediaUassetConversion? ConvertUasset(string path) => null;
+    MediaUassetConversion? ConvertUmap(string path) => null;
 }
 
 public sealed class ExtractionService

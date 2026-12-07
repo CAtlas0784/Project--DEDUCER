@@ -242,59 +242,12 @@ public sealed class MediaService
         textures ? TryPngUncached : null, null);
 
     /// <summary>Classifies and structurally converts one .uasset in a single package inspection pass without double-caching.</summary>
-    public UassetConversionResult ConvertUassetUncached(string path, bool includeAnimations = false)
-    {
-        var file = _packages.File(path);
-        var classes = _packages.ClassNames(file);
-        var nonEmpty = classes.Where(c => !string.IsNullOrEmpty(c)).Distinct(StringComparer.Ordinal).ToArray();
-        var primary = nonEmpty.FirstOrDefault(c => c is "Texture2D" or "TextureCube" or "StaticMesh" or "SkeletalMesh" or "DataTable" or "StringTable" or "CurveTable" or "LevelSequence" or "AnimSequence")
-            ?? nonEmpty.LastOrDefault()
-            ?? "(unknown)";
+    public UassetConversionResult ConvertUassetUncached(string path, bool includeAnimations = false) =>
+        BulkAssetExtractor.ConvertUasset(_packages, _anims, p => TexturePngUncached(p), p => GlbUncached(p), ReadSequenceLocal, path, includeAnimations);
 
-        if (classes.Contains("Texture2D") || classes.Contains("TextureCube"))
-        {
-            var png = TexturePngUncached(file.Path);
-            return new UassetConversionResult(true, "Textures", "png", ".png", png, primary);
-        }
-
-        if (classes.Contains("StaticMesh") || classes.Contains("SkeletalMesh"))
-        {
-            var glb = GlbUncached(file.Path);
-            return new UassetConversionResult(true, "Models", "glb", ".glb", glb, primary);
-        }
-
-        if (classes.Contains("DataTable") || classes.Contains("StringTable") || classes.Contains("CurveTable"))
-        {
-            var pkg = _packages.Load(file.Path);
-            var exports = pkg.GetExports().Where(e => e.ExportType is "DataTable" or "StringTable" or "CurveTable").ToArray();
-            if (exports.Length == 0)
-                exports = pkg.GetExports().ToArray();
-            var jsonText = JsonConvert.SerializeObject(exports, Newtonsoft.Json.Formatting.None);
-            return new UassetConversionResult(true, "Tables", "json", ".json", System.Text.Encoding.UTF8.GetBytes(jsonText), primary);
-        }
-
-        if (classes.Contains("LevelSequence"))
-        {
-            var seq = ReadSequenceLocal(file.Path);
-            var jsonBytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(seq, Container.Json);
-            return new UassetConversionResult(true, "Cutscenes", "json", ".seq.json", jsonBytes, primary);
-        }
-
-        if (classes.Contains("AnimSequence"))
-        {
-            if (includeAnimations)
-            {
-                var data = _anims.Convert(file.Path);
-                var danm = data.IsFinite() ? data.ToDanm() : throw new AnimException("the clip holds values that are not numbers");
-                return new UassetConversionResult(true, "Animations", "danm", ".danm", danm, primary);
-            }
-            return new UassetConversionResult(false, "Animations", "uasset", ".uasset", null, "AnimSequence",
-                "On-demand 3D animation (excluded from bulk dump; preview/export live in Models/Timeline UI)");
-        }
-
-        return new UassetConversionResult(false, "EngineAsset", "uasset", ".uasset", null, primary,
-            $"Unsupported Unreal asset class: {string.Join(", ", nonEmpty.Take(3))}");
-    }
+    /// <summary>Extracts a structured world/level summary JSON from one .umap without writing to UI DiskCache.</summary>
+    public UassetConversionResult ConvertUmapUncached(string path) =>
+        BulkAssetExtractor.ConvertUmap(_inspector, Canonical(path));
 
     /// <summary>Lazy per-asset UObject inspector for rich UI previewing without bulk loading.</summary>
     public AssetInspectorPayload InspectAsset(string path, int maxChars = 65_000) =>

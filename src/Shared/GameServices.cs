@@ -26,6 +26,12 @@ internal sealed class MediaConverterBridge(MediaService media) : IMediaConverter
         var r = media.ConvertUassetUncached(path, includeAnimations: false);
         return new MediaUassetConversion(r.Supported, r.Category, r.Format, r.RelativeSuffix, r.Bytes, r.Reason);
     }
+
+    public MediaUassetConversion? ConvertUmap(string path)
+    {
+        var r = media.ConvertUmapUncached(path);
+        return new MediaUassetConversion(r.Supported, r.Category, r.Format, r.RelativeSuffix, r.Bytes, r.Reason);
+    }
 }
 
 /// <summary>Everything that reads one opened install. Compiled into both the app and the MCP server.</summary>
