@@ -411,6 +411,21 @@ export class WorldSceneStreamer {
     return out
   }
 
+  /** Debug: every shown surface straight above and below a world point (x, z), from `top` down. */
+  probeDown(x: number, z: number, top: number) {
+    const ray = new THREE.Raycaster(new THREE.Vector3(x, top, z), new THREE.Vector3(0, -1, 0))
+    const byObject = new Map<THREE.Object3D, StreamedNodeRecord>()
+    for (const rec of this.nodeRecords.values()) byObject.set(rec.object, rec)
+    const shown = (o: THREE.Object3D | null): boolean => { for (; o; o = o.parent) if (!o.visible) return false; return true }
+    return ray.intersectObject(this.root, true).filter((h) => !(h.object as THREE.Line).isLine && shown(h.object)).slice(0, 8).map((h) => {
+      let rec: StreamedNodeRecord | undefined
+      for (let o: THREE.Object3D | null = h.object; o && !rec; o = o.parent) rec = byObject.get(o)
+      const mats = ([] as THREE.Material[]).concat((h.object as THREE.Mesh).material ?? [])
+      const group = (h.object as THREE.Mesh).geometry?.groups?.find((g) => h.faceIndex != null && h.faceIndex * 3 >= g.start && h.faceIndex * 3 < g.start + g.count)
+      return { y: h.point.y, desc: `${(rec?.sourceMapPath ?? '').split('/').pop()} ${(rec?.meshRef?.objectPath ?? h.object.name).split('/').pop()} [${(mats[group?.materialIndex ?? 0] ?? mats[0])?.name}] hlod=${rec?.isHlod}` }
+    })
+  }
+
   async loadMap(
     mapPath: string,
     opts?: {

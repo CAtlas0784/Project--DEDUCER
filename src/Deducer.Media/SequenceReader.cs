@@ -204,10 +204,15 @@ public sealed class SequenceReader(ISequenceSource source)
             return meshes.Length == 1 ? meshes[0] : (null, null);
         }
 
+        private static bool IsFalse(JToken? value) => value?.Type == JTokenType.Boolean && !(bool)value;
+
         /// <summary>Mesh of a component, or of the blueprint template it was made from.</summary>
         private (string Path, string From)? MeshOf(Node component)
         {
             Node? current = component;
+            // The game never draws a component kept out of the main pass or hidden in game: an LGTMap "Fake_Shadow"
+            // plane (bRenderInMainPass and bRenderInDepthPass False) only casts a shadow.
+            if (IsFalse(component["bRenderInMainPass"]) || IsFalse(component["bVisible"]) || component["bHiddenInGame"]?.Type == JTokenType.Boolean && (bool)component["bHiddenInGame"]!) return null;
             for (var depth = 0; current is { } c && depth < 8; depth++)
             {
                 foreach (var name in (string[])["SkeletalMeshAsset", "SkeletalMesh", "SkinnedAsset", "StaticMesh"])

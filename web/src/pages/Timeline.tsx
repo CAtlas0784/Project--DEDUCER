@@ -595,7 +595,7 @@ export default function Timeline({ params }: PageProps) {
           <div ref={host} className="absolute inset-0" />
           {player && <Subtitle audio={audio.current} clock={c} listeners={clockListeners.current} />}
           {warming && (
-            <div className="pointer-events-none absolute left-1/2 top-3 -translate-x-1/2 rounded-md bg-black/70 px-3 py-1.5 text-xs text-neutral-200">
+            <div className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-md bg-black/70 px-3 py-1.5 text-xs text-neutral-200">
               {t('กำลังเตรียมเชดเดอร์', 'Preparing shaders')} {Math.round((warming.done / Math.max(1, warming.total)) * 100)}%
             </div>
           )}

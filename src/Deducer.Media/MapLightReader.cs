@@ -289,7 +289,7 @@ public sealed class MapLightReader(Packages packages)
 
     /// <summary>Property names and values of each light component, for checking what the level stores.</summary>
     public IReadOnlyList<Dictionary<string, string?>> Dump(string mapPath) => packages.Load(mapPath).GetExports()
-        .Where(e => e.ExportType.EndsWith("LightComponent", StringComparison.Ordinal) || e.ExportType is "PostProcessVolume" or "BoxReflectionCaptureComponent" or "SkyLightComponent" || e.ExportType.Contains("Trigger", StringComparison.Ordinal))
+        .Where(e => e.ExportType.EndsWith("LightComponent", StringComparison.Ordinal) || e.ExportType is "PostProcessVolume" or "BoxReflectionCaptureComponent" or "SkyLightComponent" or "StaticMeshComponent" or "StaticMeshActor" || e.ExportType.Contains("Trigger", StringComparison.Ordinal))
         .Select(e =>
         {
             var d = new Dictionary<string, string?> { ["$type"] = e.ExportType, ["$name"] = e.GetPathName() };

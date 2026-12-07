@@ -33,6 +33,34 @@ public class NiagaraVmProbe
         var pkgs = new Packages(lib.Provider);
         var sb = new StringBuilder();
         if (path == "census") { Census(pkgs, outFile); return; }
+        if (path.StartsWith("lods:"))
+        {
+            var mp = path[5..];
+            var pkg = pkgs.Load(mp);
+            foreach (var sm in pkg.GetExports().OfType<CUE4Parse.UE4.Assets.Exports.StaticMesh.UStaticMesh>())
+            {
+                sb.AppendLine($"{sm.Name} cue4parse LODs={sm.RenderData?.LODs?.Length} mats={sm.StaticMaterials?.Length}");
+                foreach (var (l, i) in (sm.RenderData?.LODs ?? []).Select((l, i) => (l, i)))
+                    sb.AppendLine($"  LOD{i} verts={l.VertexBuffer?.NumVertices} pos={l.PositionVertexBuffer?.NumVertices} sections={string.Join(",", (l.Sections ?? []).Select(s => $"m{s.MaterialIndex}:{s.NumTriangles}"))}");
+            }
+            var io = (CUE4Parse.UE4.Assets.IoPackage)pkg;
+            for (var b = 0; b < io.BulkDataMap.Length; b++) sb.AppendLine($"bulkmap {b}: off={io.BulkDataMap[b].SerialOffset} size={io.BulkDataMap[b].SerialSize} flags=0x{io.BulkDataMap[b].Flags:x}");
+            var conv = new StaticMeshConverter(pkgs, new MaterialReader(pkgs));
+            try { var md0 = conv.Convert(mp + ".uasset");
+                foreach (var (l, li) in md0.Lods.Select((l, li) => (l, li)))
+                {
+                    if (l.Color == null) { sb.AppendLine($"LOD{li} no colour"); continue; }
+                    var hist = new SortedDictionary<string, int>();
+                    for (var v = 0; v < l.Color.Length / 4; v++) { var k = $"{l.Color[v * 4]},{l.Color[v * 4 + 1]},{l.Color[v * 4 + 2]},{l.Color[v * 4 + 3]}"; hist[k] = hist.GetValueOrDefault(k) + 1; }
+                    sb.AppendLine($"LOD{li} colours: " + string.Join(" ", hist.OrderByDescending(h => h.Value).Take(12).Select(h => $"[{h.Key}]x{h.Value}")));
+                    sb.AppendLine($"LOD{li} uv sets={l.Uvs.Length}");
+                }
+                foreach (var m in md0.Materials) sb.AppendLine("MAT " + Newtonsoft.Json.JsonConvert.SerializeObject(m).Substring(0, Math.Min(1500, Newtonsoft.Json.JsonConvert.SerializeObject(m).Length)));
+                var md = md0; sb.AppendLine("deducer: " + string.Join(" | ", md.Lods.Select(l => $"v={l.Position.Length / 3} " + string.Join(",", l.Sections.Select(s => $"m{s.Material}:{s.Count / 3}"))))); }
+            catch (Exception ex) { sb.AppendLine("deducer error " + ex.Message); }
+            File.WriteAllText(outFile, sb.ToString());
+            return;
+        }
         if (path == "layout") { Layout(pkgs, outFile); return; }
         if (path.StartsWith("exptypes:"))
         {
@@ -150,6 +178,59 @@ public class NiagaraVmProbe
             if (lod.Color != null)
                 for (var ch = 0; ch < 4; ch++)
                     sb.AppendLine($"  color[{ch}] distinct={string.Join(",", Enumerable.Range(0, lod.VertexCount).Select(i => lod.Color[4 * i + ch]).Distinct().OrderBy(x => x).Take(40))}");
+            File.WriteAllText(outFile, sb.ToString());
+            return;
+        }
+        if (path.StartsWith("meshesin:"))
+        {
+            // meshesin:<map name part>|<mesh name part>: which levels place that mesh.
+            var (mapPart, meshPart) = (path[9..].Split('|')[0], path[9..].Split('|')[1]);
+            foreach (var f in pkgs.Provider.Files.Keys.Where(k => k.EndsWith(".umap") && k.Contains(mapPart, StringComparison.OrdinalIgnoreCase)))
+            {
+                var counts = new Dictionary<string, int>();
+                try
+                {
+                    foreach (var e in pkgs.Load(f[..^5]).GetExports())
+                    {
+                        var m = e.GetOrDefault<FPackageIndex>("StaticMesh")?.Name;
+                        if (m != null && m.Contains(meshPart, StringComparison.OrdinalIgnoreCase)) counts[m] = counts.GetValueOrDefault(m) + 1;
+                    }
+                }
+                catch (Exception ex) { sb.AppendLine($"{f} error {ex.Message}"); continue; }
+                foreach (var c in counts) sb.AppendLine($"{f.Split('/').Last()} {c.Key} x{c.Value}");
+            }
+            File.WriteAllText(outFile, sb.ToString());
+            return;
+        }
+        if (path.StartsWith("texarr:"))
+        {
+            // Per TexArray material section: the vertex-alpha bytes used vs the base array's slice count.
+            var conv = new StaticMeshConverter(pkgs, new MaterialReader(pkgs));
+            var slices = new Dictionary<string, int>();
+            int Slices(string p) { if (!slices.TryGetValue(p, out var n)) { try { var a = pkgs.Load(p[..^7]).GetExports().OfType<CUE4Parse.UE4.Assets.Exports.Texture.UTexture2DArray>().FirstOrDefault(); n = a == null ? -1 : TextureArrayConverter.Inspect(a)?.SliceCount ?? -1; } catch { n = -2; } slices[p] = n; } return n; }
+            int zero = 0, atCount = 0, over = 0, sections = 0, meshes = 0;
+            var hist = new SortedDictionary<int, int>();
+            foreach (var f in pkgs.Provider.Files.Keys.Where(k => k.EndsWith(".uasset") && k.Contains(path[7..], StringComparison.OrdinalIgnoreCase) && k.Split('/').Last().StartsWith("SM_")).Take(3000))
+            {
+                MeshData md;
+                try { md = conv.Convert(f); } catch { continue; }
+                meshes++;
+                var lod = md.Lods[0];
+                if (lod.Color == null) continue;
+                foreach (var sec in lod.Sections)
+                {
+                    var mat = md.Materials[sec.Material];
+                    if (mat.BaseColor == null || !mat.BaseColor.Contains("TexArray")) continue;
+                    var n = Slices(mat.BaseColor);
+                    if (n <= 0) continue;
+                    var used = new HashSet<int>();
+                    for (var k = sec.First; k < sec.First + sec.Count; k++) used.Add(lod.Color[lod.Index[k] * 4 + 3]);
+                    sections++;
+                    foreach (var u in used) { hist[u - n] = hist.GetValueOrDefault(u - n) + 1; if (u == 0) zero++; if (u == n) atCount++; if (u > n) over++; }
+                    if (used.Contains(0) || used.Any(u => u >= n)) sb.AppendLine($"{f.Split('/').Last()} {mat.Name} slices={n} alphas={string.Join(",", used.OrderBy(x => x))}");
+                }
+            }
+            sb.Insert(0, $"meshes={meshes} sections={sections} alpha==0:{zero} alpha==slices:{atCount} alpha>slices:{over}\nalpha-minus-slices histogram: {string.Join(" ", hist.Select(h => $"{h.Key}:{h.Value}"))}\n");
             File.WriteAllText(outFile, sb.ToString());
             return;
         }
