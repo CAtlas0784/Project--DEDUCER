@@ -1,6 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { AudioLines, Eye, EyeOff, Globe, Loader2, Lock, Mic, Music, Maximize2, Minimize2, Pause, Play, Redo2, SkipBack, Sparkles, Undo2, Video, Volume2, VolumeX } from 'lucide-react'
+import { Aperture, AudioLines, Eye, EyeOff, Globe, Loader2, Lock, Mic, Music, Maximize2, Minimize2, Pause, Play, Redo2, SkipBack, Sparkles, Undo2, Video, Volume2, VolumeX } from 'lucide-react'
 import { Vector3, type Camera } from 'three'
 import type { PageProps } from '@/App'
 import { get, send, url, type CueSheet, type Section, type Sequence, type SequenceEnvironmentInfo } from '@/lib/api'
@@ -95,6 +95,9 @@ export default function Timeline({ params }: PageProps) {
   const [wide, setWide] = useState(false)
   const [recording, setRecording] = useState(false)
   const [bloom, setBloom] = useState(false)
+  // The game camera's depth of field, for watching and for the exported video.
+  const [focusBlur, setFocusBlur] = useState(true)
+  const focusBlurRef = useRef(true)
   const [lock, setLock] = useState('none')
   const history = useRef<{ past: Snapshot[]; future: Snapshot[] }>({ past: [], future: [] })
   const audio = useRef<CuePlayer>(null)
@@ -399,6 +402,7 @@ export default function Timeline({ params }: PageProps) {
           const levels = storyLevelsRef.current ? levelStateAt(storyLevelsRef.current, possessedLevelsRef.current, time) : null
           p.storyHiddenLevels = new Set(levels ? [...levels].filter(([, shown]) => !shown).map(([key]) => key) : [])
           p.evaluate(Math.min(time, sequence.end - 1e-4), v.activeCamera ?? v.camera)
+          if (!focusBlurRef.current && p.camera) p.camera.userData.lens = null
           const camera = (c.gameCamera && p.camera) || v.camera
           if (levels) envStreamerRef.current?.setLevelShown(levels)
           const rig = mapLightsRef.current
@@ -653,6 +657,8 @@ export default function Timeline({ params }: PageProps) {
               <Button active={c.gameCamera} icon={<Video />} onClick={() => { if (c.gameCamera) free(); else c.gameCamera = true; refresh() }}>{c.gameCamera ? t('กล้องเกม', 'Game camera') : t('กล้องอิสระ', 'Free camera')}</Button>
               <Button active={showEnv} icon={<Globe />} onClick={() => setShowEnv((v) => !v)}>{t('ฉากเกมจริง', 'Game Environment')}</Button>
               <Button active={bloom} title={t('Bloom (HDR VFX)', 'Bloom (HDR VFX)')} icon={<Sparkles />} onClick={() => setBloom((b) => !b)}>{t('Bloom', 'Bloom')}</Button>
+              <Button active={focusBlur} icon={<Aperture />} title={t('เบลอระยะตามเลนส์กล้องเกม (มีผลกับวิดีโอที่ export ด้วย)', "The game camera's depth of field (also in the exported video)")}
+                onClick={() => { focusBlurRef.current = !focusBlurRef.current; setFocusBlur(focusBlurRef.current); evalDirty.current = true }}>{t('เบลอระยะ', 'Focus blur')}</Button>
               <div className="flex items-center rounded border border-white/[.12] bg-neutral-900/80 p-0.5 text-[11px]">
                 <button type="button" onClick={() => setPreviewMode('preview')} className={`rounded px-2 py-0.5 ${previewMode === 'preview' ? 'bg-sky-500/25 text-sky-200 font-medium' : 'text-neutral-400 hover:text-neutral-200'}`}>{t('พรีวิว', 'Preview')}</button>
                 <button type="button" onClick={() => setPreviewMode('unreal')} title={t('ทดลอง: เรนเดอร์ผ่าน Unreal Engine 5.4 ยังไม่ครบเท่าตัวพรีวิว', 'Experimental: rendering through Unreal Engine 5.4 is not yet as complete as the preview')} className={`rounded px-2 py-0.5 ${previewMode === 'unreal' ? 'bg-amber-500/25 text-amber-200 font-medium' : 'text-neutral-400 hover:text-neutral-200'}`}>UE 5.4 <span className="text-[9px] uppercase tracking-wide text-amber-300/80">{t('ทดลอง', 'Experimental')}</span></button>
