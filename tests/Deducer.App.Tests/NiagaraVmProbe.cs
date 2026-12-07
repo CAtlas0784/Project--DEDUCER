@@ -232,6 +232,57 @@ public class NiagaraVmProbe
             File.WriteAllLines(outFile, new[] { $"scanned {n}" }.Concat(hits.OrderBy(x => x)));
             return;
         }
+        if (path.StartsWith("shaderhash:"))
+        {
+            // shaderhash:<package>: where the package's bytes hold a shader map hash of any shipped shader library.
+            var maps = new Dictionary<string, (string Archive, CUE4Parse.UE4.Shaders.FIoStoreShaderCodeArchive Io, int Index)>();
+            var archives = 0;
+            foreach (var sf in lib.Sorted.Where(f => f.Ext == "ushaderbytecode"))
+            {
+                using var reader = new CUE4Parse.UE4.Readers.FByteArchive(sf.Path, sf.Latest.Read(), lib.Provider.Versions);
+                if (new CUE4Parse.UE4.Shaders.FShaderCodeArchive(reader).SerializedShaders is not CUE4Parse.UE4.Shaders.FIoStoreShaderCodeArchive io) continue;
+                archives++;
+                for (var i = 0; i < io.ShaderMapHashes.Length; i++) maps.TryAdd(Convert.ToHexString(io.ShaderMapHashes[i].Hash), (sf.Path, io, i));
+            }
+            var raw = pkgs.File(path[11..]).Read();
+            sb.AppendLine($"archives={archives} maps={maps.Count} bytes={raw.Length}");
+            for (var o = 0; o + 20 <= raw.Length; o++)
+                if (maps.TryGetValue(Convert.ToHexString(raw, o, 20), out var hit))
+                {
+                    var entry = hit.Io.ShaderMapEntries[hit.Index];
+                    var kinds = Enumerable.Range(0, (int)entry.NumShaders).Select(k => hit.Io.ShaderEntries[hit.Io.ShaderIndices[entry.ShaderIndicesOffset + k]].Frequency.ToString());
+                    sb.AppendLine($"@{o} {Convert.ToHexString(raw, o, 20)} {hit.Archive} shaders={entry.NumShaders} {string.Join(",", kinds)}");
+                }
+            // also write every shader of the SM6 hits beside the report
+            var readers = lib.Provider.MountedVfs.OfType<CUE4Parse.UE4.IO.IoStoreReader>().ToArray();
+            var n = 0;
+            for (var o = 0; o + 20 <= raw.Length; o++)
+                if (maps.TryGetValue(Convert.ToHexString(raw, o, 20), out var hit) && hit.Archive.Contains("SM6"))
+                {
+                    var entry = hit.Io.ShaderMapEntries[hit.Index];
+                    var shader = hit.Io.ShaderEntries[hit.Io.ShaderIndices[entry.ShaderIndicesOffset]];
+                    var group = hit.Io.ShaderGroupEntries[shader.ShaderGroupIndex];
+                    var chunk = hit.Io.ShaderGroupIoHashes[shader.ShaderGroupIndex];
+                    var bytes = readers.First(r => r.DoesChunkExist(chunk)).Read(chunk);
+                    if (bytes.Length < group.UncompressedSize)
+                    {
+                        var full = new byte[group.UncompressedSize];
+                        CUE4Parse.Compression.Compression.Decompress(bytes, 0, bytes.Length, full, 0, full.Length, CUE4Parse.Compression.CompressionMethod.Oodle);
+                        bytes = full;
+                    }
+                    var at = bytes.AsSpan((int)shader.UncompressedOffsetInGroup).IndexOf("DXBC"u8) + (int)shader.UncompressedOffsetInGroup;
+                    File.WriteAllBytes($"{outFile}.{n++}.dxil", bytes.AsSpan(at, BitConverter.ToInt32(bytes, at + 24)).ToArray());
+                }
+            File.WriteAllText(outFile, sb.ToString());
+            return;
+        }
+        if (path.StartsWith("raw:"))
+        {
+            File.WriteAllBytes(outFile, pkgs.File(path[4..]).Read());
+            var bulk = path[4..].Replace(".uasset", ".ubulk");
+            try { File.WriteAllBytes(outFile + ".ubulk", pkgs.File(bulk).Read()); } catch { }
+            return;
+        }
         if (path.StartsWith("find:"))
         {
             File.WriteAllLines(outFile, pkgs.Provider.Files.Keys.Where(k => k.Contains(path[5..], StringComparison.OrdinalIgnoreCase)).Take(200));

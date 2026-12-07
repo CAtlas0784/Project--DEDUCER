@@ -332,6 +332,17 @@ public sealed class MediaService
 
     public NiagaraVfxSystemData? ReadVfx(string path) => _vfx.Read(Canonical(path));
 
+    /// <summary>
+    /// <c>GET vfx/field</c>: the voxels of a 32³ <c>VectorFieldStatic</c> (half-float RGBA, x fastest), which sit in
+    /// the package just before its closing tag.
+    /// </summary>
+    public byte[] VectorField(string path)
+    {
+        const int size = 32 * 32 * 32 * 8;
+        var raw = _packages.File(Canonical(path)).Read();
+        return raw.Length >= size + 4 ? raw[^(size + 4)..^4] : [];
+    }
+
     /// <summary><c>GET vfx/vm</c>: the system's VectorVM scripts, ready to run.</summary>
     public NiagaraVmProgramData? ReadVfxVm(string path) => _vfx.ReadVmProgram(Canonical(path));
 

@@ -7,7 +7,7 @@ import type { Character } from './character'
 import { buildParticleMaterial } from './material'
 import type { TextureStore } from './textures'
 import type { VmProgram } from './niagaraVm'
-import { toParticleSamples, VmSystemSim } from './niagaraVmHost'
+import { gpuSamples, MAX_PARTICLES, toParticleSamples, VmSystemSim } from './niagaraVmHost'
 import { createEmitterSimCache, evaluateEmitterAtTime, MAX_PARTICLES_PER_EMITTER, sampleCurveLut, type EmitterSimCache } from './vfxSim'
 
 type EmitterInstance = {
@@ -84,8 +84,15 @@ export class NiagaraVfxGroup {
       try {
         const sim = new VmSystemSim(program)
         if (sim.runnable) {
+          for (const field of sim.fieldPaths) {
+            const half = new Uint16Array(await getBinary('vfx/field', { path: field }, signal))
+            const values = new Float32Array((half.length / 4) * 3)
+            for (let i = 0, o = 0; i < half.length; i += 4) for (let k = 0; k < 3; k++) values[o++] = THREE.DataUtils.fromHalfFloat(half[i + k])
+            sim.fields.set(field, values)
+          }
           vfx.vm = sim
           for (const e of program.emitters) if (e.simTarget === 'CPUSim' && e.spawn && e.update) vfx.vmEmitters.add(e.name)
+          for (const name of sim.gpuParticles().keys()) vfx.vmEmitters.add(name)
         }
       } catch (error) {
         console.warn('VectorVM: cannot run', path, error)
@@ -172,7 +179,9 @@ export class NiagaraVfxGroup {
 
       const initEval = evaluateEmitterAtTime(idx, r, 0, simCache)
       const viaVm = this.vmEmitters.has(r.emitterName)
-      const capacity = viaVm ? MAX_PARTICLES_PER_EMITTER : Math.min(MAX_PARTICLES_PER_EMITTER, Math.max(1, initEval.poolCapacity))
+      // A transcribed GPU emitter draws all it simulates: cutting it off would keep only the oldest, farthest ones.
+      const gpu = this.vm?.gpuParticles().has(r.emitterName)
+      const capacity = gpu ? MAX_PARTICLES : viaVm ? MAX_PARTICLES_PER_EMITTER : Math.min(MAX_PARTICLES_PER_EMITTER, Math.max(1, initEval.poolCapacity))
 
       if (kind === 'mesh' && r.meshFilePath) {
         const geom = await this.loadStaticMeshGeometry(r.meshFilePath, signal)
@@ -354,10 +363,20 @@ export class NiagaraVfxGroup {
 
     let vmSets: ReturnType<VmSystemSim['evaluate']> | null = null
     if (this.vm && NiagaraVfxGroup.useVm) {
+      // The component's axes in Unreal terms (three.js swaps Y and Z).
+      const m = this.group.matrixWorld.elements
+      const axis = (c: number): [number, number, number] => {
+        const l = Math.hypot(m[c], m[c + 1], m[c + 2]) || 1
+        return [m[c] / l, m[c + 2] / l, m[c + 1] / l]
+      }
+      this.vm.owner = { x: axis(0), y: axis(8), z: axis(4), at: [m[12] * 100, m[14] * 100, m[13] * 100] }
       try { vmSets = this.vm.evaluate(t) } catch (error) { console.warn('VectorVM: stopped', this.data.assetPath, error); this.vm = null }
     }
+    const gpu = vmSets ? this.vm?.gpuParticles() : undefined
     for (const em of this.emitters) {
-      const vmParticles = vmSets && this.vmEmitters.has(em.data.emitterName) ? toParticleSamples(vmSets.get(em.data.emitterName) ?? null) : null
+      const kernel = gpu?.get(em.data.emitterName)
+      const vmParticles = kernel ? gpuSamples(kernel)
+        : vmSets && this.vmEmitters.has(em.data.emitterName) ? toParticleSamples(vmSets.get(em.data.emitterName) ?? null) : null
       const sim = vmParticles
         ? {
             particles: vmParticles.slice(0, em.capacity), activeCount: Math.min(vmParticles.length, em.capacity), poolCapacity: em.capacity,

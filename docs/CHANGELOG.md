@@ -41,7 +41,8 @@
 - **Exported videos match the preview (`TimelineExport.tsx`, `Timeline.tsx`)**: The export drew each frame without the timeline's own step, so a video kept one moment's lights, exposure, grading, level states and map effects throughout.
 - Open: the eye of Cut014 `Shot019a` (its three Niagara systems spawn but are not attached to the scene at 25 s); full-screen post-process materials (`BP_PostBase`: radial blur, black-out), compiled into shaders.
 - Not drawn yet: the game's gradient overlays, diffusion and edge blur, bounce light, ambient occlusion and the camera-side character light.
-- Not drawn yet: GPU Niagara emitters (glass shards, thick smoke, embers, airborne dust). Their spawn counts come from the system scripts, which run on the CPU, and their curves are readable, but lifetime, velocity and spawn area are compiled into the GPU shaders, not stored as data.
+- **First GPU emitter: airborne dust (`niagaraGpu.ts`, `niagaraVmHost.ts`, `vfx.ts`, `MediaService.cs`)**: GPU emitters have no VectorVM bytecode. The sprite dust of `NS_OPW_AirborneDust_002` (`Empty003`) is transcribed from its compute shader: lifetime, colour, size and its curve, spawn box, wind, gravity, drag and Unreal's tiling curl field (new `vfx/field` route). It is faint, as the values are: about 1,300 particles a second blown over 100 m downwind. Proof: `docs/proof/gpu-dust/`.
+- Not drawn yet: every other GPU Niagara emitter (the dust system's six others, glass shards, thick smoke, embers).
 - Still white: other texture-less families, mostly Mind Palace (`MI_Scene_MindGhost…`, `MI_RMFMP_CombineTex…`).
 
 ## 0.7.7 (2026-12-07)

@@ -795,6 +795,8 @@ internal sealed class Backend : IDisposable
                 return s.Media.ReadVfx(Need("path")) is { } vfxData
                     ? Reply.Json(vfxData)
                     : Reply.Error(404, "Niagara VFX asset not found or unsupported");
+            case ("GET", "vfx/field"):
+                return s.Media.VectorField(Need("path")) is { Length: > 0 } voxels ? Reply.Bytes(voxels) : Reply.Error(404, "Not a 32³ vector field");
             case ("GET", "vfx/vm"):
                 return s.Media.ReadVfxVm(Need("path")) is { } vmProgram
                     ? Reply.Json(vmProgram)
