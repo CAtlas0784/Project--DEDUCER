@@ -2,6 +2,7 @@ import * as THREE from 'three'
 import { getBinary, type PartRole } from '@/lib/api'
 import { Container, type ArrayRef, type ModelJson, type MorphGroup } from './binary'
 import type { Clip } from './clip'
+import { aimBone, MAIN_BONE, solveLimb, type LimbStart } from './ik'
 import { buildMaterial } from './material'
 import { markCharacterMaterial } from './mapLights'
 import { addClip, blendPose, clampScale, isIdentity, isLeft, mirrorName, mirrorOffset, newOffset, Pose, PoseEdits, resetOffset, sampleClip, sampleCurves, type EditKind, type Offset } from './pose'
@@ -61,6 +62,8 @@ export type MasterBone = {
   axis: number
 }
 export type Layer = { clip: Clip; time: number; weight: number }
+export type Limb = { upper: number; lower: number; end: number; reach: boolean }
+export type LimbDrag = { limb: Limb; start: LimbStart; end: THREE.Quaternion; pole: THREE.Vector3 }
 
 /** Key in `edits.morphs` of the crotch shape that the viewer makes itself; no skeleton has a bone there. */
 export const CROTCH = 'shape:crotch'
@@ -379,6 +382,70 @@ export class Character {
     }
   }
   boneIndex(name: string) { return this.byName.get(name.toLowerCase()) ?? -1 }
+
+  /** A twist, corrective, cloth, hair or socket bone. A skeleton without the usual body names has none. */
+  isHelper(index: number) {
+    return !MAIN_BONE.test(this.bones[index].name) && this.bones.some((b) => MAIN_BONE.test(b.name))
+  }
+  /** The bone itself, or the nearest body bone above a helper. */
+  mainBone(index: number) {
+    for (let i = index; i >= 0; i = this.bones[i].parent) if (!this.isHelper(i)) return i
+    return index
+  }
+
+  /**
+   * What moving this bone turns instead of stretching: a hand or foot reaches (two bones); a bone that is the
+   * only body bone below its parent (upper arm, elbow, knee, head, finger joint) aims the parent.
+   */
+  limb(index: number): Limb | null {
+    const bone = this.bones[index]
+    if (!bone) return null
+    const named = (i: number, pattern: RegExp) => i >= 0 && pattern.test(this.bones[i].name)
+    const up = bone.parent
+    if (/^(hand|foot)_[lr]$/i.test(bone.name)) {
+      const top = up < 0 ? -1 : this.bones[up].parent
+      return named(up, /^(lowerarm|calf)_[lr]$/i) && named(top, /^(upperarm|thigh)_[lr]$/i) ? { upper: top, lower: up, end: index, reach: true } : null
+    }
+    // The root and pelvis really move; a joint with several body bones below it (chest, hand) has no one to aim at.
+    // A leaf sibling does not count: some parts add an unused neck_02 beside the head.
+    const alone = named(index, MAIN_BONE) && named(up, MAIN_BONE) && !named(up, /^pelvis$/i)
+      && this.bones[up].children.every((c) => c === index || !named(c, MAIN_BONE) || !this.bones[c].children.length)
+    return alone ? { upper: up, lower: index, end: index, reach: false } : null
+  }
+
+  /** Remember where a limb is before a drag, so every step of the drag is solved from the same start. */
+  startLimb(limb: Limb) {
+    this.group.updateMatrixWorld(true)
+    const at = (i: number) => this.bones[i].node.getWorldPosition(new THREE.Vector3())
+    const turn = (node: THREE.Object3D) => node.getWorldQuaternion(new THREE.Quaternion())
+    const upper = this.bones[limb.upper].node, lower = this.bones[limb.lower].node
+    const start: LimbStart = {
+      a: at(limb.upper), b: at(limb.lower), c: at(limb.end),
+      parent: turn(upper.parent!), upper: turn(upper), lower: turn(lower),
+    }
+    // Elbows point back, down and away from the body; knees point forward.
+    const foot = this.restWorld[this.boneIndex('foot_l')]?.position, toe = this.restWorld[this.boneIndex('ball_l')]?.position
+    const pole = foot && toe ? toe.clone().sub(foot).setY(0).normalize() : new THREE.Vector3(0, 0, 1)
+    if (/^upperarm/i.test(this.bones[limb.upper].name)) {
+      const out = new THREE.Vector3(0, 1, 0).cross(pole).multiplyScalar(/_l$/i.test(this.bones[limb.upper].name) ? 0.5 : -0.5)
+      pole.negate().add(out).setY(-0.5).normalize()
+    } else pole.setY(0.3).normalize()
+    return { limb, start, end: turn(this.bones[limb.end].node), pole }
+  }
+
+  /** Move the end of a limb to a world position by turning its bones; no bone changes length. */
+  dragLimb({ limb, start, end, pole }: LimbDrag, target: THREE.Vector3, both = false) {
+    const rotate = (index: number, local: THREE.Quaternion) => {
+      this.edits.offset(this.bones[index].name).r.copy(rotation.fromArray(this.animated.r, index * 4).invert()).multiply(local).normalize()
+      if (both) this.mirrorBone(index)
+    }
+    if (!limb.reach) return rotate(limb.upper, aimBone(start, target))
+    const solved = solveLimb(start, target, pole)
+    rotate(limb.upper, solved.upper)
+    rotate(limb.lower, solved.lower)
+    // The hand or foot keeps facing the way it did, so a foot stays flat while the knee bends.
+    rotate(limb.end, solved.lowerWorld.clone().invert().multiply(end))
+  }
 
   private clipMap(clip: Clip) {
     let map = this.clipMaps.get(clip)
