@@ -339,7 +339,32 @@ export class SequencePlayer {
     total += byKey.size + clipPaths.size
     progress(done, Math.max(total, 1))
 
+    // Every effect is built before Play: a shot can be shorter than one effect takes to fetch and build
+    // (Cut020's Shot028a lasts 0.76 s), and an effect still loading when its shot ends was never seen.
+    const vfxActors: Actor[] = []
+    const collect = (lv: Level | null) => {
+      if (!lv) return
+      for (const a of lv.actors.values()) if (a.vfxPath) vfxActors.push(a)
+      for (const s of lv.shots) collect(s.level)
+    }
+    collect(this.root)
+    total += vfxActors.length
+
     const jobs: Promise<unknown>[] = []
+    for (const actor of vfxActors) jobs.push(assetRun(async () => {
+      if (actor.vfxGroup || this.vfxLoading.has(actor)) return
+      this.vfxLoading.add(actor)
+      try {
+        const vfx = await NiagaraVfxGroup.load(actor.vfxPath!, this.textures, this.signal).catch(() => null)
+        if (!vfx) return
+        if (this.signal.aborted) { vfx.dispose(); return }
+        vfx.group.visible = false
+        actor.vfxGroup = vfx
+        actor.isCharacterEffect ||= vfx.isCharacterEffect
+      } finally {
+        this.vfxLoading.delete(actor)
+      }
+    }).finally(tick))
     for (const path of clipPaths) jobs.push(assetRun(() => this.loadClip(path)).finally(tick))
     for (const [key, group] of byKey) {
       const { modelPath, assemble } = group[0]
@@ -452,7 +477,8 @@ export class SequencePlayer {
     const walk = (lv: Level | undefined) => {
       if (!lv) return
       for (const a of lv.actors.values()) {
-        if (a.vfxGroup) {
+        // Preloaded effects of shots not playing now are detached; only those in the scene count.
+        if (a.vfxGroup?.group.parent) {
           out.push({
             data: a.vfxGroup.data,
             attachSocket: a.vfxGroup.attachSocket,
@@ -508,10 +534,10 @@ export class SequencePlayer {
       level.group.visible = false
       for (const a of level.actors.values()) {
         if (a.character) this.releaseCharacter(a)
+        // Kept for the next time the shot plays (setTime rebuilds its state from the shot time); disposed with the player.
         if (a.vfxGroup) {
-          a.vfxGroup.dispose()
+          a.vfxGroup.group.visible = false
           a.vfxGroup.group.removeFromParent()
-          a.vfxGroup = null
         }
         if (a.object.parent) a.object.removeFromParent()
       }
@@ -591,6 +617,7 @@ export class SequencePlayer {
           .finally(() => this.vfxLoading.delete(actor))
       }
       if (actor.vfxGroup) {
+        if (vfxVisible && actor.vfxGroup.group.parent !== actor.object) actor.object.add(actor.vfxGroup.group)
         actor.vfxGroup.group.visible = vfxVisible
         if (vfxVisible) {
           actor.vfxGroup.attachSocket = attach?.socket ?? null

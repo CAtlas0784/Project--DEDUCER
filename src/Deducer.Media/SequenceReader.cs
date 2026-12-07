@@ -78,7 +78,60 @@ public sealed class SequenceReader(ISequenceSource source)
             foreach (var track in tracks.Where(t => t is { Type: "transform", RawType: not "LevelTransform" }))
                 FillTransform(track, fromLevel.FirstOrDefault(t => t.Type == "transform" && t.Binding == track.Binding));
             AddCameraAngles(tracks, bindings);
+            AddShotFxMap(bindings, tracks);
             return new SequenceInfo(path, System.IO.Path.GetFileNameWithoutExtension(path), _fps, _start, _end, bindings, tracks, _missing);
+        }
+
+        /// <summary>
+        /// A shot's effects level (`ShotXXX/FX/&lt;shot&gt;_FXMap`) is streamed in with the shot, and the Niagara actors placed
+        /// in it auto-activate there without any binding: Cut020's Shot028a shatters its glass this way. Each one becomes
+        /// an effect of this shot sequence at its level placement, unless a sequence of the shot (its FXSEQ) binds it.
+        /// </summary>
+        private void AddShotFxMap(List<SequenceBinding> bindings, List<SequenceTrack> tracks)
+        {
+            const string suffix = "_SHOTSEQ";
+            var name = System.IO.Path.GetFileNameWithoutExtension(path);
+            var file = path.Replace('\\', '/');
+            var at = file.IndexOf("/Content/", StringComparison.OrdinalIgnoreCase);
+            var shotSeq = file.LastIndexOf('/');
+            if (!name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase) || at < 0 || shotSeq < 0) return;
+            var shotDir = file[..shotSeq];
+            shotDir = shotDir[..shotDir.LastIndexOf('/')];
+            var fxName = name[..^suffix.Length] + "_FXMap";
+            var level = $"/Game/{shotDir[(at + "/Content/".Length)..]}/FX/{fxName}";
+            if (source.FilePath($"{level}.{fxName}") == null) return;
+            var map = Load($"{level}.{fxName}");
+            if (map == null) return;
+
+            // Actors this shot's own sequences already bind (the FXSEQ is a sub-sequence of the SHOTSEQ).
+            var bound = new HashSet<string>(_placedIn.Values.Where(p => p.Level.Equals(level, StringComparison.OrdinalIgnoreCase)).Select(p => p.Actor), StringComparer.OrdinalIgnoreCase);
+            foreach (var section in tracks.Where(t => t.Type == "shot").SelectMany(t => t.Sections))
+            {
+                if (section.Sequence is not { } child || source.OpenExports(child) is not { } childExports) continue;
+                var childSeq = childExports.FindType("LevelSequence");
+                if (childSeq < 0) continue;
+                foreach (var r in Items(Props(childExports[childSeq]!)["BindingReferences"]?["SortedReferences"]))
+                    foreach (var f in Items(r["Locator"]?["Fragments"]))
+                    {
+                        var loc = f["FragmentStruct"]?["RuntimePath"] ?? f["FragmentStruct"]?["Path"];
+                        if (Text(loc?["AssetPathName"]) is { } asset && asset.Contains(fxName, StringComparison.OrdinalIgnoreCase)
+                            && Text(loc?["SubPathString"]) is { Length: > 0 } inside) bound.Add(inside.Split('.')[^1]);
+                    }
+            }
+
+            for (var i = 0; i < map.Count; i++)
+            {
+                var actor = new Node(map, i);
+                if (Type(actor.Value) != "NiagaraActor" || Reference(actor.Value["Outer"])?.Index is not { } outer || Type(map[outer] ?? new JObject()) != "Level") continue;
+                var actorName = Text(actor.Value["Name"]) ?? $"NiagaraActor{i}";
+                if (bound.Contains(actorName) || NiagaraOf(actor) is not { } ns) continue;
+                if (Locate(actor["RootComponent"]) is { } root && (IsFalse(root["bAutoActivate"]) || IsFalse(root["bVisible"]))) continue;
+                var nsFile = source.FilePath(ns.Path);
+                if (nsFile == null) { Miss(ns.Path); continue; }
+                var id = $"fxmap:{actorName}";
+                bindings.Add(new SequenceBinding(id, System.IO.Path.GetFileNameWithoutExtension(nsFile), "vfx", null, nsFile, "level", null, true, level, actorName));
+                tracks.AddRange(LevelTracks(id, null, actor, false));
+            }
         }
 
         /// <summary>A channel without keys keeps the level's value.</summary>
