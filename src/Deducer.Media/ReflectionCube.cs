@@ -19,10 +19,13 @@ public static class ReflectionCube
     /// <returns>RGBA half floats, row 0 looking straight down.</returns>
     public static byte[] Equirect(UTextureCube cube, float[] tint, float angle, bool blackBelow)
     {
-        if (cube.Format != EPixelFormat.PF_BC6H) throw new TextureException($"cubemap format {cube.Format} is not supported");
         var mip = cube.PlatformData.Mips[0];
         var size = mip.SizeX;
-        Bc6h.Decompress<ColorRGBA<Half>, Half>(mip.BulkData!.Data!, size, size * 6, false, out var faces);
+        byte[] faces;
+        // Authored HDRIs are BC6H; a sky light's processed cube is plain half floats.
+        if (cube.Format == EPixelFormat.PF_BC6H) Bc6h.Decompress<ColorRGBA<Half>, Half>(mip.BulkData!.Data!, size, size * 6, false, out faces);
+        else if (cube.Format == EPixelFormat.PF_FloatRGBA && mip.BulkData!.Data!.Length >= size * size * 6 * 8) faces = mip.BulkData.Data!;
+        else throw new TextureException($"cubemap format {cube.Format} is not supported");
         var result = new byte[Width * Height * 8];
         var (sin, cos) = MathF.SinCos(angle * MathF.PI / 180f);
         var one = BitConverter.GetBytes((Half)1f);

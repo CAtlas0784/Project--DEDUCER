@@ -1247,7 +1247,7 @@ export type Section = {
   socket?: string | null; startOffset?: number | null; playRate?: number | null; channels?: Record<string, Key[]> | null
 }
 export type Track = { id: string; binding?: string | null; type: string; rawType: string; name: string; sections: Section[] }
-export type Binding = { id: string; name: string; kind: 'actor' | 'camera' | 'spawnable' | 'vfx'; parent?: string | null; model?: string | null; missing?: boolean | string | null; assemble?: boolean
+export type Binding = { id: string; name: string; kind: 'actor' | 'camera' | 'spawnable' | 'vfx' | 'geocache'; parent?: string | null; model?: string | null; missing?: boolean | string | null; assemble?: boolean
   /** Package of the level the actor is placed in, and its object name there (possessed level actors only). */
   level?: string | null; actor?: string | null
   /** The mesh component's OverrideMaterials per slot (file paths; null keeps the mesh's own). */

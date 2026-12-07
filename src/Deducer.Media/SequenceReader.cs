@@ -215,6 +215,10 @@ public sealed class SequenceReader(ISequenceSource source)
                     }
                 }
                 if (model == null && rigged.Length == 0 && ownParts.Length <= 1 && source.ModelByName(Text(item["Name"]) ?? "") is { } guess) (model, from) = (guess, "name");
+                // A geometry cache actor (animated Alembic mesh, the liquid silver). Its component may be bound too;
+                // the actor draws it, and the component's playback track is applied to the actor by the viewer.
+                var geometry = target is { } g && Type(MeshComponentOf(g).Value).Contains("GeometryCache");
+                if (geometry && parent != null) model = null;
                 var file = model == null ? null : source.FilePath(model);
                 var missing = lost.GetValueOrDefault(id);
                 if (model != null && file == null)
@@ -224,11 +228,11 @@ public sealed class SequenceReader(ISequenceSource source)
                 }
                 var camera = target is { } c && Type(c.Value).Contains("CameraActor");
                 var single = target is not { } actor || Components(actor).Count(x => MeshOf(x) != null) <= 1;
-                var kind = camera ? "camera" : isVfxBinding ? "vfx" : spawnable ? "spawnable" : "actor";
+                var kind = camera ? "camera" : isVfxBinding ? "vfx" : geometry && file != null ? "geocache" : spawnable ? "spawnable" : "actor";
                 var placedAt = _placedIn.TryGetValue(id, out var where) ? where : default;
                 bindings.Add(new SequenceBinding(id, labels.GetValueOrDefault(id) ?? Text(item["Name"]) ?? id,
                     kind, parent, file, file == null ? null : from, missing, parent == null && single, placedAt.Level, placedAt.Actor,
-                    file != null && kind is "actor" or "spawnable" && target is { } meshOwner ? OverridesOf(MeshComponentOf(meshOwner)) : null));
+                    file != null && kind is "actor" or "spawnable" or "geocache" && target is { } meshOwner ? OverridesOf(MeshComponentOf(meshOwner)) : null));
                 if (target is { } placed) fromLevel.AddRange(LevelTracks(id, parent, placed, camera));
             }
             return (bindings, fromLevel);
@@ -292,7 +296,7 @@ public sealed class SequenceReader(ISequenceSource source)
             if (IsFalse(component["bRenderInMainPass"]) || IsFalse(component["bVisible"]) || component["bHiddenInGame"]?.Type == JTokenType.Boolean && (bool)component["bHiddenInGame"]!) return null;
             for (var depth = 0; current is { } c && depth < 8; depth++)
             {
-                foreach (var name in (string[])["SkeletalMeshAsset", "SkeletalMesh", "SkinnedAsset", "StaticMesh"])
+                foreach (var name in (string[])["SkeletalMeshAsset", "SkeletalMesh", "SkinnedAsset", "StaticMesh", "GeometryCache"])
                     if (Reference(c[name]) is { } mesh) return (mesh.Package, depth == 0 ? "level" : "blueprint");
                 current = Locate(c.Value["Template"]);
             }
@@ -385,8 +389,8 @@ public sealed class SequenceReader(ISequenceSource source)
         /// </summary>
         private IReadOnlyList<string?>? OverridesOf(Node component)
         {
-            // Static meshes only: character parts keep their own materials (their shaders are built per part).
-            if (!Type(component.Value).Contains("StaticMesh")) return null;
+            // Static meshes and geometry caches only: character parts keep their own materials (built per part).
+            if (!Type(component.Value).Contains("StaticMesh") && !Type(component.Value).Contains("GeometryCache")) return null;
             var list = Items(Inherited(component, "OverrideMaterials")).Select(m => Reference(m) is { } r ? source.FilePath(r.Package) : null).ToArray();
             return list.Any(m => m != null) ? list : null;
         }
@@ -449,6 +453,7 @@ public sealed class SequenceReader(ISequenceSource source)
             "MovieScene3DAttachTrack" => "attach",
             "MovieSceneFloatTrack" or "MovieSceneDoubleTrack" => "float",
             "MovieSceneNiagaraSystemTrack" => "vfx",
+            "MovieSceneGeometryCacheTrack" => "geocache",
             // The game's own track: numbered keys that start dialogue nodes, which hold the voices.
             "SPSequenceEventTrack" => "event",
             _ => "other",
@@ -507,6 +512,11 @@ public sealed class SequenceReader(ISequenceSource source)
                     break;
                 case "float":
                     if (_curves.Keys(section["FloatCurve"] ?? section["DoubleCurve"], null) is { Count: > 0 } keys) result.Channels = new() { ["value"] = keys };
+                    break;
+                case "geocache":
+                    var playback = section["Params"];
+                    result.StartOffset = Number(playback?["StartFrameOffset"]?["Value"], 0) / _tick;
+                    result.PlayRate = PlayRate(playback?["PlayRate"]);
                     break;
                 case "vfx":
                     result.Vfx = Asset(section["System"] ?? section["NiagaraSystem"] ?? section["Asset"]);

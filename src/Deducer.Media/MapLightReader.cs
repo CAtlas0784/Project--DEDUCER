@@ -124,7 +124,11 @@ public sealed class MapLightReader(Packages packages)
     {
         // A capture of the scene itself would need the baked data, which these levels leave empty.
         if (shape != "sky" && Text(e, "ReflectionSourceType", templates)?.EndsWith("SpecifiedCubemap", StringComparison.Ordinal) != true) return null;
-        if (Tag(e, "Cubemap", templates)?.Tag?.GenericValue is not FPackageIndex index || packages.FilePath(index) is not { } cubemap) return null;
+        // A sky light set to its SkyLightData reflects the processed cube inside that asset; the Cubemap it still
+        // holds is a leftover Unreal ignores.
+        var processed = shape == "sky" && Text(e, "SourceType", templates)?.EndsWith("SpecifiedSkyLightData", StringComparison.Ordinal) == true;
+        if (shape == "sky" && !processed && Text(e, "SourceType", templates)?.EndsWith("SpecifiedCubemap", StringComparison.Ordinal) != true) return null;
+        if (Tag(e, processed ? "SkyLightData" : "Cubemap", templates)?.Tag?.GenericValue is not FPackageIndex index || packages.FilePath(index) is not { } cubemap) return null;
         var world = WorldTransform(e, byPath, templates);
         float[] tint = shape == "sky"
             ? LinearColor(e, templates, "ReflectionLightColor")
@@ -139,7 +143,7 @@ public sealed class MapLightReader(Packages packages)
         // A box capture's influence is the component's transform applied to a ±1 cm box.
         else if (shape == "box") extent = [MathF.Abs(world.Scale3D.X) / 100f, MathF.Abs(world.Scale3D.Z) / 100f, MathF.Abs(world.Scale3D.Y) / 100f];
         return new MapReflection(shape, Coord.Position(world.Translation), extent, cubemap,
-            [tint[0] * strength, tint[1] * strength, tint[2] * strength], Float(e, "SourceCubemapAngle", templates) ?? 0f);
+            [tint[0] * strength, tint[1] * strength, tint[2] * strength], processed ? 0f : Float(e, "SourceCubemapAngle", templates) ?? 0f);
     }
 
     /// <summary>

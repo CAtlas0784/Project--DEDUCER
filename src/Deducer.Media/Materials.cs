@@ -106,6 +106,11 @@ public static class MaterialRules
                 : null;
         if (Parent("M_Crystal") && TryVectorOf(p, ["fresnelcolor"]) is { } rim)
             return new SheenParams(null, 0f, 0f, rim, ScalarOf(p, ["fresnelinlightstrength"], 0f), ScalarOf(p, ["fresnelwidth"], 0.5f), ScalarOf(p, ["fresnelsmooth"], 0.5f));
+        // The liquid silver (M_Sliver): its shine is a matcap picture of an environment.
+        if (Parent("M_Sliver"))
+            return file(Pick(p, ["matcapmap"], []) ?? "") is { } env
+                ? new SheenParams(env, ScalarOf(p, ["matcapintensitylight"], 1f), ScalarOf(p, ["matcapintensityshade"], 1f), null, 0f, 0f, 0f)
+                : null;
         return null;
     }
 

@@ -284,6 +284,68 @@ public class NiagaraVmProbe
             File.WriteAllLines(outFile, new[] { $"files={files.Length} read={read} failed={failed}" }.Concat(lines.OrderBy(l => l)));
             return;
         }
+        if (path.StartsWith("gc:"))
+        {
+            // gc:<GeometryCache package>: its tracks, samples and the first bytes of the coded data.
+            var pkg = pkgs.Load(path[3..]);
+            foreach (var e in pkg.GetExports())
+            {
+                sb.AppendLine($"{e.ExportType} {e.Name}");
+                if (e.ExportType.Contains("Codec")) foreach (var prop in e.Properties) sb.AppendLine($"   {prop.Name.Text} = {prop.Tag?.GenericValue}");
+                if (e is not CUE4Parse.UE4.Assets.Exports.GeometryCache.UGeometryCacheTrackStreamable t) continue;
+                sb.AppendLine($"   materials={t.NumMaterials} samples={t.Samples?.Length} chunks={t.Chunks?.Length} matrices={t.MatrixSamples?.Length}");
+                foreach (var m in (t.Samples ?? []).Take(4)) sb.AppendLine($"   sample t={m.SampleTime} v={m.NumVertices} i={m.NumIndices}");
+                foreach (var c in (t.Chunks ?? []).Take(3))
+                {
+                    var data = c.BulkData?.Data;
+                    sb.AppendLine($"   chunk {c.FirstFrame}-{c.LastFrame} size={c.DataSize} got={data?.Length} head={(data == null ? "" : Convert.ToHexString(data, 0, Math.Min(96, data.Length)))}");
+                }
+            }
+            File.WriteAllText(outFile, sb.ToString());
+            return;
+        }
+        if (path.StartsWith("gcdec:"))
+        {
+            // gcdec:<GeometryCache package>: decode every frame and check it against the bounds in its header.
+            var t = pkgs.Load(path[6..]).GetExports().OfType<CUE4Parse.UE4.Assets.Exports.GeometryCache.UGeometryCacheTrackStreamable>().First();
+            double worst = 0; int bad = 0, n = 0; var watch = System.Diagnostics.Stopwatch.StartNew();
+            foreach (var c in t.Chunks)
+            {
+                var data = c.BulkData.Data!;
+                var f = GeometryCacheDecoder.Decode(data);
+                var batches = BitConverter.ToInt32(data, 16);
+                var at = 20 + batches * 12;
+                for (var axis = 0; axis < 3; axis++)
+                {
+                    var values = Enumerable.Range(0, f.Positions.Length / 3).Select(i => f.Positions[i * 3 + axis]).ToArray();
+                    worst = Math.Max(worst, Math.Max(Math.Abs(values.Min() - BitConverter.ToSingle(data, at + axis * 4)), Math.Abs(values.Max() - BitConverter.ToSingle(data, at + 12 + axis * 4))));
+                }
+                if (f.Indices.Any(i => i >= f.Positions.Length / 3)) bad++;
+                if (n++ == 0)
+                {
+                    sb.AppendLine($"verts={f.Positions.Length / 3} tris={f.Indices.Length / 3} normals={f.Normals != null} uvs={f.Uvs != null}");
+                    // Which byte mapping of the packed normal agrees with the triangles' own normals.
+                    double a = 0, b = 0;
+                    for (var tri = 0; tri < f.Indices.Length; tri += 3)
+                    {
+                        System.Numerics.Vector3 P(uint i) => new(f.Positions[i * 3], f.Positions[i * 3 + 1], f.Positions[i * 3 + 2]);
+                        var face = System.Numerics.Vector3.Cross(P(f.Indices[tri + 1]) - P(f.Indices[tri]), P(f.Indices[tri + 2]) - P(f.Indices[tri]));
+                        if (face.LengthSquared() < 1e-12 || f.Normals == null) continue;
+                        face = System.Numerics.Vector3.Normalize(face);
+                        var i0 = f.Indices[tri] * 4;
+                        var unsigned = new System.Numerics.Vector3(f.Normals[i0] / 127.5f - 1, f.Normals[i0 + 1] / 127.5f - 1, f.Normals[i0 + 2] / 127.5f - 1);
+                        var signed = new System.Numerics.Vector3((sbyte)f.Normals[i0] / 127f, (sbyte)f.Normals[i0 + 1] / 127f, (sbyte)f.Normals[i0 + 2] / 127f);
+                        a += System.Numerics.Vector3.Dot(face, unsigned); b += System.Numerics.Vector3.Dot(face, signed);
+                    }
+                    var count = f.Indices.Length / 3;
+                    sb.AppendLine($"normal agreement unsigned={a / count:0.00} signed={b / count:0.00}");
+                }
+            }
+            var m = t.MatrixSamples?.FirstOrDefault();
+            sb.AppendLine($"frames={n} badIndexFrames={bad} worstBoundsError={worst:0.###}cm ms={watch.ElapsedMilliseconds} matrix={Newtonsoft.Json.JsonConvert.SerializeObject(t.MatrixSamples)}");
+            File.WriteAllText(outFile, sb.ToString());
+            return;
+        }
         if (path.StartsWith("types:"))
         {
             // types:<name part>: CUE4Parse types whose name contains it, with their public members.

@@ -814,6 +814,8 @@ internal sealed class Backend : IDisposable
                 return Reply.Json(s.Media.ReadWorldOverview(Need("path")));
             case ("GET", "world/lights"):
                 return Reply.Json(Text("dump") is "1" ? s.Media.DumpMapLights(Need("path")) : s.Media.ReadMapLights(Need("path")));
+            case ("GET", "geocache"):
+                return Reply.Bytes(s.Media.GeometryCache(Need("path")));
             case ("GET", "world/cubemap"):
             {
                 var tint = (Text("tint") ?? "1,1,1").Split(',').Select(v => float.Parse(v, System.Globalization.CultureInfo.InvariantCulture)).ToArray();

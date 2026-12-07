@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { GeometryCacheMesh } from './geocache'
 import { get, getBinary, send, type Binding, type CharacterInfo, type Key, type NiagaraVfxSystemData, type Section, type Sequence } from '@/lib/api'
 import { Character, loadModel, type ModelFile } from './character'
 import type { MaterialInfo } from './binary'
@@ -107,6 +108,7 @@ type Actor = {
   binding: Binding; object: THREE.Group; character: Character | null; charKey: string | null; camera: THREE.PerspectiveCamera | null
   vfxGroup: NiagaraVfxGroup | null; vfxPath: string | null; isCharacterEffect: boolean
   transform: Section[]; animation: Section[]; visibility: Section[]; attach: Section[]; vfx: Section[]; floats: FloatSampler[]
+  geo: GeometryCacheMesh | null; geocache: Section[]
 }
 type ActorSpec = { actor: Actor; key: string; modelPath: string; assemble: boolean; interval: [number, number] }
 type PoolEntry = { all: Character[]; free: Character[] }
@@ -256,6 +258,8 @@ export class SequencePlayer {
           attach: [],
           vfx: [],
           floats: [],
+          geo: null,
+          geocache: [],
         }
         level.actors.set(binding.id, actor)
         level.group.add(actor.object)
@@ -263,8 +267,8 @@ export class SequencePlayer {
           actor.camera = new THREE.PerspectiveCamera(40, 16 / 9, 0.02, 5000)
           actor.camera.quaternion.copy(cameraTurn)
           actor.object.add(actor.camera)
-        } else if (binding.kind === 'vfx') {
-          // Loaded lazily in the asset pass below
+        } else if (binding.kind === 'vfx' || binding.kind === 'geocache') {
+          // Loaded in the asset pass below
         } else if (binding.model && !binding.model.toLowerCase().endsWith('.umap')) {
           const assemble = binding.assemble !== false
           const mats = binding.materials?.some(Boolean) ? `|${binding.materials.join(',')}` : ''
@@ -300,7 +304,7 @@ export class SequencePlayer {
               }).finally(tick))
             }
           }
-        } else if (actor && (t.type === 'transform' || t.type === 'animation' || t.type === 'visibility' || t.type === 'attach' || t.type === 'vfx')) {
+        } else if (actor && (t.type === 'transform' || t.type === 'animation' || t.type === 'visibility' || t.type === 'attach' || t.type === 'vfx' || t.type === 'geocache')) {
           actor[t.type].push(...t.sections)
           if (t.type === 'vfx' && !actor.vfxPath) {
             const firstVfx = t.sections.find((s) => s.vfx)?.vfx
@@ -313,6 +317,11 @@ export class SequencePlayer {
           if (kind !== 'other') actor.floats.push({ kind, sections: t.sections })
         }
         if (t.type === 'animation') for (const s of t.sections) if (s.anim) clipPaths.add(s.anim)
+      }
+      // A geometry cache's playback track may be on its component's binding; the actor draws it.
+      for (const actor of level.actors.values()) {
+        const parentActor = actor.geocache.length && actor.binding.parent ? level.actors.get(actor.binding.parent) : undefined
+        if (parentActor?.binding.kind === 'geocache') parentActor.geocache.push(...actor.geocache)
       }
       // Deduplicate child NiagaraComponent* bindings that mirror their parent VFX actor
       for (const actor of level.actors.values()) {
@@ -351,6 +360,14 @@ export class SequencePlayer {
     }
     collect(this.root)
     total += vfxActors.length
+    const geoActors: Actor[] = []
+    const collectGeo = (lv: Level | null) => {
+      if (!lv) return
+      for (const a of lv.actors.values()) if (a.binding.kind === 'geocache' && a.binding.model) geoActors.push(a)
+      for (const s of lv.shots) collectGeo(s.level)
+    }
+    collectGeo(this.root)
+    total += geoActors.length
 
     const jobs: Promise<unknown>[] = []
     for (const actor of vfxActors) jobs.push(assetRun(async () => {
@@ -365,6 +382,16 @@ export class SequencePlayer {
         actor.isCharacterEffect ||= vfx.isCharacterEffect
       } finally {
         this.vfxLoading.delete(actor)
+      }
+    }).finally(tick))
+    for (const actor of geoActors) jobs.push(assetRun(async () => {
+      try {
+        const geo = await GeometryCacheMesh.load(actor.binding.model!, await this.geometryMaterial(actor.binding.materials?.[0]), this.signal)
+        if (this.signal.aborted) { geo.dispose(); return }
+        actor.geo = geo
+        actor.object.add(geo.mesh)
+      } catch (error) {
+        if (!this.signal.aborted) this.miss(actor.binding.model!, error instanceof Error ? error.message : 'notFound')
       }
     }).finally(tick))
     for (const path of clipPaths) jobs.push(assetRun(() => this.loadClip(path)).finally(tick))
@@ -402,6 +429,15 @@ export class SequencePlayer {
     this.files.clear()
     this.characterInfos.clear()
     this.signal.throwIfAborted()
+  }
+
+  private async geometryMaterial(path: string | null | undefined): Promise<THREE.Material> {
+    if (path) {
+      const infos = await send<Record<string, MaterialInfo>>('POST', 'world/materials', { paths: [path] }).catch(() => ({}) as Record<string, MaterialInfo>)
+      if (infos[path]) return buildMaterial(infos[path], this.textures)
+      this.miss(path, 'notFound')
+    }
+    return new THREE.MeshStandardMaterial({ color: 0x808080, roughness: 0.6 })
   }
 
   /** A component's OverrideMaterials replace the mesh's own per slot (light cards are basic Planes set this way). */
@@ -618,6 +654,11 @@ export class SequencePlayer {
     const transform = at(actor.transform, time) ?? lastEnded(actor.transform, time) ?? actor.transform[0]
     if (transform) applyTransform(this.read(transform), time, object)
     if (b.level && b.actor && /\/SeqRes\//i.test(b.level)) this.shotActors.set(`${levelKey(b.level)}|${b.actor.toLowerCase()}`, object)
+    if (actor.geo) {
+      // Without a playback section the cache runs from its shot's start, as the component plays by itself.
+      const play = at(actor.geocache, time) ?? lastEnded(actor.geocache, time)
+      actor.geo.setTime(play ? (time - play.start) * (play.playRate || 1) + (play.startOffset ?? 0) : time - level.sequence.start)
+    }
     if (actor.vfxPath) {
       const vfxSec = actor.vfx.length ? at(actor.vfx, time) : null
       const spawnActive = actor.vfx.length === 0 || !!vfxSec
@@ -740,7 +781,7 @@ export class SequencePlayer {
     this.releaseAll()
     const disposeVfx = (lv?: Level) => {
       if (!lv) return
-      for (const a of lv.actors.values()) a.vfxGroup?.dispose()
+      for (const a of lv.actors.values()) { a.vfxGroup?.dispose(); a.geo?.dispose() }
       for (const s of lv.shots) disposeVfx(s.level ?? undefined)
     }
     disposeVfx(this.root)

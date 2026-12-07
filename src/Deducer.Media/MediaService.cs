@@ -151,7 +151,7 @@ public sealed class MediaService
         MediaPage<SequenceItem>.Of(_index.Sequences.Where(s => Matches(s.Path, q)), offset, limit);
 
     /// <summary><c>GET sequence</c>: JSON bytes.</summary>
-    public byte[] Sequence(string path) => _cache.GetOrAdd("sequence-v12", Canonical(path),
+    public byte[] Sequence(string path) => _cache.GetOrAdd("sequence-v13", Canonical(path),
         () => WithGate(_seqGate, () => System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(ReadSequence(path), Container.Json)));
 
     private SequenceInfo SequenceMetadata(string path) =>
@@ -386,6 +386,8 @@ public sealed class MediaService
     private MapLightReader? _lights;
     /// <summary>Point, spot and rect lights placed in a level.</summary>
     public MapLighting ReadMapLights(string path) => (_lights ??= new MapLightReader(_packages)).Read(Canonical(path));
+    /// <summary>Every frame of a geometry cache, decoded; see <see cref="GeometryCacheReader"/>.</summary>
+    public byte[] GeometryCache(string path) => _cache.GetOrAdd("geocache-v1", Canonical(path), () => WithGate(_convertGate, () => GeometryCacheReader.Convert(_packages, Canonical(path))));
     /// <summary>A reflection source as an HDR equirectangular map; see <see cref="ReflectionCube"/>.</summary>
     public byte[] ReflectionMap(string path, float[] tint, float angle, bool blackBelow) =>
         ReflectionCube.Equirect(_packages.Load(Canonical(path)).GetExports().OfType<CUE4Parse.UE4.Assets.Exports.Texture.UTextureCube>().FirstOrDefault()
