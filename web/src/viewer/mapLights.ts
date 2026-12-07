@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import { get, getBinary, type WorldOverview } from '@/lib/api'
 import { levelKey } from './world'
+import type { PostSettings } from './grade'
 
 /** `GET world/lights`: the lights a level places (see `MapLightReader`). */
 export interface MapLightJson {
@@ -40,6 +41,7 @@ export interface MapLightingJson {
   /** The characters' key light a shot sets; see `MapMainLight`. */
   /** EV100 of a manual-exposure volume, bounded or not (a shot's own exposure). */
   manualEv100?: number | null
+  post?: PostSettings | null
   mainLight?: { intensity: number; color: [number, number, number]; direction: [number, number, number] } | null
 }
 
@@ -81,7 +83,7 @@ export function markCharacterMaterial(material: THREE.Material) {
 
 interface Placed extends MapLightJson { level: string; world: THREE.Vector3; aim: THREE.Vector3 }
 /** A shot's own light level and the root time range it is loaded in. */
-interface ShotLights { start: number; end: number; level: string; lights: Placed[]; main: MapLightingJson['mainLight']; ev: number | null; reflections: Reflection[] }
+interface ShotLights { start: number; end: number; level: string; lights: Placed[]; main: MapLightingJson['mainLight']; ev: number | null; reflections: Reflection[]; post: PostSettings | null }
 interface Reflection { shape: MapReflectionJson['shape']; centre: THREE.Vector3; extent: THREE.Vector3; volume: number; texture: THREE.DataTexture }
 
 /** `ReflectionCube.Width`/`Height`: RGBA half floats, which three.js turns into its PMREM cube itself. */
@@ -146,6 +148,8 @@ export class MapLightRig {
   exposure: number | null = null
   /** Exposure now: the active shot's own when it sets one, else the map's (`exposure`). Set by `update`. */
   exposureNow: number | null = null
+  /** The active shot's bloom, vignette and overlays. Set by `update`. */
+  postNow: PostSettings | null = null
   /** Tuning against the game's own frames: one factor per falloff kind, and for the sky. */
   scale = { exponent: 1, squared: 1, sky: 1, sun: 1, main: 1 }
   /** What shiny surfaces reflect where the camera looks; null when the map has no authored cubemap. Set by `update`. */
@@ -195,10 +199,10 @@ export class MapLightRig {
       const lights = (data?.lights ?? []).filter((l) => l.intensity > 0 && l.kind !== 'directional' && l.affects !== 'none')
         .map((l): Placed => ({ ...l, level, world: new THREE.Vector3(...l.position), aim: new THREE.Vector3(...l.direction).normalize() }))
       const reflections = await reflectionsOf(data?.reflections, new THREE.Matrix4())
-      return { start: s.start, end: s.end, level, lights, reflections, main: data?.mainLight ?? null, ev: data?.manualEv100 ?? null }
+      return { start: s.start, end: s.end, level, lights, reflections, main: data?.mainLight ?? null, ev: data?.manualEv100 ?? null, post: data?.post ?? null }
     }))
     if (token !== this.shotToken || signal?.aborted) return
-    this.shots = found.filter((s) => s.lights.length || s.main || s.ev != null || s.reflections.length)
+    this.shots = found.filter((s) => s.lights.length || s.main || s.ev != null || s.reflections.length || s.post)
     this.lastPos.set(Infinity, 0, 0)
   }
 
@@ -277,6 +281,7 @@ export class MapLightRig {
     // Unreal: exposure = 1 / (1.2 · 2^EV100).
     const ev = shot.find((s) => s.ev != null)?.ev
     this.exposureNow = ev != null ? 1 / (1.2 * 2 ** ev) : this.exposure
+    this.postNow = shot.find((s) => s.post)?.post ?? null
     let moving = false
     const shotLights: Placed[] = []
     for (const s of shot) for (const l of s.lights) {

@@ -19,6 +19,9 @@ function readLayout(layout: string | null) {
   return { occlusion: find(/[oa]/), roughness: find(/r/), smoothness: find(/s/), metallic: find(/m/) }
 }
 
+/** Stencil value of eye pixels. */
+const eyeStencil = 1
+
 export async function buildMaterial(info: MaterialInfo, textures: TextureStore): Promise<THREE.Material> {
   const [r, g, b, alpha] = info.color ?? [1, 1, 1, 1]
   const blend = (info.blend ?? 'opaque').toLowerCase()
@@ -107,9 +110,12 @@ export async function buildMaterial(info: MaterialInfo, textures: TextureStore):
     material.depthWrite = false
     material.side = THREE.DoubleSide
   } else if (profile === 'frontHair') {
-    // MIT_NewHair_FrontHair: the bangs' alpha fades to 0 toward the tips, and FrontHairOpacity is how much of a tip
-    // still covers what is behind it (eyes and brows show through, the anime look). Cutting at the mask's 0.333
-    // removed the lower half of every bang; blend instead, never below FrontHairOpacity (shader below).
+    // MIT_NewHair_FrontHair: the bangs are solid, except over the eyes, which show through where their alpha fades
+    // (down to FrontHairOpacity). The eyes mark the stencil; this material draws everywhere else, and the copy made
+    // below draws the marked pixels see-through. Both are in the transparent list so the eyes are drawn first.
+    material.stencilWrite = true
+    material.stencilRef = eyeStencil
+    material.stencilFunc = THREE.NotEqualStencilFunc
     material.transparent = true
     material.depthWrite = true
     material.side = THREE.DoubleSide
@@ -365,6 +371,26 @@ export async function buildMaterial(info: MaterialInfo, textures: TextureStore):
   }
 
   material.customProgramCacheKey = () => `deducer-${sheen ? (sheen.matcap ? (sheen.metal ? 'matcapmetal' : 'matcap') : 'rim') : ''}${cameraFade > 0 ? 'fade' : ''}-${profile}-${JSON.stringify(layout)}-${hasAnimUv ? 1 : 0}-${emissiveMask ? 1 : 0}-${fr[0] > 0 ? 1 : 0}-${hasCharShader ? 1 : 0}-${baseArray ? 'arr' : ''}${normalArray ? 'n' : ''}${ormArray ? 'o' : ''}`
+  if (profile === 'characterEye') {
+    // Marks the eyes for the bangs in front of them (above).
+    material.stencilWrite = true
+    material.stencilRef = eyeStencil
+    material.stencilZPass = THREE.ReplaceStencilOp
+  }
+  if (profile === 'frontHair') {
+    const compile = material.onBeforeCompile, key = material.customProgramCacheKey
+    const through = material.clone()
+    through.stencilFunc = THREE.EqualStencilFunc
+    // One program for both: only the least opacity differs.
+    for (const [m, least] of [[material, 1], [through, frontAlpha]] as const) {
+      m.onBeforeCompile = (shader, renderer) => {
+        compile.call(m, shader, renderer)
+        shader.uniforms.uFrontHairOpacity = { value: least }
+      }
+      m.customProgramCacheKey = key
+    }
+    material.userData.seeThrough = through
+  }
   return material
 }
 

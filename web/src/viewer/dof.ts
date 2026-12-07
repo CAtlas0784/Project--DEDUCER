@@ -24,7 +24,10 @@ export class DofPass extends Pass {
     this.scene = scene
     this.camera = camera
     this.needsSwap = false
-    this.target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4, depthTexture: new THREE.DepthTexture(1, 1) })
+    // Depth for the blur, stencil for the bangs over the eyes.
+    const depth = new THREE.DepthTexture(1, 1, THREE.UnsignedInt248Type)
+    depth.format = THREE.DepthStencilFormat
+    this.target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4, stencilBuffer: true, depthTexture: depth })
     this.material = new THREE.ShaderMaterial({
       uniforms: {
         tColor: { value: this.target.texture }, tDepth: { value: this.target.depthTexture },

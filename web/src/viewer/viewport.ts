@@ -7,6 +7,7 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js'
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js'
 import { DofPass, type Lens } from './dof'
+import { GradePass, type PostSettings } from './grade'
 import type { Character } from './character'
 import { Navigator } from './navigator'
 
@@ -25,6 +26,9 @@ const presets: Record<Lighting, { env: number; key: number; fill: number; rim: n
 }
 
 /** Scene, camera and helpers; pages drive it through `onFrame`. */
+// Strength of this viewer's bloom per unit of the game's `BloomIntensity` (4 to 10 in cutscenes).
+const shotBloomScale = 0.005
+
 export class Viewport {
   readonly renderer: THREE.WebGLRenderer
   readonly scene = new THREE.Scene()
@@ -66,13 +70,14 @@ export class Viewport {
   private renderPass: RenderPass | null = null
   private bloomPass: UnrealBloomPass | null = null
   private dofPass: DofPass | null = null
+  private gradePass: GradePass | null = null
   private bloomThreshold = 1.45
   private bloomStrength = 0.36
   private bloomRadius = 0.35
 
   constructor(host: HTMLElement) {
     this.host = host
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' })
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, stencil: true, powerPreference: 'high-performance' })
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping
     this.renderer.toneMappingExposure = 0.88
@@ -187,6 +192,7 @@ export class Viewport {
     const target = new THREE.WebGLRenderTarget(Math.max(1, Math.floor(w * pr)), Math.max(1, Math.floor(h * pr)), {
       type: THREE.HalfFloatType,
       samples: 4,
+      stencilBuffer: true,
     })
     const composer = new EffectComposer(this.renderer, target)
     composer.setPixelRatio(pr)
@@ -200,6 +206,8 @@ export class Viewport {
     this.dofPass = dofPass
     composer.addPass(bloomPass)
     composer.addPass(outputPass)
+    this.gradePass = new GradePass(this.renderer)
+    composer.addPass(this.gradePass)
     this.composer = composer
     this.renderPass = renderPass
     this.bloomPass = bloomPass
@@ -233,13 +241,22 @@ export class Viewport {
       camera.updateProjectionMatrix()
     }
     const lens = camera.userData.lens as Lens | null | undefined
-    if (lens) this.ensureComposer()
-    if ((lens || this.bloomEnabled) && this.composer && this.renderPass && this.dofPass && this.bloomPass) {
+    const post = camera.userData.post as PostSettings | null | undefined
+    if (lens || post) this.ensureComposer()
+    if ((lens || post || this.bloomEnabled) && this.composer && this.renderPass && this.dofPass && this.bloomPass && this.gradePass) {
       this.renderPass.camera = camera
       this.renderPass.enabled = !lens
       this.dofPass.enabled = Boolean(lens)
       if (lens) this.dofPass.set(camera, lens)
-      this.bloomPass.enabled = this.bloomEnabled
+      // The toggle's own bloom wins; else the shot's, scaled to this pass (Unreal's is a different bloom) and
+      // with the threshold above screen white whatever the exposure.
+      const shotBloom = post?.bloom ?? 0
+      this.bloomPass.enabled = this.bloomEnabled || shotBloom > 0
+      this.bloomPass.strength = this.bloomEnabled ? this.bloomStrength : shotBloom * shotBloomScale
+      this.bloomPass.radius = this.bloomEnabled ? this.bloomRadius : 0.45
+      this.bloomPass.threshold = this.bloomEnabled ? this.bloomThreshold : 1.5 / this.renderer.toneMappingExposure
+      this.gradePass.enabled = Boolean(post)
+      if (post) this.gradePass.set(post, camera.aspect)
       this.composer.render()
     } else {
       this.renderer.render(this.scene, camera)
@@ -393,6 +410,7 @@ export class Viewport {
     this.environment.dispose()
     this.bloomPass?.dispose()
     this.dofPass?.dispose()
+    this.gradePass?.dispose()
     this.composer?.dispose()
     this.timer.dispose()
     this.renderer.dispose()

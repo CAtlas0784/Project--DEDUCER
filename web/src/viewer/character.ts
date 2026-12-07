@@ -114,13 +114,18 @@ export class Character {
       signal.throwIfAborted()
     }
     // The game lights character ("limited") materials with their own face and rim lights.
-    for (const mats of allMaterials) for (const m of mats) markCharacterMaterial(m)
+    for (const mats of allMaterials) for (const m of mats) {
+      markCharacterMaterial(m)
+      if (m.userData.seeThrough) markCharacterMaterial(m.userData.seeThrough as THREE.Material)
+    }
     for (let idx = 0; idx < loaded.length; idx++) {
       const p = loaded[idx], { json } = p.file, materials = allMaterials[idx]
       const morphs = (json.morphs ?? []).map(({ name, group }) => ({ name, group }))
+      // The bangs' see-through copies go after the file's own materials; `geometry` draws their sections twice.
+      const through = materials.flatMap((m) => (m.userData.seeThrough ? [m.userData.seeThrough as THREE.Material] : []))
       const part: LoadedPart = {
         path: p.path, role: p.role, name: json.name, visible: p.defaultVisible ?? true, lod: -1, json, file: p.file, bounds: json.bounds, mesh: null, group: new THREE.Group(),
-        materials: materials.length ? materials : [new THREE.MeshStandardMaterial()],
+        materials: materials.length ? [...materials, ...through] : [new THREE.MeshStandardMaterial()],
         lods: json.lods.map((l) => ({ vertices: l.vertexCount, triangles: l.index.count / 3 })),
         slots: json.materials.flatMap((m, index) => (json.lods.some((l) => l.sections.some((s) => s.material === index && s.count)) ? [{ index, name: m.name, visible: true }] : [])),
         morphs,
@@ -245,7 +250,12 @@ export class Character {
     set('skinWeight', lod.skinWeight, 4)
     const indices = file.array(lod.index)
     geometry.setIndex(new THREE.BufferAttribute(detachBuffer ? indices.slice() : indices, 1))
-    for (const s of lod.sections) geometry.addGroup(s.first, s.count, Math.max(0, Math.min(s.material, p.materials.length - 1)))
+    for (const s of lod.sections) {
+      const index = Math.max(0, Math.min(s.material, p.materials.length - 1))
+      geometry.addGroup(s.first, s.count, index)
+      const through = p.materials[index].userData.seeThrough as THREE.Material | undefined
+      if (through) geometry.addGroup(s.first, s.count, p.materials.indexOf(through))
+    }
     if (!lod.normal) geometry.computeVertexNormals()
     if (index === 0 && json.morphs?.length) {
       geometry.morphTargetsRelative = true
@@ -332,7 +342,11 @@ export class Character {
     const { hidden } = this.edits
     for (const p of this.parts) {
       p.visible = p.group.visible = !hidden.has(p.path)
-      for (const s of p.slots) s.visible = p.materials[s.index].visible = !hidden.has(`${p.path}|${s.index}`)
+      for (const s of p.slots) {
+        s.visible = p.materials[s.index].visible = !hidden.has(`${p.path}|${s.index}`)
+        const through = p.materials[s.index].userData.seeThrough as THREE.Material | undefined
+        if (through) through.visible = s.visible
+      }
     }
   }
   setHidden(key: string, hidden: boolean) {

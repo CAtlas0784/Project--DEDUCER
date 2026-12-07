@@ -397,6 +397,8 @@ export default function Timeline({ params }: PageProps) {
             if (rig.exposureNow != null) v.renderer.toneMappingExposure = rig.exposureNow
             v.setReflection(rig.reflection)
           }
+          // Bloom, vignette and overlays belong to the game camera's picture.
+          if (camera !== v.camera) camera.userData.post = rig?.group.parent ? rig.postNow : null
           envStreamerRef.current?.driveActorVisibility(p.mapActorShown, p.possessedNow)
           return camera
         }
