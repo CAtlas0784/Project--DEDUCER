@@ -9,7 +9,9 @@ export type VmExternal = {
   lut?: number[] | null; lutChannels?: number; lutMinTime?: number; lutMaxTime?: number
   subImageSize?: number[] | null; subImageBlend?: boolean; values?: number[] | null
 }
+export type VmInstanceParam = { name: string; floatStart: number; floats: number; intStart: number; ints: number }
 export type VmScript = {
+  instanceParams?: VmInstanceParam[]
   usage: string; code: number[]; temps: number; engineBytes: number; paramSize: number
   paramData: string; literals: string; params: VmParam[]; attributes: VmAttribute[]; externals: VmExternal[]
 }
@@ -132,6 +134,8 @@ export type RunOptions = {
   rng: Rng
   externals: VmExternal[]
   external: ExternalCall
+  /** Data set 1 of the system scripts: what the engine knows about this instance (`inputdata 1 …`). */
+  instance?: { floats: Float32Array[]; ints: Int32Array[] }
   /** Unique IDs handed out by acquire_id, carried between runs. */
   nextId: { value: number }
 }
@@ -165,12 +169,12 @@ export function runScript(program: Instr[], temps: number, o: RunOptions) {
       case OP.enter_stat_scope: case OP.exit_stat_scope: case OP.update_id: continue
       case OP.exec_index: { const d = regI[args[0]]; for (let i = 0; i < count; i++) d[i] = i; continue }
       case OP.inputdata_float: case OP.inputdata_noadvance_float: case OP.inputdata_half: case OP.inputdata_noadvance_half: {
-        const src = o.input?.floats[args[1]], d = regF[args[2]], adv = op === OP.inputdata_float || op === OP.inputdata_half
+        const src = (args[0] === 0 ? o.input : o.instance)?.floats[args[1]], d = regF[args[2]], adv = op === OP.inputdata_float || op === OP.inputdata_half
         for (let i = 0; i < count; i++) d[i] = src ? src[adv ? i : 0] : 0
         continue
       }
       case OP.inputdata_int32: case OP.inputdata_noadvance_int32: {
-        const src = o.input?.ints[args[1]], d = regI[args[2]], adv = op === OP.inputdata_int32
+        const src = (args[0] === 0 ? o.input : o.instance)?.ints[args[1]], d = regI[args[2]], adv = op === OP.inputdata_int32
         for (let i = 0; i < count; i++) d[i] = src ? src[adv ? i : 0] : 0
         continue
       }

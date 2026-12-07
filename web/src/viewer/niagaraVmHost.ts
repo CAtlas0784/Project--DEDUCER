@@ -31,7 +31,7 @@ function cloneState(s: State): State {
 }
 
 /** Values the game fills in by name; anything not listed reads as zero and is reported. */
-type Context = { time: number; dt: number; systemAge: number; system?: DataSet | null; emitter?: { name: string; state: EmitterState; numParticles: number; seed: number }; spawn?: { count: number; startDt: number; interval: number; group: number } }
+type Context = { emitters?: EmitterState[];  time: number; dt: number; systemAge: number; system?: DataSet | null; emitter?: { name: string; state: EmitterState; numParticles: number; seed: number }; spawn?: { count: number; startDt: number; interval: number; group: number } }
 
 const IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
 
@@ -118,7 +118,7 @@ export class VmSystemSim {
     const dt = VM_STEP
     const time = s.step * dt
     const rng = s.emitters[0]?.rng ?? new Rng(1)
-    const ctx: Context = { time, dt, systemAge: time }
+    const ctx: Context = { time, dt, systemAge: time, emitters: s.emitters }
 
     // System: spawn on the first tick, then update every tick (including the first, like Unreal).
     if (!s.system && this.sysSpawn) s.system = this.runSystem(this.sysSpawn, null, ctx, rng)
@@ -189,10 +189,40 @@ export class VmSystemSim {
   private runSystem(p: Prepared, input: DataSet | null, ctx: Context, rng: Rng): DataSet {
     const out = new DataSet(p.layout, 1)
     runScript(p.code, p.script.temps, {
-      constants: this.constants(p, ctx), input, output: out, count: 1, rng, externals: p.script.externals,
+      constants: this.constants(p, ctx), input, instance: this.instanceData(p, ctx), output: out, count: 1, rng, externals: p.script.externals,
       external: (fn, ins, insI, outs, count) => this.external(fn, ins, insI, outs, count), nextId: { value: 0 },
     })
     return out
+  }
+
+  private instanceData(p: Prepared, ctx: Context) {
+    const params = p.script.instanceParams ?? []
+    const floats: Float32Array[] = [], ints: Int32Array[] = []
+    for (const param of params) {
+      const v = this.instanceValue(param.name, ctx)
+      if (!v) this.unknownParams.add(param.name)
+      for (let k = 0; k < param.floats; k++) floats[param.floatStart + k] = Float32Array.of(v?.[k] ?? 0)
+      for (let k = 0; k < param.ints; k++) ints[param.intStart + k] = Int32Array.of(v?.[k] ?? 0)
+    }
+    return { floats, ints }
+  }
+
+  private instanceValue(name: string, ctx: Context): number[] | null {
+    const per = /^Engine\.(.+)\.(NumParticles|SpawnCountScale|TotalSpawnedParticles|InstanceSeed)$/.exec(name)
+    if (per) {
+      const index = this.emitters.findIndex((e) => e.data.name === per[1])
+      const es = index >= 0 ? ctx.emitters?.[index] : undefined
+      if (per[2] === 'SpawnCountScale') return [1]
+      if (per[2] === 'NumParticles') return [es ? (this.emitters[index].kernel ? es.gpu.length : es.particles?.count ?? 0) : 0]
+      if (per[2] === 'TotalSpawnedParticles') return [es?.totalSpawned ?? 0]
+      return [index >= 0 ? this.emitters[index].data.randomSeed : 0]
+    }
+    switch (name) {
+      case 'Engine.Owner.ExecutionState': return [0] // active
+      case 'Engine.Owner.LODDistanceFraction': return [0] // nearest
+      case 'Engine.System.RandomSeed': return [0]
+    }
+    return this.valueOf(name, ctx)
   }
 
   private runParticles(p: Prepared, input: DataSet | null, output: DataSet, count: number, ctx: Context, es: EmitterState) {
@@ -349,10 +379,9 @@ export function gpuSamples(particles: GpuParticle[]): import('./vfxSim').Particl
     spawnIndex: p.id, age: p.age, lifetime: p.life, normalizedAge: p.age / p.life,
     px: p.p[0] / 100, py: p.p[2] / 100, pz: p.p[1] / 100,
     vx: p.v[0] / 100, vy: p.v[2] / 100, vz: p.v[1] / 100,
-    sx: p.size / 100, sy: p.size / 100, sz: 1,
-    // The colour is the initial one times the particle's own gain.
-    r: p.color[0] * p.r[0], g: p.color[1] * p.r[0], b: p.color[2] * p.r[0], a: p.color[3] * p.r[1],
-    subImage: 0, rotDeg: 0, rxDeg: 0, ryDeg: 0, rzDeg: 0, d0: 0, d1: 0, d2: 0, d3: 0,
+    sx: p.size[0] / 100, sy: p.size[1] / 100, sz: 1,
+    r: p.color[0], g: p.color[1], b: p.color[2], a: p.color[3],
+    subImage: p.frame, rotDeg: p.rot, rxDeg: 0, ryDeg: 0, rzDeg: 0, d0: 0, d1: 0, d2: 0, d3: 0,
   }))
 }
 

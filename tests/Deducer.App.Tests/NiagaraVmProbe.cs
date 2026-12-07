@@ -253,6 +253,13 @@ public class NiagaraVmProbe
                     var kinds = Enumerable.Range(0, (int)entry.NumShaders).Select(k => hit.Io.ShaderEntries[hit.Io.ShaderIndices[entry.ShaderIndicesOffset + k]].Frequency.ToString());
                     sb.AppendLine($"@{o} {Convert.ToHexString(raw, o, 20)} {hit.Archive} shaders={entry.NumShaders} {string.Join(",", kinds)}");
                 }
+            // the export each hit sits in
+            if (pkgs.Load(path[11..]) is CUE4Parse.UE4.Assets.IoPackage iop)
+            {
+                var all = pkgs.Load(path[11..]).GetExports().ToArray();
+                for (var i = 0; i < iop.ExportMap.Length; i++)
+                    sb.AppendLine($"export {i} {iop.Summary.TotalHeaderSize + (long)iop.ExportMap[i].CookedSerialOffset} {iop.ExportMap[i].CookedSerialSize} {all[i].GetPathName()}");
+            }
             // also write every shader of the SM6 hits beside the report
             var readers = lib.Provider.MountedVfs.OfType<CUE4Parse.UE4.IO.IoStoreReader>().ToArray();
             var n = 0;
@@ -375,7 +382,7 @@ public class NiagaraVmProbe
         {
             // exportjson:<package>|<export type>: the JSON CUE4Parse writes for those exports.
             var (pkgPath, type) = (path[11..].Split('|')[0], path[11..].Split('|')[1]);
-            foreach (var e in pkgs.Load(pkgPath).GetExports().Where(x => x.ExportType == type).Take(8))
+            foreach (var e in pkgs.Load(pkgPath).GetExports().Where(x => x.ExportType == type).Take(type.StartsWith("Niagara") ? int.MaxValue : 8))
                 sb.AppendLine(Newtonsoft.Json.JsonConvert.SerializeObject(e, Newtonsoft.Json.Formatting.Indented));
             File.WriteAllText(outFile, sb.ToString());
             return;

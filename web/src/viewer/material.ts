@@ -790,7 +790,8 @@ export async function buildParticleMaterial(
           float width = 1.0 / max(1.0, uDissolveEdgeSharpness);
           float dissMask = smoothstep(thresh - width, thresh + width, dissTex);
           float edgeBand = smoothstep(thresh - width, thresh, dissTex) * (1.0 - smoothstep(thresh, thresh + width, dissTex));
-          rgb += uDissolveEdgeColor * edgeBand * 0.65;
+          // No dissolve, no edge: at control 0 the band would otherwise tint every dark texel of the sheet.
+          if (thresh > 0.001) rgb += uDissolveEdgeColor * edgeBand * 0.65;
           alpha *= dissMask;
         }
 

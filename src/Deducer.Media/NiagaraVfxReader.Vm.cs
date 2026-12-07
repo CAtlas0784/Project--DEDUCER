@@ -24,8 +24,14 @@ public sealed record NiagaraVmExternal(string Function, string Owner, string Dat
 /// <param name="ParamData">The parameter store as cooked (for interpolated spawn: current then previous copy).</param>
 /// <param name="Literals">The script's literal constants; they follow the parameter store in the constant table.</param>
 public sealed record NiagaraVmScriptData(string Usage, int[] Code, int Temps, int EngineBytes, int ParamSize, byte[] ParamData, byte[] Literals,
-    NiagaraVmParam[] Params, NiagaraVmAttribute[] Attributes, NiagaraVmExternal[] Externals);
+    NiagaraVmParam[] Params, NiagaraVmAttribute[] Attributes, NiagaraVmExternal[] Externals)
+{
+    /// <summary>System scripts only: the layout of data set 1.</summary>
+    public NiagaraVmInstanceParam[] InstanceParams { get; init; } = [];
+}
 
+/// <summary>One variable of a system script's second input set, which the engine refills every tick.</summary>
+public sealed record NiagaraVmInstanceParam(string Name, int FloatStart, int Floats, int IntStart, int Ints);
 public sealed record NiagaraVmEmitterData(string Name, string SimTarget, bool LocalSpace, bool Deterministic, int RandomSeed,
     NiagaraVmScriptData? Spawn, NiagaraVmScriptData? Update, string[] Renderers);
 
@@ -76,8 +82,31 @@ public sealed partial class NiagaraVfxReader
             foreach (var o in uo.Properties)
                 if (Variable(o?.GenericValue) is { } v)
                     userParams.Add(new NiagaraVmParam(v.Name, v.Offset, v.Type, v.Lanes));
-        return new NiagaraVmProgramData(filePath, Script(ResolveScriptProp(primary, "SystemSpawnScript")), Script(ResolveScriptProp(primary, "SystemUpdateScript")),
+        var compiled = UnwrapStruct(PropVal(primary, "SystemCompiledData"));
+        var spawn = Script(ResolveScriptProp(primary, "SystemSpawnScript"));
+        var update = Script(ResolveScriptProp(primary, "SystemUpdateScript"));
+        return new NiagaraVmProgramData(filePath,
+            spawn == null ? null : spawn with { InstanceParams = InstanceParams(compiled, "SpawnInstanceParamsDataSetCompiledData") },
+            update == null ? null : update with { InstanceParams = InstanceParams(compiled, "UpdateInstanceParamsDataSetCompiledData") },
             [.. emitters], [.. userParams], Bytes(PropVal(exposed, "ParameterData")) ?? [], [.. warnings.Distinct()]);
+    }
+
+    private static NiagaraVmInstanceParam[] InstanceParams(FStructFallback? compiled, string name)
+    {
+        var set = UnwrapStruct(PropVal(compiled, name));
+        if (PropVal(set, "Variables") is not UScriptArray variables || PropVal(set, "VariableLayouts") is not UScriptArray layouts) return [];
+        var list = new List<NiagaraVmInstanceParam>();
+        for (var i = 0; i < Math.Min(variables.Properties.Count, layouts.Properties.Count); i++)
+        {
+            var layout = UnwrapStruct(layouts.Properties[i]?.GenericValue);
+            var info = UnwrapStruct(PropVal(layout, "LayoutInfo"));
+            int Number(FStructFallback? s, string key) => PropVal(s, key) is { } v ? Convert.ToInt32(v) : 0;
+            if (Variable(variables.Properties[i]?.GenericValue) is not { } variable) continue;
+            list.Add(new NiagaraVmInstanceParam(variable.Name,
+                Number(layout, "FloatComponentStart"), Number(info, "NumFloatComponents"),
+                Number(layout, "Int32ComponentStart"), Number(info, "NumInt32Components")));
+        }
+        return [.. list];
     }
 
     private static NiagaraVmScriptData? ReadVmScript(UObject script, List<string> warnings)
