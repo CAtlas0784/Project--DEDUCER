@@ -285,7 +285,11 @@ export default function Home() {
           <div className="font-semibold text-neutral-200">{t('เริ่มต้นใช้งานต่อ', 'Explore your game data')}</div>
           <div className="flex flex-wrap gap-2">
             <Button onClick={() => go('library')}>{t('เปิดคลังไฟล์ที่แตกแล้ว', 'Browse extracted library')}</Button>
-            <Button onClick={() => go('locked')}>{t('ค้นหาไฟล์ที่รู้ชื่อ (57,568+)', 'Search known locked paths')}</Button>
+            <Button onClick={() => go('locked')}>
+              {data.knownPathsTotal > 0
+                ? t(`ค้นหาไฟล์ที่รู้ชื่อ (${num(data.knownPathsTotal)})`, `Search known locked paths (${num(data.knownPathsTotal)})`)
+                : t('ค้นหาไฟล์ที่รู้ชื่อ', 'Search known locked paths')}
+            </Button>
             <Button onClick={() => go('models')}>{t('ดูโมเดล 3D', '3D Models')}</Button>
             <Button onClick={() => go('timeline')}>{t('เล่นไทม์ไลน์คัตซีน', 'Cutscene Timelines')}</Button>
             <Button onClick={() => go('tables')}>{t('อ่านตารางและข้อความ', 'Tables & Text')}</Button>

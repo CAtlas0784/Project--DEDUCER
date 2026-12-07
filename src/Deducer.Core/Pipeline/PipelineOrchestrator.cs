@@ -848,7 +848,7 @@ public sealed class PipelineOrchestrator : IDisposable
                                 return;
                             }
 
-                            var recheck = OutputVerifier.VerifyExisting(extractedRoot, resolvedFullPath, prev.Format);
+                            var recheck = OutputVerifier.VerifyExisting(extractedRoot, resolvedFullPath, prev.Format, prev.SizeBytes);
                             if (recheck.Success)
                             {
                                 var containerStem = string.IsNullOrEmpty(prev.SourceContainerPath) ? ExtractionService.SourceContainerStemOf(entry) : prev.SourceContainerPath;
@@ -1045,7 +1045,15 @@ public sealed class PipelineOrchestrator : IDisposable
                     checkpoint.ContainerKeyGuids[c.ContainerName] = c.KeyGuid;
             }
             if (_activeScope == ExtractScope.Full && !retryFailedOnly)
+            {
                 checkpoint.ExtractorVersion = ExtractionService.CurrentExtractorVersion;
+                foreach (var k in checkpoint.UnsupportedItems.Keys.Where(k => !nextLib.Files.ContainsKey(k)).ToArray())
+                    checkpoint.UnsupportedItems.Remove(k);
+                foreach (var k in checkpoint.SidecarItems.Keys.Where(k => !nextLib.Files.ContainsKey(k)).ToArray())
+                    checkpoint.SidecarItems.Remove(k);
+                foreach (var k in checkpoint.FailedItems.Keys.Where(k => !nextLib.Files.ContainsKey(k)).ToArray())
+                    checkpoint.FailedItems.Remove(k);
+            }
             checkpoint.LastCompletedStage = PipelineState.VERIFYING;
             checkpoint.UpdatedAt = DateTimeOffset.UtcNow;
             SaveCheckpoint(build, checkpoint);
@@ -1456,11 +1464,38 @@ public sealed class PipelineOrchestrator : IDisposable
                 }
 
                 if (loaded != null && string.Equals(loaded.Build, build, StringComparison.OrdinalIgnoreCase))
+                {
+                    NormalizeCheckpointDictionaries(loaded);
                     return loaded;
+                }
             }
             catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException or InvalidDataException) { }
         }
         return new PipelineCheckpoint { Build = build, GameDir = gameDir, Scope = scope };
+    }
+
+    private static void NormalizeCheckpointDictionaries(PipelineCheckpoint cp)
+    {
+        cp.ContainerFingerprints = new Dictionary<string, string>(cp.ContainerFingerprints ?? [], StringComparer.OrdinalIgnoreCase);
+        cp.ContainerKeyGuids = new Dictionary<string, string>(cp.ContainerKeyGuids ?? [], StringComparer.OrdinalIgnoreCase);
+        cp.ExtractedItems = new Dictionary<string, ExtractedAssetRecord>(cp.ExtractedItems ?? [], StringComparer.OrdinalIgnoreCase);
+        cp.SidecarItems = new Dictionary<string, LinkedSidecarItem>(cp.SidecarItems ?? [], StringComparer.OrdinalIgnoreCase);
+        cp.FailedItems = new Dictionary<string, FailedExtractionItem>(cp.FailedItems ?? [], StringComparer.OrdinalIgnoreCase);
+        cp.UnsupportedItems = new Dictionary<string, UnsupportedExtractionItem>(cp.UnsupportedItems ?? [], StringComparer.OrdinalIgnoreCase);
+
+        foreach (var k in cp.ExtractedItems.Keys)
+        {
+            cp.SidecarItems.Remove(k);
+            cp.FailedItems.Remove(k);
+            cp.UnsupportedItems.Remove(k);
+        }
+        foreach (var k in cp.SidecarItems.Keys)
+        {
+            cp.FailedItems.Remove(k);
+            cp.UnsupportedItems.Remove(k);
+        }
+        foreach (var k in cp.FailedItems.Keys)
+            cp.UnsupportedItems.Remove(k);
     }
 
     private void SaveCheckpointSafely()
@@ -1738,8 +1773,8 @@ public sealed class PipelineOrchestrator : IDisposable
         var extractedTotal = checkpoint.ExtractedItems.Count;
         var verifiedTotal = checkpoint.ExtractedItems.Values.Count(e => e.Status == AssetAvailabilityStatus.EXTRACTED_VERIFIED);
         var unverified = Math.Max(0, extractedTotal - verifiedTotal);
-        var failedTotal = checkpoint.FailedItems.Count;
-        var unsupportedTotal = checkpoint.UnsupportedItems.Count;
+        var failedTotal = mountedFailed;
+        var unsupportedTotal = mountedUnsupported;
         var derivedTotal = Math.Max(0, extractedTotal - mountedExtracted);
         var derivedNote = derivedTotal > 0 ? $" + {derivedTotal:N0} derived artifact(s) e.g. Protocol/cmd_id.json = {extractedTotal:N0} total extracted" : "";
         var note = $"Mounted {library.Sorted.Count:N0} unique virtual files across {scan.Summary.ReadableContainers} unlocked containers ({rawCopies:N0} raw VFS entries minus {dupOverrides:N0} patch overrides). Exact partition: {mountedExtracted:N0} mounted extracted + {mountedSidecars:N0} parent-linked sidecars + {mountedUnsupported:N0} unsupported/on-demand ({onDemandPreviewable:N0} viewable + {genuineUnsupported:N0} no-parser) + {mountedFailed:N0} failed + {mountedPending:N0} pending = {mountedExtracted + mountedSidecars + mountedUnsupported + mountedFailed + mountedPending:N0}{derivedNote}. Core (.data + .proto): {eligibleCore:N0}. TSV index ({indexedTotal:N0} name-only rows) covers {indexedLocked:N0} locked + {indexedReadable:N0} readable paths separately.";
