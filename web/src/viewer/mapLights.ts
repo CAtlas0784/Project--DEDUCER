@@ -39,7 +39,10 @@ export interface MapReflectionJson {
   tint: [number, number, number]
   angle: number
 }
+export interface MapFogJson { density: number; falloff: number; height: number; start: number; maxOpacity: number; cutoff: number; color: [number, number, number] }
+
 export interface MapLightingJson {
+  fog?: MapFogJson | null
   reflections?: MapReflectionJson[] | null
   lights: MapLightJson[]
   sky: { sh: number[]; intensity: number; color: [number, number, number]; source: string | null } | null
@@ -182,6 +185,9 @@ export class MapLightRig {
   private grades: { level: string; priority: number; box: THREE.Box3 | null; blend: number; values: Grade }[] = []
   /** The colour grading at the camera, null where no volume grades. Set by `update`. */
   gradeNow: Grade | null = null
+  private fogs: { level: string; fog: MapFogJson }[] = []
+  /** The height fog of the levels shown. Set by `update`. */
+  fogNow: MapFogJson | null = null
 
   private lights: Placed[] = []
   private shots: ShotLights[] = []
@@ -257,6 +263,7 @@ export class MapLightRig {
     this.reflection = null
     this.effects = []
     this.grades = []
+    this.fogs = []
     const levels: { path: string; matrix: THREE.Matrix4 }[] = [{ path: mapPath, matrix: new THREE.Matrix4() }]
     for (const s of overview.streamingLevels) {
       if (s.state !== 'readable' || !s.packagePath) continue
@@ -275,6 +282,7 @@ export class MapLightRig {
         if (l.kind === 'directional') { this.sunSource ??= placed; continue }
         this.lights.push(placed)
       }
+      if (data.fog) this.fogs.push({ level, fog: { ...data.fog, height: new THREE.Vector3(0, data.fog.height, 0).applyMatrix4(lv.matrix).y } })
       for (const g of data.grades ?? []) {
         const box = g.min && g.max ? new THREE.Box3(new THREE.Vector3(...g.min), new THREE.Vector3(...g.max)).applyMatrix4(lv.matrix) : null
         this.grades.push({ level, priority: g.priority, box, blend: g.blendRadius, values: g.values })
@@ -362,6 +370,7 @@ export class MapLightRig {
     }
     const off = [...levelsOff].sort().join(',') + '#' + [...hiddenActors].sort().join(',') + '#' + shot.map((s) => s.level).join(',')
     this.gradeNow = this.gradeAt(pos, levelsOff)
+    this.fogNow = this.fogs.find((f) => !levelsOff.has(f.level))?.fog ?? null
     // Also for meshes streamed while paused.
     this.aimShadows(pos.clone().addScaledVector(dir, 4))
     if (this.frames++ % 30 === 0) this.enrol()

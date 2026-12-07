@@ -35,7 +35,17 @@ public sealed record MapLighting(IReadOnlyList<MapLight> Lights, MapSky? Sky, fl
     IReadOnlyList<MapReflection>? Reflections = null, MapPost? Post = null, IReadOnlyList<MapEffect>? Effects = null,
     /// <summary>The actors whose keys set the manual exposure and the main light.</summary>
     string? ManualActor = null, string? MainActor = null,
-    IReadOnlyList<MapGrade>? Grades = null);
+    IReadOnlyList<MapGrade>? Grades = null, MapFog? Fog = null);
+
+/// <summary>
+/// The level's exponential height fog, as Unreal integrates it, in metres of the level's space. Silver Palace's own
+/// second fog and aerial-perspective settings are not part of it: only its shaders say what they do.
+/// </summary>
+/// <param name="Density">Unreal's <c>FogDensity / 1000</c> per centimetre, here per metre.</param>
+/// <param name="Falloff">Likewise <c>FogHeightFalloff</c>.</param>
+/// <param name="Height">Height of the fog component.</param>
+/// <param name="Color">Linear inscattering luminance.</param>
+public sealed record MapFog(float Density, float Falloff, float Height, float Start, float MaxOpacity, float Cutoff, float[] Color);
 
 /// <summary>
 /// The colour grading a post-process volume overrides: white balance, Unreal's colour correction and film curve.
@@ -92,8 +102,14 @@ public sealed class MapLightReader(Packages packages)
         var effects = new List<MapEffect>();
         string? manualActor = null, mainActor = null;
         var grades = new List<MapGrade>();
+        MapFog? fog = null;
         foreach (var e in exports)
         {
+            if (e.ExportType == "ExponentialHeightFogComponent")
+            {
+                if (Bool(e, "bVisible", templates) != false) fog ??= Fog(e, byPath, templates);
+                continue;
+            }
             if (e.ExportType == "SkyLightComponent")
             {
                 sky ??= Sky(e, templates);
@@ -162,8 +178,19 @@ public sealed class MapLightReader(Packages packages)
                     _ => "both",
                 }, unit, warmth));
         }
-        return new MapLighting(lights, sky, exposure, main, manual, reflections, post?.Post, effects, manualActor, mainActor, grades);
+        return new MapLighting(lights, sky, exposure, main, manual, reflections, post?.Post, effects, manualActor, mainActor, grades, fog);
     }
+
+    // The defaults are the component's own (HeightFogComponent.cpp).
+    private static MapFog Fog(UObject e, Dictionary<string, UObject> byPath, Dictionary<string, UObject?> templates) => new(
+        (Float(e, "FogDensity", templates) ?? 0.02f) / 10f,
+        (Float(e, "FogHeightFalloff", templates) ?? 0.2f) / 10f,
+        Coord.Position(WorldTransform(e, byPath, templates).Translation)[1],
+        (Float(e, "StartDistance", templates) ?? 0f) / 100f,
+        Float(e, "FogMaxOpacity", templates) ?? 1f,
+        (Float(e, "FogCutoffDistance", templates) ?? 0f) / 100f,
+        // A linear colour above 1, unlike a light's.
+        Tag(e, "FogInscatteringLuminance", templates)?.Tag?.GenericValue is FScriptStruct { StructType: FLinearColor c } ? [c.R, c.G, c.B] : [0, 0, 0]);
 
     private static MapGrade? Grade(UObject volume, Dictionary<string, UObject> byPath, Dictionary<string, UObject?> templates)
     {

@@ -7,6 +7,7 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js'
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js'
 import { DofPass, type Lens } from './dof'
+import type { MapFogJson } from './mapLights'
 import { FilmPass, type Grade } from './film'
 import { VfxLightPool } from './vfxLights'
 import { GradePass, type PostSettings } from './grade'
@@ -246,7 +247,7 @@ export class Viewport {
 
   /** The target the scene is drawn into with `camera`: a program compiled for another one is not the one used. */
   sceneTarget(camera: THREE.Camera): THREE.WebGLRenderTarget | null {
-    if (!(camera.userData.lens || camera.userData.post || camera.userData.grade || this.bloomEnabled)) return null
+    if (!(camera.userData.lens || camera.userData.post || camera.userData.grade || camera.userData.fog || this.bloomEnabled)) return null
     this.ensureComposer()
     return this.composer?.readBuffer ?? null
   }
@@ -265,12 +266,14 @@ export class Viewport {
     this.effectLights.update(this.scene, camera)
     const lens = camera.userData.lens as Lens | null | undefined
     const post = camera.userData.post as PostSettings | null | undefined
-    if (lens || post || camera.userData.grade) this.ensureComposer()
-    if ((lens || post || camera.userData.grade || this.bloomEnabled) && this.composer && this.renderPass && this.dofPass && this.bloomPass && this.gradePass) {
+    const fog = camera.userData.fog as MapFogJson | null | undefined
+    if (lens || post || camera.userData.grade || fog) this.ensureComposer()
+    if ((lens || post || camera.userData.grade || fog || this.bloomEnabled) && this.composer && this.renderPass && this.dofPass && this.bloomPass && this.gradePass) {
       this.renderPass.camera = camera
       this.renderPass.enabled = false
       this.dofPass.enabled = true
       this.dofPass.set(camera, lens ?? null)
+      this.dofPass.setFog(camera, fog ?? null)
       // The toggle's own bloom wins; else the shot's, scaled to this pass (Unreal's is a different bloom) and
       // with the threshold above screen white whatever the exposure.
       const shotBloom = post?.bloom ?? 0

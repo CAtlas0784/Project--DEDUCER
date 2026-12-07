@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import { FullScreenQuad, Pass } from 'three/examples/jsm/postprocessing/Pass.js'
+import type { MapFogJson } from './mapLights'
 
 /** The game camera's lens (`camera.userData.lens`): focus distance (cm), f-stop, focal length and sensor width (mm). */
 export type Lens = { focus: number; fstop: number; focal_mm: number; sensor: number; maxForeground?: number }
@@ -11,7 +12,8 @@ const taps = 64
 /**
  * Draws the scene for the post-process chain, with the only multisampled target of it, and applies the depth of
  * field of the thin-lens circle of confusion Unreal uses. The blur is gathered at half size, from a golden-angle
- * disk, and laid over the sharp picture where the circle is wider than a pixel or two.
+ * disk, and laid over the sharp picture where the circle is wider than a pixel or two. The map's height fog is laid
+ * over the result by each pixel's depth, with Unreal's analytic integral (HeightFogCommon.ush).
  */
 export class DofPass extends Pass {
   private scene: THREE.Scene
@@ -77,24 +79,47 @@ export class DofPass extends Pass {
     })
     this.blur = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false })
     this.combine = new THREE.ShaderMaterial({
-      uniforms: { ...this.material.uniforms, tBlur: { value: this.blur.texture } },
+      uniforms: {
+        ...this.material.uniforms, tBlur: { value: this.blur.texture },
+        // Density (0 is no fog), falloff, height and start distance; then lowest transmittance and cutoff distance.
+        fog: { value: new THREE.Vector4() }, fogLimit: { value: new THREE.Vector2() }, fogColor: { value: new THREE.Color() },
+        unproject: { value: new THREE.Matrix4() }, toWorld: { value: new THREE.Matrix4() },
+      },
       vertexShader: this.material.vertexShader,
       fragmentShader: `
         #include <packing>
         uniform sampler2D tColor, tDepth, tBlur;
         uniform float near, far, focus, scale, maxBack, maxFront, width;
+        uniform vec4 fog; uniform vec2 fogLimit; uniform vec3 fogColor; uniform mat4 unproject, toWorld;
         varying vec2 vUv;
+        vec3 fogged(vec3 color, float depth) {
+          // Pixels nothing was drawn in keep the viewer's backdrop.
+          if (fog.x <= 0.0 || depth >= 1.0) return color;
+          vec4 view = unproject * vec4(vec3(vUv, depth) * 2.0 - 1.0, 1.0);
+          vec3 ray = mat3(toWorld) * (view.xyz / view.w);
+          float eye = toWorld[3].y, observer = min(eye, fog.z + 655.36);
+          ray.y += eye - observer;
+          float len = length(ray);
+          if (len <= fog.w || (fogLimit.y > 0.0 && len > fogLimit.y)) return color;
+          float skip = fog.w / max(len, 1e-4);
+          float from = observer + ray.y * skip;
+          float falloff = max(-127.0, fog.y * ray.y * (1.0 - skip));
+          float line = abs(falloff) > 0.01 ? (1.0 - exp2(-falloff)) / falloff : 0.693147 - 0.240227 * falloff;
+          float amount = fog.x * exp2(-max(-127.0, fog.y * (from - fog.z))) * line * len * (1.0 - skip);
+          float through = max(clamp(exp2(-amount), 0.0, 1.0), fogLimit.x);
+          return color * through + fogColor * (1.0 - through);
+        }
         void main() {
           vec4 sharp = textureLod(tColor, vUv, 0.0);
           // The scene's depth, for what is drawn over the blur.
           gl_FragDepth = texture2D(tDepth, vUv).x;
-          if (scale <= 0.0) { gl_FragColor = sharp; return; }
+          if (scale <= 0.0) { gl_FragColor = vec4(fogged(sharp.rgb, gl_FragDepth), sharp.a); return; }
           float d = -perspectiveDepthToViewZ(texture2D(tDepth, vUv).x, near, far);
           float radius = abs(clamp(scale * (d - focus) / max(d, 1e-3), -maxFront, maxBack)) * width;
           vec4 soft = texture2D(tBlur, vUv);
           // A blurred neighbour spills over a sharp pixel, which the half-size gather records in alpha.
           float amount = max(smoothstep(0.75, 2.5, radius), soft.a);
-          gl_FragColor = vec4(mix(sharp.rgb, soft.rgb, amount), sharp.a);
+          gl_FragColor = vec4(fogged(mix(sharp.rgb, soft.rgb, amount), texture2D(tDepth, vUv).x), sharp.a);
         }`,
       depthFunc: THREE.AlwaysDepth,
     })
@@ -115,6 +140,19 @@ export class DofPass extends Pass {
     u.far.value = camera.far
     u.aspect.value = camera.aspect
     u.maxFront.value = Math.min(lens.maxForeground ?? maxRadius, maxRadius)
+  }
+
+  setFog(camera: THREE.PerspectiveCamera, fog: MapFogJson | null) {
+    const u = this.combine.uniforms
+    u.fog.value.set(fog?.density ?? 0, fog?.falloff ?? 0, fog?.height ?? 0, fog?.start ?? 0)
+    if (!fog) return
+    u.fogLimit.value.set(1 - fog.maxOpacity, fog.cutoff)
+    u.fogColor.value.setRGB(...fog.color)
+    camera.updateMatrixWorld()
+    u.unproject.value.copy(camera.projectionMatrixInverse)
+    u.toWorld.value.copy(camera.matrixWorld)
+    u.near.value = camera.near
+    u.far.value = camera.far
   }
 
   setSize(width: number, height: number) {

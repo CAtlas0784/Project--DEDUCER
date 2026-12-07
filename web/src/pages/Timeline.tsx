@@ -430,6 +430,7 @@ export default function Timeline({ params }: PageProps) {
           if (camera !== v.camera) {
             camera.userData.post = rig?.group.parent ? rig.postNow : null
             camera.userData.grade = rig?.group.parent ? rig.gradeNow : null
+            camera.userData.fog = rig?.group.parent ? rig.fogNow : null
           }
           envStreamerRef.current?.driveActorVisibility(p.mapActorShown, p.possessedNow)
           return camera
