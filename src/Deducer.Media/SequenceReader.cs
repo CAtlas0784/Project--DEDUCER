@@ -230,9 +230,11 @@ public sealed class SequenceReader(ISequenceSource source)
                 var single = target is not { } actor || Components(actor).Count(x => MeshOf(x) != null) <= 1;
                 var kind = camera ? "camera" : isVfxBinding ? "vfx" : geometry && file != null ? "geocache" : spawnable ? "spawnable" : "actor";
                 var placedAt = _placedIn.TryGetValue(id, out var where) ? where : default;
+                var states = file != null && target is { } holderOfStates ? StatesOf(holderOfStates, parent, file) : null;
                 bindings.Add(new SequenceBinding(id, labels.GetValueOrDefault(id) ?? Text(item["Name"]) ?? id,
                     kind, parent, file, file == null ? null : from, missing, parent == null && single, placedAt.Level, placedAt.Actor,
-                    file != null && kind is "actor" or "spawnable" or "geocache" && target is { } meshOwner ? OverridesOf(MeshComponentOf(meshOwner)) : null));
+                    file != null && kind is "actor" or "spawnable" or "geocache" && target is { } meshOwner ? OverridesOf(MeshComponentOf(meshOwner)) : null,
+                    states?.Hidden, states?.State ?? 0));
                 if (target is { } placed) fromLevel.AddRange(LevelTracks(id, parent, placed, camera));
             }
             return (bindings, fromLevel);
@@ -283,6 +285,16 @@ public sealed class SequenceReader(ISequenceSource source)
             if (MeshOf(target) is { } own) return own;
             var meshes = Components(target).Select(MeshOf).OfType<(string Path, string From)>().DistinctBy(m => m.Path).ToArray();
             return meshes.Length == 1 ? meshes[0] : (null, null);
+        }
+
+        /// <summary>The blueprint's states of the mesh a binding draws, with the actor's current state.</summary>
+        private (IReadOnlyDictionary<int, int[]> Hidden, int State)? StatesOf(Node target, string? parent, string mesh)
+        {
+            if ((parent == null ? target : Locate(target.Value["Outer"])) is not { } actor) return null;
+            var component = parent == null ? MeshComponentOf(target) : target;
+            if (Regex.Match(Text(actor.Value["Class"]) ?? "", @"BlueprintGeneratedClass'(/Game/[^.']+)\.") is not { Success: true } match) return null;
+            if (source.States(match.Groups[1].Value, Text(component.Value["Name"]) ?? "", mesh) is not { } states) return null;
+            return (states.Hidden, actor["Status"] is { } status ? (int)Number(status, states.Default) : states.Default);
         }
 
         private static bool IsFalse(JToken? value) => value?.Type == JTokenType.Boolean && !(bool)value;
@@ -494,6 +506,8 @@ public sealed class SequenceReader(ISequenceSource source)
             var type = TrackType(raw);
             var property = track["PropertyBinding"];
             var name = Text(property?["PropertyPath"]) ?? Text(property?["PropertyName"]) ?? Regex.Replace(raw, "^MovieScene|Track$", "");
+            // A character blueprint's state, which hides or shows parts of its meshes.
+            if (name == "Status" && raw is "MovieSceneIntegerTrack" or "MovieSceneByteTrack") type = "state";
             var sections = new[] { "Sections", "AnimationSections", "ConstraintSections" }.SelectMany(list => Items(track[list])).Select(Follow).OfType<Node>()
                 .Where(s => s["bIsActive"]?.Value<bool>() != false).Select(s => Section(s, type, raw)).OrderBy(s => s.Start).ToList();
             return new SequenceTrack(Text(track.Value["Name"]) ?? raw, binding, type, raw, name, sections);
@@ -538,6 +552,14 @@ public sealed class SequenceReader(ISequenceSource source)
                     var times = Items(section["EventChannel"]?["KeyTimes"]).Select(k => Number(k["Value"], 0) / _tick);
                     var ids = Items(section["EventChannel"]?["KeyValues"]).Select(k => Number(k["EventID"], -1));
                     result.Channels = new() { ["event"] = times.Zip(ids, (t, id) => new SequenceKey(t, id, "constant")).Where(k => k.V >= 0).ToList() };
+                    break;
+                case "state":
+                    var channel = section["IntegerCurve"] ?? section["ByteCurve"];
+                    var at = Items(channel?["Times"]).Select(k => Number(k["Value"], 0) / _tick).ToArray();
+                    var values = Items(channel?["Values"]).Select(v => Number(v, 0)).ToArray();
+                    var keys_ = at.Zip(values, (t, v) => new SequenceKey(t, v, "constant")).ToList();
+                    if (keys_.Count == 0 && channel?["DefaultValue"] is { } fixedValue) keys_.Add(new SequenceKey(start, Number(fixedValue, 0), "constant"));
+                    if (keys_.Count > 0) result.Channels = new() { ["value"] = keys_ };
                     break;
                 case "float":
                     if (_curves.Keys(section["FloatCurve"] ?? section["DoubleCurve"], null) is { Count: > 0 } keys) result.Channels = new() { ["value"] = keys };

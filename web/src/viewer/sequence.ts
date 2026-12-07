@@ -112,6 +112,8 @@ type Actor = {
   vfxGroup: NiagaraVfxGroup | null; vfxPath: string | null; isCharacterEffect: boolean
   transform: Section[]; animation: Section[]; visibility: Section[]; attach: Section[]; vfx: Section[]; floats: FloatSampler[]
   geo: GeometryCacheMesh | null; geocache: Section[]
+  /** The blueprint's `Status` over time, and the value last applied to the mesh. */
+  states: Section[]; shownState?: number; owner?: Actor
 }
 type ActorSpec = { actor: Actor; key: string; modelPath: string; assemble: boolean; interval: [number, number] }
 type PoolEntry = { all: Character[]; free: Character[] }
@@ -263,6 +265,7 @@ export class SequencePlayer {
           floats: [],
           geo: null,
           geocache: [],
+          states: [],
         }
         level.actors.set(binding.id, actor)
         level.group.add(actor.object)
@@ -314,6 +317,7 @@ export class SequencePlayer {
             if (firstVfx) actor.vfxPath = firstVfx
           }
         }
+        else if (actor && t.type === 'state') actor.states.push(...t.sections)
         else if (actor && t.type === 'float') {
           const name = t.name.toLowerCase().replace(/[^a-z]/g, '')
           const kind: FloatSampler['kind'] = (lensKeys as Record<string, LensKey | undefined>)[name] ?? (name.includes('fieldofview') || name === 'fov' ? 'fov' : name.includes('focallength') ? 'focal' : 'other')
@@ -326,6 +330,8 @@ export class SequencePlayer {
         const parentActor = actor.geocache.length && actor.binding.parent ? level.actors.get(actor.binding.parent) : undefined
         if (parentActor?.binding.kind === 'geocache') parentActor.geocache.push(...actor.geocache)
       }
+      // A component's states follow its actor's `Status` track.
+      for (const actor of level.actors.values()) if (actor.binding.hidden && actor.binding.parent) actor.owner = level.actors.get(actor.binding.parent)
       // Deduplicate child NiagaraComponent* bindings that mirror their parent VFX actor
       for (const actor of level.actors.values()) {
         if (!actor.vfxPath || !actor.binding.parent) continue
@@ -633,6 +639,28 @@ export class SequencePlayer {
     }
   }
 
+  /** Characters whose parts a state has hidden; they are pooled, so the next user shows them again. */
+  private readonly stated = new WeakSet<Character>()
+
+  /** Hides what the blueprint hides in the actor's `Status` now, such as a weapon that is put away. */
+  private applyState(actor: Actor, character: Character, time: number) {
+    const { hidden, state, model } = actor.binding
+    if (!hidden && !this.stated.has(character)) return
+    const sections = actor.states.length ? actor.states : actor.owner?.states ?? []
+    const section = at(sections, time) ?? lastEnded(sections, time)
+    const value = Math.round((section && this.firstSampler(section)?.sample(time)) ?? state ?? 0)
+    // -1 is the blueprint's `else` branch.
+    const off = new Set(hidden?.[String(value)] ?? hidden?.['-1'] ?? [])
+    const part = character.parts.find((p) => p.path === model) ?? character.parts[0]
+    for (const slot of part.slots) {
+      const material = part.materials[slot.index]
+      material.visible = !off.has(slot.index)
+      const through = material.userData.seeThrough as THREE.Material | undefined
+      if (through) through.visible = material.visible
+    }
+    this.stated.add(character)
+  }
+
   private evaluateActor(actor: Actor, level: Level, time: number) {
     const { object, camera } = actor
     const isVisible = this.isActorVisible(actor, time)
@@ -708,6 +736,7 @@ export class SequencePlayer {
         }
       }
       if (actor.character) {
+        this.applyState(actor, actor.character, time)
         const section = at(actor.animation, time) ?? lastEnded(actor.animation, time)
         const clip = section?.anim ? this.ready.get(section.anim) : undefined
         if (section && clip && clip.duration > 0) {

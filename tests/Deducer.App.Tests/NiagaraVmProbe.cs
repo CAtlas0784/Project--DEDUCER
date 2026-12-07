@@ -79,6 +79,74 @@ public class NiagaraVmProbe
             return;
         }
         if (path == "layout") { Layout(pkgs, outFile); return; }
+        if (path.StartsWith("anim:"))
+        {
+            // anim:<package>|<bone substring>: matching bone tracks (first and last keys) and every curve.
+            var (clipPath, part) = (path[5..].Split('|')[0], path[5..].Split('|')[1]);
+            var data = new AnimSequenceConverter(pkgs).Convert(clipPath);
+            sb.AppendLine($"{data.Name} frames={data.Frames} bones={data.Bones.Count} curves={data.Curves.Count} additive={data.Additive}");
+            string Ends(float[]? a, int n) => a == null ? "none" : $"[{string.Join(" ", a.Take(n).Select(v => v.ToString("0.###")))}]..[{string.Join(" ", a.TakeLast(n).Select(v => v.ToString("0.###")))}] ({a.Length / n} keys)";
+            foreach (var b in data.Bones.Where(b => b.Name.Contains(part, StringComparison.OrdinalIgnoreCase))) sb.AppendLine($"bone {b.Name} T={Ends(b.T, 3)} R={Ends(b.R, 4)} S={Ends(b.S, 3)}");
+            foreach (var c in data.Curves.Where(c => !c.Name.StartsWith("CTRL", StringComparison.OrdinalIgnoreCase))) sb.AppendLine($"curve {c.Name} {Ends(c.Values, 1)} min={c.Values.DefaultIfEmpty().Min()} max={c.Values.DefaultIfEmpty().Max()}");
+            File.WriteAllText(outFile, sb.ToString());
+            return;
+        }
+        if (path.StartsWith("bp:"))
+        {
+            // bp:<package>: the blueprint's functions with their bytecode, as JSON.
+            lib.Provider.ReadScriptData = true;
+            foreach (var e in lib.Provider.LoadPackage(path[3..]).GetExports().Where(x => x.ExportType == "Function"))
+                sb.AppendLine(Newtonsoft.Json.JsonConvert.SerializeObject(e, Newtonsoft.Json.Formatting.Indented));
+            File.WriteAllText(outFile, sb.ToString());
+            return;
+        }
+        if (path.StartsWith("stats:"))
+        {
+            // stats:<folder>: every blueprint's StatSwitch as (state compared, names set), plus its state defaults.
+            lib.Provider.ReadScriptData = true;
+            foreach (var f in pkgs.Provider.Files.Keys.Where(k => k.EndsWith(".uasset") && k.Contains(path[6..], StringComparison.OrdinalIgnoreCase)))
+                try
+                {
+                    var exports = lib.Provider.LoadPackage(f[..^7]).GetExports().ToArray();
+                    var fn = exports.FirstOrDefault(x => x.ExportType == "Function" && x.Name == "StatSwitch");
+                    if (fn == null) continue;
+                    var json = Newtonsoft.Json.Linq.JObject.FromObject(fn)["ScriptBytecode"]!;
+                    var parts = new List<string>();
+                    foreach (var token in json.SelectTokens("$..[?(@.Token == 'EX_IntConst' || @.Token == 'EX_NameConst' || @.Token == 'EX_SetArray' || @.Token == 'EX_LocalVirtualFunction')]"))
+                        parts.Add(token["Token"]!.ToString() == "EX_SetArray" ? "set" : token["Token"]!.ToString() == "EX_LocalVirtualFunction" ? "call:" + token["VirtualFunctionName"] : token["Value"]!.ToString());
+                    var cdo = exports.FirstOrDefault(x => x.Name.StartsWith("Default__"));
+                    var defaults = cdo == null ? "" : string.Join(",", cdo.Properties.Where(p => p.Tag?.GenericValue is int or byte).Select(p => $"{p.Name.Text}={p.Tag!.GenericValue}"));
+                    sb.AppendLine($"{f.Split('/').Last()}: {string.Join(" ", parts)}  | {defaults}");
+                }
+                catch (Exception ex) { sb.AppendLine($"!! {f}: {ex.Message}"); }
+            File.WriteAllText(outFile, sb.ToString());
+            return;
+        }
+        if (path.StartsWith("meshstates:"))
+        {
+            // meshstates:<blueprint>|<component>|<mesh>: what the viewer would hide per state.
+            var parts = path[11..].Split('|');
+            var type = typeof(Packages).Assembly.GetType("Deducer.Media.BlueprintStates")!;
+            var reader = Activator.CreateInstance(type, pkgs)!;
+            try { sb.AppendLine(Newtonsoft.Json.JsonConvert.SerializeObject(type.GetMethod("Of")!.Invoke(reader, [parts[0], parts[1], parts[2]]))); }
+            catch (Exception ex) { sb.AppendLine(ex.ToString()); }
+            var rules = type.GetMethod("Read", BindingFlags.NonPublic | BindingFlags.Instance)!;
+            try { var r = rules.Invoke(reader, [parts[0], 0]); sb.AppendLine("rules " + Newtonsoft.Json.JsonConvert.SerializeObject(r)); }
+            catch (Exception ex) { sb.AppendLine(ex.ToString()); }
+            File.WriteAllText(outFile, sb.ToString());
+            return;
+        }
+        if (path.StartsWith("count:"))
+        {
+            // count:<substring>: how many exports of each type the matching packages hold, with one package per type.
+            var counts = new Dictionary<string, (int N, string Where)>();
+            foreach (var f in pkgs.Provider.Files.Keys.Where(k => (k.EndsWith(".uasset") || k.EndsWith(".umap")) && k.Contains(path[6..], StringComparison.OrdinalIgnoreCase)))
+                try { foreach (var e in pkgs.Load(f).GetExports()) counts[e.ExportType] = (counts.GetValueOrDefault(e.ExportType).N + 1, f); }
+                catch (Exception ex) { sb.AppendLine($"!! {f}: {ex.Message}"); }
+            foreach (var (k, v) in counts.OrderBy(x => x.Key)) sb.AppendLine($"{v.N,5} {k}  e.g. {v.Where}");
+            File.WriteAllText(outFile, sb.ToString());
+            return;
+        }
         if (path.StartsWith("exptypes:"))
         {
             foreach (var f in pkgs.Provider.Files.Keys.Where(k => k.EndsWith(".uasset") && k.Contains(path[9..], StringComparison.OrdinalIgnoreCase)).Take(400))

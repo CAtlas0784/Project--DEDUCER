@@ -129,7 +129,10 @@ public class SequenceTests
         // The camera hangs on the moving actor, so its own placement is relative to it.
         Assert.Equal("A-1", Track(i, "attach", "D-1").Sections[0].Binding);
         Assert.Equal(0, Track(i, "transform", "D-1").Sections[0].Channels!["ty"][0].V, 5);
-        Assert.Equal(90, Track(i, "float", "D-1").Sections[0].Channels!["value"][0].V, 3);
+        double Camera(string name) => i.Tracks.Single(t => t.Type == "float" && t.Binding == "D-1" && t.Name == name).Sections[0].Channels!["value"][0].V;
+        Assert.Equal(90, Camera("FieldOfView"), 3);
+        // The same camera carries its lens for depth of field, at Unreal's defaults where the level sets nothing.
+        Assert.Equal(2.8, Camera("LensAperture"), 3);
     }
 
     [Fact] public void ChannelsWithoutKeysKeepTheLevelPlacement()

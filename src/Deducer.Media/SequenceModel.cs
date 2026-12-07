@@ -14,7 +14,11 @@ public sealed record SequenceKey(double T, double V, string Interp);
 public sealed record SequenceBinding(string Id, string Name, string Kind, string? Parent, string? Model, string? ModelSource, string? Missing, bool Assemble,
     string? Level = null, string? Actor = null,
     /// <summary>The mesh component's OverrideMaterials per slot (file paths; null keeps the mesh's own).</summary>
-    IReadOnlyList<string?>? Materials = null);
+    IReadOnlyList<string?>? Materials = null,
+    /// <summary>Material indices the blueprint hides, per value of the actor's <c>Status</c>.</summary>
+    IReadOnlyDictionary<int, int[]>? Hidden = null,
+    /// <summary>The actor's <c>Status</c> where no track of the sequence sets it.</summary>
+    int State = 0);
 
 public sealed record PackageDiagnostic(string Reason, string? Status = null, string? Container = null, string? Detail = null);
 
@@ -63,6 +67,8 @@ public interface ISequenceSource
     /// <summary>A model whose file name matches, or null.</summary>
     string? ModelByName(string name);
     PackageDiagnostic? Diagnose(string objectPath) => null;
+    /// <summary>The sections a blueprint hides on one of its mesh components per state, or null.</summary>
+    MeshStates? States(string blueprint, string component, string mesh) => null;
 }
 
 /// <summary>A place in a scene: the scene's file and seconds on its clock.</summary>

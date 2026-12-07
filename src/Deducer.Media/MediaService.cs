@@ -151,7 +151,7 @@ public sealed class MediaService
         MediaPage<SequenceItem>.Of(_index.Sequences.Where(s => Matches(s.Path, q)), offset, limit);
 
     /// <summary><c>GET sequence</c>: JSON bytes.</summary>
-    public byte[] Sequence(string path) => _cache.GetOrAdd("sequence-v14", Canonical(path),
+    public byte[] Sequence(string path) => _cache.GetOrAdd("sequence-v17", Canonical(path),
         () => WithGate(_seqGate, () => System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(ReadSequence(path), Container.Json)));
 
     private SequenceInfo SequenceMetadata(string path) =>
@@ -566,6 +566,14 @@ public sealed class MediaService
         }
     }
 
+    private BlueprintStates? _states;
+
+    private MeshStates? States(string blueprint, string component, string mesh)
+    {
+        try { return (_states ??= new BlueprintStates(_packages)).Of(blueprint, component, mesh); }
+        catch (Exception) { return null; }
+    }
+
     private sealed class Source(MediaService media) : ISequenceSource
     {
         public JArray? Exports(string packagePath)
@@ -588,6 +596,7 @@ public sealed class MediaService
         public string? FilePath(string objectPath) => media._packages.FilePath(objectPath);
         public string? ModelByName(string name) => media._modelNames.Value.GetValueOrDefault(name);
         public PackageDiagnostic? Diagnose(string objectPath) => media._diagnose?.Invoke(objectOrPath(objectPath));
+        public MeshStates? States(string blueprint, string component, string mesh) => media.States(blueprint, component, mesh);
         private static string objectOrPath(string p) => p;
     }
 
@@ -609,6 +618,7 @@ public sealed class MediaService
             catch (Exception) { return null; }
         }
 
+        public MeshStates? States(string blueprint, string component, string mesh) => media.States(blueprint, component, mesh);
         public PackageState State(string objectPath) => media._packages.State(objectPath);
         public string? FilePath(string objectPath) => media._packages.FilePath(objectPath);
         public string? ModelByName(string name) => media._modelNames.IsValueCreated ? media._modelNames.Value.GetValueOrDefault(name) : null;
