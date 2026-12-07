@@ -2,6 +2,8 @@
 // library. The ones here are transcribed from its disassembly, constant by constant (method and how each value is
 // identified: docs/NIAGARA_VFX_STEP_BY_STEP.md). Spawn counts still come from the system script. The game draws its
 // random numbers on the GPU; here they come from the viewer's generator over the same ranges.
+// Not carried over: a placed component's own user parameters (the system's defaults are used), the owner's scale in
+// the noise lookup, and spawns past the viewer's particle cap.
 
 import { Rng } from './niagaraVm'
 
@@ -10,7 +12,7 @@ export type GpuParticle = {
   /** Unreal axes and centimetres, in the emitter's local space. */
   p: [number, number, number]; v: [number, number, number]
   size0: number; size: number; color: [number, number, number, number]
-  // Drawn once per particle: initial colour mix, alpha, size factor, wind, field strength and frequency, field offset.
+  // Fixed for the particle's life: the shader seeds each of these draws with its UniqueID.
   r: number[]
 }
 
@@ -55,6 +57,7 @@ export function sampleField(field: Float32Array, u: number, v: number, w: number
 }
 
 const sample = [0, 0, 0]
+const offset = new Rng(1).next()
 
 /** `NS_OPW_AirborneDust_002`, emitter `Empty003`: sprite dust blown along world +X. */
 const airborneDust: GpuKernel = {
@@ -70,16 +73,16 @@ const airborneDust: GpuKernel = {
       p: [box[0] * r(-250, 250), box[1] * r(-2500, 2500), box[2] * r(-900, 900)],
       v: [r(3750, 6750), 0, 0],
       size0: size, size, color,
-      // colour gain, alpha gain, size factor, wind, field strength, field frequency, field offset
-      r: [r(2, 4), r(1.25, 2), r(0.5, 1.1), r(800, 1200), r(3500, 8000), r(62.5, 187.5), r(0, 1)],
+      // colour gain, alpha gain, size factor, wind, field strength, field frequency
+      r: [r(2, 4), r(1.25, 2), r(0.5, 1.1), r(800, 1200), r(3500, 8000), r(62.5, 187.5)],
     }
   },
   update: (p, dt, o, field) => {
     p.age += dt
     if (!(p.age < Math.max(p.life, 1e-5))) return false
     p.size = curve(sizeCurve, p.age / p.life) * p.r[2] * p.size0
-    const [, , , wind, strength, frequency, offset] = p.r
-    // Noise field at the world position, shifted per particle; field bounds -500..500, -500..500, 0..1000.
+    const [, , , wind, strength, frequency] = p.r
+    // Noise field at the world position, shifted by one amount for the whole emitter (seeded without the particle); field bounds -500..500, -500..500, 0..1000.
     const [px, py, pz] = p.p
     const wx = o.x[0] * px + o.y[0] * py + o.z[0] * pz + o.at[0] + offset * 2662.4
     const wy = o.x[1] * px + o.y[1] * py + o.z[1] * pz + o.at[1] + offset * 512
