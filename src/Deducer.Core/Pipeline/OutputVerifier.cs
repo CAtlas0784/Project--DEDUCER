@@ -79,7 +79,15 @@ public static class OutputVerifier
 
         var info = new FileInfo(filePath);
         if (info.Length <= 0)
+        {
+            if (expectedRawSize == 0 && (format.Equals("text", StringComparison.OrdinalIgnoreCase) || format.Equals("proto", StringComparison.OrdinalIgnoreCase)))
+            {
+                var emptySha = Convert.ToHexStringLower(SHA256.HashData(ReadOnlySpan<byte>.Empty));
+                return new VerifiedWriteResult(true, AssetAvailabilityStatus.EXTRACTED_VERIFIED,
+                    "Output exists and matches original 0-byte empty text file", 0, emptySha);
+            }
             return new VerifiedWriteResult(false, AssetAvailabilityStatus.CORRUPTED, "Output file is empty (0 bytes)", 0, "", "Empty output");
+        }
 
         byte[] bytes;
         try { bytes = File.ReadAllBytes(filePath); }
@@ -142,6 +150,15 @@ public static class OutputVerifier
                     StrictUtf8.GetString(bytes);
                     return new VerifiedWriteResult(true, AssetAvailabilityStatus.EXTRACTED_VERIFIED,
                         "Output exists, non-empty, and passed UTF-8 read-back check", bytes.Length, sha);
+
+                case "ttf" or "otf":
+                {
+                    var (validFont, _, _) = Deducer.Core.Diagnostics.FontHeaderValidator.Validate(bytes);
+                    if (!validFont)
+                        return new VerifiedWriteResult(false, AssetAvailabilityStatus.CORRUPTED, "SFNT font signature check failed", bytes.Length, sha, "Invalid font header");
+                    return new VerifiedWriteResult(true, AssetAvailabilityStatus.EXTRACTED_VERIFIED,
+                        "Output exists, non-empty, and passed SFNT font header check", bytes.Length, sha);
+                }
 
                 default:
                     if (expectedRawSize.HasValue && expectedRawSize.Value > 0 && bytes.Length != expectedRawSize.Value)
