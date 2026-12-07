@@ -73,6 +73,8 @@ export type MaterialInfo = {
 export type Lod = {
   vertexCount: number; position: ArrayRef; normal?: ArrayRef | null; tangent?: ArrayRef | null; uvs?: ArrayRef[]; color?: ArrayRef | null
   skinIndex?: ArrayRef | null; skinWeight?: ArrayRef | null; index: ArrayRef; sections: { material: number; first: number; count: number }[]
+  /** The LOD's number in the asset (stripped LODs are skipped, so it can exceed the position). */
+  source?: number
 }
 export type BoneInfo = { name: string; parent: number; t: number[]; r: number[]; s: number[] }
 export type MorphGroup = 'eye' | 'brow' | 'mouth' | 'other'
@@ -80,6 +82,10 @@ export type MorphInfo = { name: string; group: MorphGroup; index: ArrayRef; delt
 export type ModelJson = {
   name: string; kind: 'static' | 'skeletal'; bounds: { min: number[]; max: number[] }
   materials: MaterialInfo[]; lods: Lod[]; bones?: BoneInfo[] | null; morphs?: MorphInfo[] | null
+  /** Unreal RenderData.ScreenSize, one per LOD number (8). */
+  screenSize?: number[] | null
+  /** UStaticMesh.MinLOD: the lowest LOD number the game draws. */
+  minLod?: number
 }
 export type TextureJson = {
   format: 'bc1' | 'bc3' | 'bc4' | 'bc5' | 'bc6h' | 'bc7' | 'rgba8'; srgb: boolean; normal: boolean; width: number; height: number

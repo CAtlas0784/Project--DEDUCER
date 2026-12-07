@@ -981,7 +981,7 @@ public sealed class WorldSceneReader(Packages packages, MaterialReader materials
             .ToList();
         var used = read.Lods.SelectMany(l => l.Sections).Select(s => s.Material).DefaultIfEmpty(0).Max();
         while (infos.Count <= used) infos.Add(MaterialReader.Default($"slot {infos.Count}"));
-        return new MeshData { Name = sm.Name, Kind = "static", Materials = infos, Lods = read.Lods };
+        return new MeshData { Name = sm.Name, Kind = "static", Materials = infos, Lods = read.Lods, ScreenSize = read.ScreenSize, MinLod = StaticMeshReader.MinLod(sm) };
     }
 
     private static string ClassifyMapCategory(string path, bool isGenerated, int generatedCellCount)

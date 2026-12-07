@@ -6,7 +6,8 @@ namespace Deducer.Media;
 public sealed class StaticMeshFormatException(string message) : Exception(message);
 
 /// <param name="End">First byte after the LOD array.</param>
-public sealed record StaticMeshLods(IReadOnlyList<MeshLod> Lods, int End, int Declared);
+/// <param name="ScreenSize">RenderData.ScreenSize (8 values, one per LOD number), or null when not found.</param>
+public sealed record StaticMeshLods(IReadOnlyList<MeshLod> Lods, int End, int Declared, float[]? ScreenSize = null);
 
 /// <summary>
 /// Reads this game's static mesh LODs from raw package bytes. The bytes before the LOD array vary in length,
@@ -32,11 +33,11 @@ public static class StaticMeshReader
                 var headers = 0;
                 for (var i = 0; i < count; i++)
                 {
-                    var lod = ReadLod(ref reader, bulk, materials);
+                    var lod = ReadLod(ref reader, bulk, materials, i);
                     headers++;
                     if (lod != null) lods.Add(lod);
                 }
-                if (lods.Count > 0) return new StaticMeshLods(lods, reader.Position, count);
+                if (lods.Count > 0) return new StaticMeshLods(lods, reader.Position, count, ReadScreenSizes(package, reader.Position, count));
                 if (headers == count) why = "no LOD is shipped";
             }
             catch (StaticMeshFormatException e) { why = e.Message; }
@@ -72,6 +73,44 @@ public static class StaticMeshReader
         return [];
     }
 
+    /// <summary>UStaticMesh.MinLOD (an FPerPlatformInt): the lowest LOD the game draws, 0 when not set.</summary>
+    public static int MinLod(CUE4Parse.UE4.Assets.Exports.UObject mesh)
+    {
+        var value = mesh.Properties.FirstOrDefault(p => p.Name.Text == "MinLOD")?.Tag?.GenericValue;
+        if (value == null) return 0;
+        if (value is int i) return Math.Max(0, i);
+        var t = value.GetType();
+        var d = t.GetProperty("Default")?.GetValue(value) ?? t.GetField("Default")?.GetValue(value);
+        if (d == null && value is CUE4Parse.UE4.Assets.Objects.FScriptStruct ss) d = ss.StructType?.GetType().GetProperty("Default")?.GetValue(ss.StructType) ?? ss.StructType?.GetType().GetField("Default")?.GetValue(ss.StructType);
+        return d is int n ? Math.Max(0, n) : 0;
+    }
+
+    /// <summary>
+    /// RenderData.ScreenSize: after the LODs, distance fields and bounds, the cooked render data holds 8
+    /// FPerPlatformFloat (bCooked int32 = 1, float). The bytes in between vary, so the first run of 8 pairs whose
+    /// first <paramref name="declared"/> values fall strictly in (0, 16] and whose rest are 0 is taken.
+    /// </summary>
+    public static float[]? ReadScreenSizes(ReadOnlySpan<byte> d, int start, int declared)
+    {
+        const int Max = 8, Pair = 8;
+        if (declared is < 1 or > Max) return null;
+        for (var pos = start; pos + Max * Pair <= d.Length; pos++)
+        {
+            var sizes = new float[Max];
+            var ok = true;
+            for (var i = 0; i < Max && ok; i++)
+            {
+                ok = BinaryPrimitives.ReadInt32LittleEndian(d[(pos + i * Pair)..]) == 1;
+                sizes[i] = BinaryPrimitives.ReadSingleLittleEndian(d[(pos + i * Pair + 4)..]);
+                ok = ok && (i < declared
+                    ? sizes[i] is > 0 and <= 16 && (i == 0 || sizes[i] < sizes[i - 1])
+                    : sizes[i] == 0);
+            }
+            if (ok) return sizes;
+        }
+        return null;
+    }
+
     private static bool LooksLikeLod(ReadOnlySpan<byte> d, int pos, int materials)
     {
         if (pos + 46 > d.Length || d[pos] > 7 || d[pos + 1] > 15) return false;
@@ -85,7 +124,7 @@ public static class StaticMeshReader
 
     private readonly record struct Section(int Material, int First, int Triangles, int MinVertex, int MaxVertex);
 
-    private static MeshLod? ReadLod(ref Cursor r, Func<int, byte[]?> bulk, int materials)
+    private static MeshLod? ReadLod(ref Cursor r, Func<int, byte[]?> bulk, int materials, int source)
     {
         var global = r.Byte();
         var cls = r.Byte();
@@ -133,7 +172,7 @@ public static class StaticMeshReader
             Check(geometry.VertexCount == vertices && geometry.Uvs.Length == uvs, "header and bulk data disagree");
         }
         r.Skip(12);
-        return Build(geometry, sections);
+        return Build(geometry, sections, source);
     }
 
     private sealed record Geometry(int VertexCount, float[] Position, byte[] Tangents, bool HighTangents, float[][] Uvs, byte[]? Color, uint[] Index);
@@ -211,7 +250,7 @@ public static class StaticMeshReader
         }
     }
 
-    private static MeshLod Build(Geometry g, Section[] sections)
+    private static MeshLod Build(Geometry g, Section[] sections, int source)
     {
         var n = g.VertexCount;
         float[] position = new float[n * 3], normal = new float[n * 3], tangent = new float[n * 4];
@@ -234,7 +273,7 @@ public static class StaticMeshReader
             Check(sections[i].First + (long)sections[i].Triangles * 3 <= g.Index.Length, "section is outside the index buffer");
             parts[i] = new MeshSection(sections[i].Material, sections[i].First, sections[i].Triangles * 3);
         }
-        return new MeshLod { Position = position, Normal = normal, Tangent = tangent, Uvs = g.Uvs, Color = g.Color, Index = g.Index, Sections = parts };
+        return new MeshLod { Position = position, Normal = normal, Tangent = tangent, Uvs = g.Uvs, Color = g.Color, Index = g.Index, Sections = parts, Source = source };
     }
 
     private static void Packed(Geometry g, int vertex, int which, out float x, out float y, out float z, out float w)

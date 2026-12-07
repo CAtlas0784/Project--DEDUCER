@@ -8,6 +8,10 @@ export type WorldLayerKey = 'terrain' | 'buildings' | 'props' | 'vegetation' | '
 
 export type ParsedWorldMesh = {
   geometries: THREE.BufferGeometry[]
+  /** Unreal LOD number of each geometry. */
+  lodSources: number[]
+  screenSize: number[] | null
+  minLod: number
   materials: THREE.Material[]
   bounds: THREE.Box3
   vertexCount: number
@@ -69,10 +73,51 @@ function makeTransformMatrix(pos: [number, number, number], rot: [number, number
   )
 }
 
-/** Mesh LODs kept per asset (game ships up to 6; the last ones are tiny). */
-const MAX_LODS = 4
-/** LOD i is used beyond boundingRadius × factor[i] metres (≈ Unreal screen sizes 0.5 / 0.2 / 0.08). */
-const LOD_DISTANCE_FACTORS = [0, 6, 16, 40]
+/** Mesh LODs kept per asset (Unreal's limit). */
+const MAX_LODS = 8
+/** Fallback when a mesh's ScreenSize could not be read: LOD i beyond boundingRadius × factor[i] metres. */
+const LOD_DISTANCE_FACTORS = [0, 6, 16, 40, 80, 160, 320, 640]
+
+const lodCam = new THREE.Vector3()
+const lodObj = new THREE.Vector3()
+
+/**
+ * Unreal's static mesh LOD choice (ComputeStaticMeshLOD). Screen size = 2 · max(P00, P11) / 2 · R / distance with
+ * the camera's own projection, so a long cutscene lens keeps detail far away. Walking from the last LOD, the first
+ * ScreenSize above the screen size wins, never below MinLOD; then the first shipped LOD at or after that number.
+ */
+class UnrealLod extends THREE.LOD {
+  private readonly sizes: number[]
+  private readonly sources: number[]
+  private readonly minLod: number
+  private readonly radius: number
+
+  constructor(sizes: number[], sources: number[], minLod: number, radius: number) {
+    super()
+    this.sizes = sizes
+    this.sources = sources
+    this.minLod = minLod
+    this.radius = radius
+  }
+
+  override update(camera: THREE.Camera) {
+    const levels = this.levels
+    if (levels.length < 2) return
+    lodCam.setFromMatrixPosition(camera.matrixWorld)
+    lodObj.setFromMatrixPosition(this.matrixWorld)
+    const distance = Math.max(0.01, lodCam.distanceTo(lodObj))
+    const p = camera.projectionMatrix.elements
+    const screen = Math.max(Math.abs(p[0]), Math.abs(p[5])) * this.radius * this.matrixWorld.getMaxScaleOnAxis() / distance
+    let want = this.minLod
+    for (let i = this.sizes.length - 1; i >= 0; i--) {
+      if (this.sizes[i] > screen) { want = Math.max(i, this.minLod); break }
+    }
+    let pick = levels.length - 1
+    for (let i = 0; i < levels.length; i++) if (this.sources[i] >= want) { pick = i; break }
+    for (let i = 0; i < levels.length; i++) levels[i].object.visible = i === pick
+    ;(this as unknown as { _currentLevel: number })._currentLevel = pick
+  }
+}
 /** Hide an object once its bounding radius is below this fraction of its distance (~0.5% of the view). */
 const MIN_SCREEN_RATIO = 0.006
 
@@ -216,11 +261,16 @@ export class WorldSceneStreamer {
    * Shows or hides the map's own copy of possessed actors the sequence does not draw, as the sequence's
    * visibility says at the current time (`level|actor` → shown). Actors not listed go back to the map's state.
    */
-  driveActorVisibility(shown: ReadonlyMap<string, boolean>) {
+  /**
+   * Per frame: hides level actors a shot hides (`shown` false) and those a shot is drawing its own copy of
+   * (`possessed`). Everything else is back where the level placed it, as Unreal restores possessed actors.
+   */
+  driveActorVisibility(shown: ReadonlyMap<string, boolean>, possessed: ReadonlySet<string> = new Set()) {
     for (const o of this.drivenHidden) if (!this.ownedHidden.has(o)) { o.userData.userHidden = false; o.visible = o.userData.levelOff !== true }
     this.drivenHidden.clear()
-    for (const [key, visible] of shown) {
-      if (visible) continue
+    const hide = [...possessed]
+    for (const [key, visible] of shown) if (!visible) hide.push(key)
+    for (const key of hide) {
       for (const rec of this.byActor.get(key) ?? []) {
         if (this.ownedHidden.has(rec.object)) continue
         rec.object.userData.userHidden = true
@@ -710,10 +760,17 @@ export class WorldSceneStreamer {
         const material = mats.length === 1 ? mats[0] : mats
         const m = parentMatrix.clone().multiply(makeTransformMatrix(node.position, node.rotation, node.scale))
         if (parsed.geometries.length > 1) {
-          // Unreal switches LODs by screen size; the same idea in distance: radius × factor.
-          const lod = new THREE.LOD()
-          const r = Math.max(0.25, geom.boundingSphere?.radius ?? 1) * maxAbsScale(node.scale)
-          parsed.geometries.forEach((g, i) => lod.addLevel(new THREE.Mesh(g, material), i === 0 ? 0 : r * LOD_DISTANCE_FACTORS[i]))
+          const radius = Math.max(0.25, geom.boundingSphere?.radius ?? 1)
+          let lod: THREE.LOD
+          if (parsed.screenSize) {
+            lod = new UnrealLod(parsed.screenSize, parsed.lodSources, parsed.minLod, radius)
+            parsed.geometries.forEach((g) => lod.addLevel(new THREE.Mesh(g, material), 0))
+          } else {
+            // No ScreenSize read: the same idea in distance, radius × factor.
+            lod = new THREE.LOD()
+            const r = radius * maxAbsScale(node.scale)
+            parsed.geometries.forEach((g, i) => lod.addLevel(new THREE.Mesh(g, material), i === 0 ? 0 : r * LOD_DISTANCE_FACTORS[i]))
+          }
           lod.name = node.componentName
           lod.applyMatrix4(m)
           obj = lod
@@ -822,6 +879,9 @@ export class WorldSceneStreamer {
     const mats = await Promise.all(json.materials.map((m) => buildMaterial(m, this.textures)))
     return {
       geometries,
+      lodSources: json.lods.slice(0, MAX_LODS).map((l, i) => l.source ?? i),
+      screenSize: json.screenSize?.some((v) => v > 0) ? json.screenSize : null,
+      minLod: json.minLod ?? 0,
       materials: mats.length ? mats : [new THREE.MeshStandardMaterial({ color: 0x9ca3af, roughness: 0.75 })],
       bounds: geom.boundingBox ?? new THREE.Box3(new THREE.Vector3(-0.5, -0.5, -0.5), new THREE.Vector3(0.5, 0.5, 0.5)),
       vertexCount: n,

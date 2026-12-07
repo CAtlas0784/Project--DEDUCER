@@ -37,6 +37,23 @@ public class NiagaraVmProbe
         {
             var mp = path[5..];
             var pkg = pkgs.Load(mp);
+            {
+                var file = pkgs.File(mp + ".uasset");
+                var raw = file.Read();
+                var iop = (CUE4Parse.UE4.Assets.IoPackage)pkg;
+                var rd = StaticMeshReader.Read(raw, iop.Summary.TotalHeaderSize, _ => [], 0);
+                sb.AppendLine($"End={rd.End} declared={rd.Declared} len={raw.Length}");
+                for (var o = rd.End; o + 64 < raw.Length; o++)
+                {
+                    var vals = new List<string>();
+                    for (var k = 0; k < 8; k++) vals.Add($"{BitConverter.ToInt32(raw, o + k * 8)}:{BitConverter.ToSingle(raw, o + k * 8 + 4):G4}");
+                    var c = BitConverter.ToInt32(raw, o) == 1;
+                    var f0 = BitConverter.ToSingle(raw, o + 4);
+                    var f1 = BitConverter.ToSingle(raw, o + 12);
+                    if (c && BitConverter.ToInt32(raw, o + 8) == 1 && f0 > 0 && f0 <= 8 && f1 > 0 && f1 < f0)
+                        sb.AppendLine($"cand +{o - rd.End}: {string.Join(" ", vals)}");
+                }
+            }
             foreach (var sm in pkg.GetExports().OfType<CUE4Parse.UE4.Assets.Exports.StaticMesh.UStaticMesh>())
             {
                 sb.AppendLine($"{sm.Name} cue4parse LODs={sm.RenderData?.LODs?.Length} mats={sm.StaticMaterials?.Length}");
@@ -178,6 +195,27 @@ public class NiagaraVmProbe
             if (lod.Color != null)
                 for (var ch = 0; ch < 4; ch++)
                     sb.AppendLine($"  color[{ch}] distinct={string.Join(",", Enumerable.Range(0, lod.VertexCount).Select(i => lod.Color[4 * i + ch]).Distinct().OrderBy(x => x).Take(40))}");
+            File.WriteAllText(outFile, sb.ToString());
+            return;
+        }
+        if (path.StartsWith("lodcensus:"))
+        {
+            var conv = new StaticMeshConverter(pkgs, new MaterialReader(pkgs));
+            int meshes = 0, failed = 0, withSizes = 0, stripped = 0, multi = 0;
+            var minLods = new SortedDictionary<int, int>();
+            var noSizes = new List<string>();
+            foreach (var f in pkgs.Provider.Files.Keys.Where(k => k.EndsWith(".uasset") && k.Contains(path[10..], StringComparison.OrdinalIgnoreCase) && k.Split('/').Last().StartsWith("SM_")).Take(4000))
+            {
+                MeshData md;
+                try { md = conv.Convert(f); } catch { failed++; continue; }
+                meshes++;
+                if (md.Lods.Count > 1) multi++;
+                if (md.ScreenSize != null) withSizes++; else if (md.Lods.Count > 1 && noSizes.Count < 15) noSizes.Add(f.Split('/').Last());
+                if (md.Lods[0].Source > 0) stripped++;
+                minLods[md.MinLod] = minLods.GetValueOrDefault(md.MinLod) + 1;
+                if (f.Contains("BanquetHall_B_Floor_Stone_01")) sb.AppendLine($"floor: minLod={md.MinLod} sources={string.Join(",", md.Lods.Select(l => l.Source))} sizes={string.Join(",", md.ScreenSize ?? [])}");
+            }
+            sb.Insert(0, $"meshes={meshes} failed={failed} multiLod={multi} screenSizeRead={withSizes} lod0Stripped={stripped} minLod={string.Join(" ", minLods.Select(m => $"{m.Key}:{m.Value}"))}\nmulti-LOD without sizes: {string.Join(", ", noSizes)}\n");
             File.WriteAllText(outFile, sb.ToString());
             return;
         }

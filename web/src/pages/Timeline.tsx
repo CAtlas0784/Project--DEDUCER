@@ -328,15 +328,13 @@ export default function Timeline({ params }: PageProps) {
     possessedLevelsRef.current = firstShown
     evalDirty.current = true
     if (!showEnv || !streamer || envLoading) { streamer?.setOwnedActors(new Set()); return }
-    const owned = new Set<string>()
     for (const a of player.placedActors()) {
       // Cinematic levels (a shot's ANIMap, LGTMap, FXMap) are loaded by the sequence itself.
       if (/\/SeqRes\//i.test(a.level)) continue
-      const level = levelKey(a.level)
-      if (!streamer.loadedLevels.has(level)) player.levelHidden.add(a.id)
-      else if (a.drawn) owned.add(`${level}|${a.actor.toLowerCase()}`)
+      if (!streamer.loadedLevels.has(levelKey(a.level))) player.levelHidden.add(a.id)
     }
-    streamer.setOwnedActors(owned)
+    // Level copies of possessed actors are hidden only while a shot drives them (driveActorVisibility, per frame).
+    streamer.setOwnedActors(new Set())
   }, [player, showEnv, envLoading, effectiveEnvMap])
 
   useEffect(() => {
@@ -396,7 +394,7 @@ export default function Timeline({ params }: PageProps) {
             // Each shot fixes its own exposure; a uniform, so no shader changes.
             if (rig.exposureNow != null) v.renderer.toneMappingExposure = rig.exposureNow
           }
-          envStreamerRef.current?.driveActorVisibility(p.mapActorShown)
+          envStreamerRef.current?.driveActorVisibility(p.mapActorShown, p.possessedNow)
           return camera
         }
         applyTimeRef.current = applyTime

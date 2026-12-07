@@ -173,6 +173,11 @@ export class SequencePlayer {
   storyHiddenLevels: ReadonlySet<string> = new Set<string>()
   /** After each evaluate: `level|actor` → shown, for possessed map actors the player draws no model for. */
   readonly mapActorShown = new Map<string, boolean>()
+  /**
+   * After each evaluate: `level|actor` of map actors an active shot is driving with its own model. Only then does the
+   * player's copy stand in for the level's; outside those shots the actor stays where the level placed it.
+   */
+  readonly possessedNow = new Set<string>()
   /** After each evaluate: `level|actor` → object for actors placed in the active shot's own levels (its LGTMap
    *  lights among them), or null while the shot hides them. */
   readonly shotActors = new Map<string, THREE.Object3D | null>()
@@ -472,6 +477,7 @@ export class SequencePlayer {
     }
     this.camera = null
     this.mapActorShown.clear()
+    this.possessedNow.clear()
     this.shotActors.clear()
     this.releaseInactive(this.root, time, true)
     this.evaluateLevel(this.root, time)
@@ -542,9 +548,10 @@ export class SequencePlayer {
     const isVisible = this.isActorVisible(actor, time)
     object.visible = isVisible
     const b = actor.binding
-    if (b.level && b.actor && (!b.model || b.missing) && !/\/SeqRes\//i.test(b.level)) {
+    if (b.level && b.actor && !/\/SeqRes\//i.test(b.level)) {
       const key = `${levelKey(b.level)}|${b.actor.toLowerCase()}`
-      this.mapActorShown.set(key, (this.mapActorShown.get(key) ?? true) && isVisible)
+      if (!b.model || b.missing) this.mapActorShown.set(key, (this.mapActorShown.get(key) ?? true) && isVisible)
+      else this.possessedNow.add(key)
     }
     if (!isVisible && !camera) {
       if (b.level && b.actor && /\/SeqRes\//i.test(b.level)) this.shotActors.set(`${levelKey(b.level)}|${b.actor.toLowerCase()}`, null)

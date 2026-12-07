@@ -75,6 +75,8 @@ public sealed class MeshLod
     public float[]? SkinWeight { get; init; }
     public required uint[] Index { get; init; }
     public required MeshSection[] Sections { get; init; }
+    /// <summary>The LOD's number in the asset. Stripped LODs are not kept, so this can be larger than its position.</summary>
+    public int Source { get; init; }
     public int VertexCount => Position.Length / 3;
 }
 
@@ -89,6 +91,13 @@ public sealed class MeshData
     public required IReadOnlyList<MeshLod> Lods { get; init; }
     public IReadOnlyList<MeshBone> Bones { get; init; } = [];
     public IReadOnlyList<MeshMorph> Morphs { get; init; } = [];
+    /// <summary>
+    /// Unreal's LOD switch points (RenderData.ScreenSize), one per LOD number: LOD i is drawn while the mesh's
+    /// screen size is below ScreenSize[i]. Null when they could not be read.
+    /// </summary>
+    public float[]? ScreenSize { get; init; }
+    /// <summary>The lowest LOD number the game draws (UStaticMesh.MinLOD).</summary>
+    public int MinLod { get; init; }
 
     public (float[] Min, float[] Max) Bounds()
     {
@@ -118,9 +127,10 @@ public sealed class MeshData
             SkinWeight = l.SkinWeight == null ? null : blob.Add(l.SkinWeight),
             Index = blob.Add(l.Index),
             l.Sections,
+            l.Source,
         }).ToArray();
         var morphs = Morphs.Select(m => new { m.Name, m.Group, Index = blob.Add(m.Index), Delta = blob.Add(m.Delta) }).ToArray();
-        return Container.Pack("DMDL", new { Name, Kind, Bounds = new { min, max }, Materials, Lods = lods, Bones, Morphs = morphs }, blob);
+        return Container.Pack("DMDL", new { Name, Kind, Bounds = new { min, max }, Materials, Lods = lods, Bones, Morphs = morphs, ScreenSize, MinLod }, blob);
     }
 }
 
