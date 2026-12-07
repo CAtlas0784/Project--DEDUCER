@@ -191,7 +191,30 @@ public sealed class SequenceReader(ISequenceSource source)
                             ["tx"] = pt.X, ["ty"] = pt.Y, ["tz"] = pt.Z, ["qx"] = pq.X, ["qy"] = pq.Y, ["qz"] = pq.Z, ["qw"] = pq.W, ["sx"] = ps.X, ["sy"] = ps.Y, ["sz"] = ps.Z,
                         }));
                 }
-                if (model == null && rigged.Length == 0 && source.ModelByName(Text(item["Name"]) ?? "") is { } guess) (model, from) = (guess, "name");
+                // A blueprint prop made of several static meshes (a lamp: body plus glass): Model() takes only a single
+                // mesh, so each mesh component is drawn as a part of the actor, placed below its root component.
+                var ownParts = model == null && rigged.Length == 0 && target is { } owner && !spawnable
+                    && !possessables.Any(p => Guid(p["ParentGuid"]) == id)
+                    ? Components(owner).Where(c => Type(c.Value).Contains("StaticMeshComponent") && MeshOf(c) != null).ToArray() : [];
+                if (ownParts.Length > 1 && target is { } holder)
+                {
+                    var root = Locate(holder["RootComponent"]);
+                    foreach (var part in ownParts)
+                    {
+                        var partModel = MeshOf(part)!.Value.Path;
+                        var partId = $"{id}/{Text(part.Value["Name"]) ?? part.Index.ToString()}";
+                        var partFile = source.FilePath(partModel);
+                        if (partFile == null) Miss(partModel);
+                        bindings.Add(new SequenceBinding(partId, Text(part.Value["Name"]) ?? partId, "actor", id, partFile,
+                            partFile == null ? null : "level", partFile == null ? Packages.PackageName(partModel) : null, false));
+                        if (Matrix4x4.Decompose(BelowRoot(part, root), out var ps, out var pq, out var pt))
+                            fromLevel.Add(Constant(partId, "transform", "LevelTransform", "Transform", new()
+                            {
+                                ["tx"] = pt.X, ["ty"] = pt.Y, ["tz"] = pt.Z, ["qx"] = pq.X, ["qy"] = pq.Y, ["qz"] = pq.Z, ["qw"] = pq.W, ["sx"] = ps.X, ["sy"] = ps.Y, ["sz"] = ps.Z,
+                            }));
+                    }
+                }
+                if (model == null && rigged.Length == 0 && ownParts.Length <= 1 && source.ModelByName(Text(item["Name"]) ?? "") is { } guess) (model, from) = (guess, "name");
                 var file = model == null ? null : source.FilePath(model);
                 var missing = lost.GetValueOrDefault(id);
                 if (model != null && file == null)
@@ -342,6 +365,34 @@ public sealed class SequenceReader(ISequenceSource source)
             {
                 m *= Skeleton.Local(new MeshBone("", -1, Location(c["RelativeLocation"]), Rotation(c["RelativeRotation"]), Scale(c["RelativeScale3D"])));
                 current = throughActors && BoundParent(c) == null ? Locate(c["AttachParent"]) : null;
+            }
+            return m;
+        }
+
+        /// <summary>A component's property, or its blueprint template's when the instance does not override it.</summary>
+        private JToken? Inherited(Node component, string name)
+        {
+            Node? current = component;
+            for (var depth = 0; current is { } c && depth < 8; depth++)
+            {
+                if (c[name] is { } value) return value;
+                current = Locate(c.Value["Template"]);
+            }
+            return null;
+        }
+
+        /// <summary>Placement of a component relative to its actor's root component (the root itself left out).</summary>
+        private Matrix4x4 BelowRoot(Node component, Node? root)
+        {
+            var m = Matrix4x4.Identity;
+            Node? current = component;
+            for (var depth = 0; current is { } c && depth < 16; depth++)
+            {
+                if (root is { } r && ReferenceEquals(c.Exports, r.Exports) && c.Index == r.Index) break;
+                var parent = Locate(Inherited(c, "AttachParent"));
+                if (parent == null && depth > 0) break; // the template's own root
+                m *= Skeleton.Local(new MeshBone("", -1, Location(Inherited(c, "RelativeLocation")), Rotation(Inherited(c, "RelativeRotation")), Scale(Inherited(c, "RelativeScale3D"))));
+                current = parent;
             }
             return m;
         }

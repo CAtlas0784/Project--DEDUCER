@@ -219,6 +219,37 @@ public class NiagaraVmProbe
             File.WriteAllText(outFile, sb.ToString());
             return;
         }
+        if (path.StartsWith("types:"))
+        {
+            // types:<name part>: CUE4Parse types whose name contains it, with their public members.
+            foreach (var t in typeof(CUE4Parse.UE4.Assets.IoPackage).Assembly.GetTypes().Where(t => t.FullName!.Contains(path[6..], StringComparison.OrdinalIgnoreCase)))
+            {
+                sb.AppendLine(t.FullName + " : " + t.BaseType?.Name);
+                foreach (var m in t.GetMembers(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.DeclaredOnly).Take(40))
+                    sb.AppendLine("   " + m.MemberType + " " + m);
+            }
+            File.WriteAllText(outFile, sb.ToString());
+            return;
+        }
+        if (path.StartsWith("levelactors:"))
+        {
+            // levelactors:<path part>: every .umap under it, with each PersistentLevel actor's class and asset refs.
+            foreach (var f in pkgs.Provider.Files.Keys.Where(k => k.EndsWith(".umap") && k.Contains(path[12..], StringComparison.OrdinalIgnoreCase)).OrderBy(k => k))
+            {
+                sb.AppendLine("== " + f);
+                try
+                {
+                    foreach (var e in pkgs.Load(f[..^5]).GetExports().Where(x => x.Outer?.Name == "PersistentLevel"))
+                    {
+                        var refs = e.GetExports_Components().SelectMany(c => c.Properties).Select(p => p.Tag?.GenericValue).OfType<FPackageIndex>().Where(i => !i.IsNull).Select(i => i.Name).Distinct().Take(4);
+                        sb.AppendLine($"  {e.ExportType} {e.Name} {string.Join(",", refs)}");
+                    }
+                }
+                catch (Exception ex) { sb.AppendLine("  error " + ex.Message); }
+            }
+            File.WriteAllText(outFile, sb.ToString());
+            return;
+        }
         if (path.StartsWith("meshesin:"))
         {
             // meshesin:<map name part>|<mesh name part>: which levels place that mesh.
