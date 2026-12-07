@@ -394,7 +394,7 @@ export function gpuSamples(particles: GpuParticle[]): import('./vfxSim').Particl
     sx: p.q ? p.size[0] : p.size[0] / 100, sy: p.q ? p.size[0] : p.size[1] / 100, sz: p.q ? p.size[0] : 1,
     r: p.color[0], g: p.color[1], b: p.color[2], a: p.color[3],
     subImage: p.frame, rotDeg: p.rot, ...(p.q ? meshEuler(...p.q) : { rxDeg: 0, ryDeg: 0, rzDeg: 0 }),
-    d0: p.dyn?.[0] ?? 0, d1: p.dyn?.[1] ?? 0, d2: p.dyn?.[2] ?? 0, d3: p.dyn?.[3] ?? 0,
+    d0: 0, d1: 0, d2: 0, d3: 0,
   }))
 }
 

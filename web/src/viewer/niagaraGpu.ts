@@ -17,8 +17,6 @@ export type GpuParticle = {
   rot: number; frame: number
   /** Mesh particles: orientation in Unreal axes (x, y, z, w), and `size[0]` is then a scale factor. */
   q?: [number, number, number, number]
-  /** The first dynamic material parameter. */
-  dyn?: [number, number, number, number]
   // Fixed for the particle's life: the shader seeds each of these draws with its UniqueID.
   r: number[]
 }
@@ -165,10 +163,10 @@ const airborneDust: GpuKernel = {
   },
 }
 
-// The debris meshes' curves over normalised age: scale (from age 0.5 on), spin rate, and dynamic parameter 1's z.
+// The debris meshes' curves over normalised age: scale (from age 0.5 on) and spin rate. The third feeds the second
+// dynamic material parameter, which the viewer's materials do not read.
 const debrisScale = [1, 1, 0.999, 0.999, 0.998, 0.997, 0.995, 0.993, 0.991, 0.989, 0.986, 0.983, 0.98, 0.976, 0.973, 0.969, 0.964, 0.959, 0.954, 0.949, 0.944, 0.938, 0.932, 0.925, 0.918, 0.911, 0.904, 0.896, 0.888, 0.88, 0.871, 0.862, 0.853, 0.843, 0.833, 0.823, 0.812, 0.801, 0.79, 0.778, 0.766, 0.754, 0.741, 0.729, 0.715, 0.702, 0.688, 0.673, 0.659, 0.644, 0.628, 0.613, 0.597, 0.58, 0.564, 0.547, 0.529, 0.511, 0.493, 0.475, 0.456, 0.437, 0.417, 0.397, 0.377, 0.356, 0.335, 0.313, 0.292, 0.269, 0.247, 0.224, 0.201, 0.177, 0.153, 0.128, 0.103, 0.0781, 0.0525, 0.0264, 0]
 const debrisSpin = [1, 0.941, 0.884, 0.83, 0.779, 0.73, 0.683, 0.639, 0.597, 0.558, 0.521, 0.486, 0.453, 0.422, 0.394, 0.368, 0.344, 0.321, 0.301, 0.283, 0.267, 0.252, 0.24, 0.229, 0.22, 0.213, 0.207, 0.203, 0.201, 0.2]
-const debrisParam = [10, 10, 10, 10, 10, 9.99, 9.99, 9.99, 9.98, 9.98, 9.97, 9.97, 9.96, 9.96, 9.95, 9.94, 9.93, 9.92, 9.91, 9.9, 9.88, 9.87, 9.86, 9.84, 9.82, 9.81, 9.79, 9.77, 9.75, 9.73, 9.7, 9.68, 9.66, 9.63, 9.6, 9.58, 9.55, 9.51, 9.48, 9.45, 9.42, 9.38, 9.34, 9.3, 9.26, 9.22, 9.18, 9.13, 9.09, 9.04, 8.99, 8.94, 8.89, 8.84, 8.78, 8.72, 8.67, 8.61, 8.54, 8.48, 8.42, 8.35, 8.28, 8.21, 8.14, 8.06, 7.98, 7.91, 7.83, 7.74, 7.66, 7.57, 7.49, 7.4, 7.3, 7.21, 7.11, 7.01, 6.91, 6.81, 6.7, 6.6, 6.49, 6.38, 6.26, 6.14, 6.03, 5.9, 5.78, 5.65, 5.53, 5.4, 5.26, 5.13, 4.99, 4.85, 4.7, 4.56, 4.41, 4.26, 4.1, 3.95, 3.79, 3.63, 3.46, 3.29, 3.12, 2.95, 2.77, 2.59, 2.41, 2.23, 2.04, 1.85, 1.66, 1.46, 1.26, 1.06, 0.853, 0.644, 0.433, 0.218, 2.86e-06]
 
 type Debris = { color: [number, number, number]; colorRange: [number, number, number]; speed: [number, number]; kick: number; wind: [number, number]; force: [number, number]; frequency: [number, number]; drag: number; gain: [number, number]; alpha: number }
 
@@ -187,7 +185,7 @@ const debris = (d: Debris): GpuKernel => ({
     const q: [number, number, number, number] = [Math.sqrt(1 - u) * Math.sin(a), Math.sqrt(1 - u) * Math.cos(a), Math.sqrt(u) * Math.sin(b), Math.sqrt(u) * Math.cos(b)]
     const out: GpuParticle = {
       id, age: 0, life: r(0.5, 1.5), p, v: [0, 0, 0], size0: [scale, scale], size: [scale, scale], color, color0: [...color], rot: 0, frame: 0,
-      q, dyn: [0, 0, 0, 0],
+      q,
       // wind, field strength, field frequency, colour gain
       r: [r(...d.wind), r(...d.force), r(...d.frequency), r(...d.gain)],
     }
@@ -213,9 +211,9 @@ const debris = (d: Debris): GpuKernel => ({
       p.q = [w * dx + x * dw + y * dz - z * dy, w * dy - x * dz + y * dw + z * dx, w * dz + x * dy - y * dx + z * dw, w * dw - x * dx - y * dy - z * dz]
     }
     noise(p, o, field, frequency)
-    move(p, dt, o, wind, -150, strength, d.drag)
+    // Gravity (500, 0, -150) on top of the wind.
+    move(p, dt, o, 500 + wind, -150, strength, d.drag)
     p.color = [p.color0[0] * gain, p.color0[1] * gain, p.color0[2] * gain, p.color0[3] * d.alpha]
-    p.dyn = [0, 0, curve(debrisParam, t), 0]
     return true
   },
 })
