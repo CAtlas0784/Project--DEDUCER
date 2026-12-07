@@ -173,7 +173,7 @@ export class VmSystemSim {
       const n = Math.min(Math.max(0, Math.round(count)), MAX_PARTICLES - es.gpu.length)
       for (let i = 0; i < n; i++) {
         // Spawned part of the way through the tick, then updated for the rest of it.
-        const p = kernel.spawn(es.totalSpawned++, box)
+        const p = kernel.spawn(es.totalSpawned++, box, this.owner, field)
         if (kernel.update(p, Math.max(0, dt - (startDt + i * interval)), this.owner, field)) es.gpu.push(p)
       }
     }
@@ -374,14 +374,27 @@ export class VmSystemSim {
  * Particles in the renderer's terms: Unreal (X, Y, Z) cm become three.js (X, Z, Y) m, the same mapping as the rest
  * of the viewer. Attributes an emitter does not write keep the renderer's neutral value.
  */
+/** A mesh orientation from Unreal axes: swapping Y and Z mirrors space, so the axis is mirrored and the angle reversed. */
+function meshEuler(x: number, y: number, z: number, w: number) {
+  const qx = -x, qy = -z, qz = -y, qw = w
+  // Euler XYZ (three.js default order) from the quaternion.
+  const m11 = 1 - 2 * (qy * qy + qz * qz), m12 = 2 * (qx * qy - qz * qw), m13 = 2 * (qx * qz + qy * qw)
+  const m22 = 1 - 2 * (qx * qx + qz * qz), m23 = 2 * (qy * qz - qx * qw), m32 = 2 * (qy * qz + qx * qw), m33 = 1 - 2 * (qx * qx + qy * qy)
+  const ry = Math.asin(Math.max(-1, Math.min(1, m13)))
+  const [rx, rz] = Math.abs(m13) < 0.9999999 ? [Math.atan2(-m23, m33), Math.atan2(-m12, m11)] : [Math.atan2(m32, m22), 0]
+  const deg = 180 / Math.PI
+  return { rxDeg: rx * deg, ryDeg: ry * deg, rzDeg: rz * deg }
+}
+
 export function gpuSamples(particles: GpuParticle[]): import('./vfxSim').ParticleSample[] {
   return particles.map((p) => ({
     spawnIndex: p.id, age: p.age, lifetime: p.life, normalizedAge: p.age / p.life,
     px: p.p[0] / 100, py: p.p[2] / 100, pz: p.p[1] / 100,
     vx: p.v[0] / 100, vy: p.v[2] / 100, vz: p.v[1] / 100,
-    sx: p.size[0] / 100, sy: p.size[1] / 100, sz: 1,
+    sx: p.q ? p.size[0] : p.size[0] / 100, sy: p.q ? p.size[0] : p.size[1] / 100, sz: p.q ? p.size[0] : 1,
     r: p.color[0], g: p.color[1], b: p.color[2], a: p.color[3],
-    subImage: p.frame, rotDeg: p.rot, rxDeg: 0, ryDeg: 0, rzDeg: 0, d0: 0, d1: 0, d2: 0, d3: 0,
+    subImage: p.frame, rotDeg: p.rot, ...(p.q ? meshEuler(...p.q) : { rxDeg: 0, ryDeg: 0, rzDeg: 0 }),
+    d0: p.dyn?.[0] ?? 0, d1: p.dyn?.[1] ?? 0, d2: p.dyn?.[2] ?? 0, d3: p.dyn?.[3] ?? 0,
   }))
 }
 
@@ -401,17 +414,7 @@ export function toParticleSamples(ds: DataSet | null): import('./vfxSim').Partic
   for (let i = 0; i < ds.count; i++) {
     const lifetime = f(life, 0, i, 1)
     const a = f(age, 0, i, 0)
-    // Mesh orientation: swapping Y and Z mirrors space, so the rotation axis is mirrored and the angle reversed.
-    let rx = 0, ry = 0, rz = 0
-    if (orient) {
-      const qx = -f(orient, 0, i, 0), qy = -f(orient, 2, i, 0), qz = -f(orient, 1, i, 0), qw = f(orient, 3, i, 1)
-      // Euler XYZ (three.js default order) from the quaternion.
-      const m11 = 1 - 2 * (qy * qy + qz * qz), m12 = 2 * (qx * qy - qz * qw), m13 = 2 * (qx * qz + qy * qw)
-      const m22 = 1 - 2 * (qx * qx + qz * qz), m23 = 2 * (qy * qz - qx * qw), m32 = 2 * (qy * qz + qx * qw), m33 = 1 - 2 * (qx * qx + qy * qy)
-      ry = Math.asin(Math.max(-1, Math.min(1, m13)))
-      if (Math.abs(m13) < 0.9999999) { rx = Math.atan2(-m23, m33); rz = Math.atan2(-m12, m11) } else { rx = Math.atan2(m32, m22); rz = 0 }
-    }
-    const deg = 180 / Math.PI
+    const euler = orient ? meshEuler(f(orient, 0, i, 0), f(orient, 1, i, 0), f(orient, 2, i, 0), f(orient, 3, i, 1)) : { rxDeg: 0, ryDeg: 0, rzDeg: 0 }
     const sx = size ? f(size, 0, i, 10) / 100 : scale ? f(scale, 0, i, 1) : width ? f(width, 0, i, 10) / 100 : 0.1
     const sy = size ? f(size, 1, i, 10) / 100 : scale ? f(scale, 2, i, 1) : sx
     out.push({
@@ -425,7 +428,7 @@ export function toParticleSamples(ds: DataSet | null): import('./vfxSim').Partic
       r: f(col, 0, i, 1), g: f(col, 1, i, 1), b: f(col, 2, i, 1), a: f(col, 3, i, 1),
       subImage: f(sub, 0, i, 0),
       rotDeg: f(rot, 0, i, 0),
-      rxDeg: rx * deg, ryDeg: ry * deg, rzDeg: rz * deg,
+      ...euler,
       d0: f(dyn, 0, i, 0), d1: f(dyn, 1, i, 0), d2: f(dyn, 2, i, 0), d3: f(dyn, 3, i, 0),
       align: align ? [f(align, 0, i, 0), f(align, 2, i, 0), f(align, 1, i, 0)] : undefined,
       facing: facing ? [f(facing, 0, i, 0), f(facing, 2, i, 0), f(facing, 1, i, 0)] : undefined,
