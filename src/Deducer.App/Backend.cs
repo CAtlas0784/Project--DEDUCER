@@ -643,6 +643,8 @@ internal sealed class Backend : IDisposable
                     ".wav" => "audio/wav",
                     ".webm" => "video/webm",
                     ".glb" => "model/gltf-binary",
+                    ".ttf" => "font/ttf",
+                    ".otf" => "font/otf",
                     _ => "application/octet-stream",
                 };
                 var fileBytes = File.ReadAllBytes(safeFull);

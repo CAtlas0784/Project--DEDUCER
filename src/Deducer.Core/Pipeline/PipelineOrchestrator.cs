@@ -99,6 +99,7 @@ public sealed class PipelineOrchestrator : IDisposable
     private int _cachedExtractedCount;
     private int _cachedVerifiedCount;
     private int _cachedUnsupportedCount;
+    private int _cachedSidecarCount;
     private long _cachedOutputBytes;
     private int _cachedFailedCount;
     private int _lastQueuedCount;
@@ -287,7 +288,8 @@ public sealed class PipelineOrchestrator : IDisposable
                 KeyDiscoveryRefreshed: _keyDiscoveryRefreshed,
                 KeyDiscoveryReason: _keyDiscoveryReason,
                 FileAccounting: _cachedFileAccounting,
-                AssetsUnsupported: _cachedUnsupportedCount);
+                AssetsUnsupported: _cachedUnsupportedCount,
+                AssetsSidecarLinked: _cachedSidecarCount);
         }
     }
 
@@ -523,6 +525,9 @@ public sealed class PipelineOrchestrator : IDisposable
             _checkpoint.FailedItems.TryGetValue(objectOrFilePath, out failed);
         }
 
+        LinkedSidecarItem? sidecar = null;
+        lock (_stateGate) { _checkpoint.SidecarItems.TryGetValue(objectOrFilePath, out sidecar); }
+
         string? containerName = null;
         string? pkgFolder = null;
         var resolvedPath = lib != null ? TryResolveInLibrary(lib, objectOrFilePath) : null;
@@ -537,6 +542,8 @@ public sealed class PipelineOrchestrator : IDisposable
                 lock (_stateGate) { _checkpoint.UnsupportedItems.TryGetValue(resolvedPath, out unsupported); }
             if (failed == null)
                 lock (_stateGate) { _checkpoint.FailedItems.TryGetValue(resolvedPath, out failed); }
+            if (sidecar == null)
+                lock (_stateGate) { _checkpoint.SidecarItems.TryGetValue(resolvedPath, out sidecar); }
         }
 
         var known = idx?.FindByPath(objectOrFilePath);
@@ -562,6 +569,7 @@ public sealed class PipelineOrchestrator : IDisposable
             : known?.Status ?? AssetAvailabilityStatus.FILE_MISSING;
 
         var reason = extracted?.VerificationReason
+            ?? (sidecar != null ? $"Parent-linked streaming sidecar ({sidecar.ParentPackagePath})" : null)
             ?? unsupported?.Reason
             ?? failed?.Error
             ?? (resolvedPath != null ? "Payload readable in mounted archive" : cont?.Error ?? known?.StatusReason ?? "Not found");
@@ -791,8 +799,9 @@ public sealed class PipelineOrchestrator : IDisposable
             var skippedUnchanged = 0;
             var useFastStatVerify = plannedEntries.Count > 2000;
             var planResults = new (bool Skip, GameFileEntry Entry, ExtractedAssetRecord? Updated)[plannedEntries.Count];
-            var planParallelism = _settings.MaxConcurrency > 0 ? _settings.MaxConcurrency : Math.Clamp(Environment.ProcessorCount / 2, 1, 4);
+            var planParallelism = _settings.MaxConcurrency > 0 ? _settings.MaxConcurrency : Math.Clamp(Environment.ProcessorCount / 2, 2, 8);
             var planChecked = 0;
+            var extractorUpgraded = checkpoint.ExtractorVersion < ExtractionService.CurrentExtractorVersion;
             lock (_stateGate)
             {
                 _total = plannedEntries.Count;
@@ -825,7 +834,7 @@ public sealed class PipelineOrchestrator : IDisposable
                         {
                             if (useFastStatVerify &&
                                 prev.Status == AssetAvailabilityStatus.EXTRACTED_VERIFIED &&
-                                prev.SizeBytes > 0 &&
+                                (prev.SizeBytes > 0 || prev.Format is "text" or "proto") &&
                                 !string.IsNullOrEmpty(prev.Sha256) &&
                                 fi.Length == prev.SizeBytes &&
                                 fi.LastWriteTimeUtc <= prev.ExtractedAt.UtcDateTime.AddSeconds(10))
@@ -862,7 +871,17 @@ public sealed class PipelineOrchestrator : IDisposable
                     }
                 }
 
-                if (!forceReExtract && !retryFailedOnly && checkpoint.UnsupportedItems.TryGetValue(entry.Path, out var prevUnsup) &&
+                if (!forceReExtract && !retryFailedOnly &&
+                    checkpoint.SidecarItems.TryGetValue(entry.Path, out var prevSidecar) &&
+                    prevSidecar.SourceFingerprint == fp &&
+                    nextLib.Files.ContainsKey(prevSidecar.ParentPackagePath))
+                {
+                    planResults[i] = (true, entry, null);
+                    return;
+                }
+
+                if (!forceReExtract && !retryFailedOnly && !extractorUpgraded &&
+                    checkpoint.UnsupportedItems.TryGetValue(entry.Path, out var prevUnsup) &&
                     prevUnsup.SourceFingerprint == fp)
                 {
                     var canNowHandle = entry.Ext == "wem" && nextDecoder.Available;
@@ -917,7 +936,7 @@ public sealed class PipelineOrchestrator : IDisposable
 
                 var concurrency = _settings.MaxConcurrency > 0
                     ? _settings.MaxConcurrency
-                    : Math.Clamp(Environment.ProcessorCount / 2, 1, 4);
+                    : Math.Clamp(Environment.ProcessorCount / 2, 2, 8);
                 var parallelOpts = new ParallelOptions { MaxDegreeOfParallelism = concurrency, CancellationToken = ct };
                 var checkpointCounter = 0;
                 var lastCheckpointAt = DateTimeOffset.UtcNow;
@@ -948,19 +967,35 @@ public sealed class PipelineOrchestrator : IDisposable
                             checkpoint.ExtractedItems.TryGetValue(entry.Path, out var prevRec);
                             var hadFail = checkpoint.FailedItems.Remove(entry.Path);
                             var hadUnsupported = checkpoint.UnsupportedItems.Remove(entry.Path);
+                            var hadSidecar = checkpoint.SidecarItems.Remove(entry.Path);
                             checkpoint.ExtractedItems[entry.Path] = rec;
                             newlyExtractedPaths.Add(entry.Path);
                             Interlocked.Add(ref _bytesProcessed, rec.SizeBytes);
-                            ApplyExtractedStatUpdate(prevRec, rec, hadFail, hadUnsupported);
+                            ApplyExtractedStatUpdate(prevRec, rec, hadFail, hadUnsupported, hadSidecar);
+                        }
+                        else if (outcome.Sidecar != null)
+                        {
+                            var hadFail = checkpoint.FailedItems.Remove(entry.Path);
+                            var hadUnsupported = checkpoint.UnsupportedItems.Remove(entry.Path);
+                            var isNewSidecar = !checkpoint.SidecarItems.ContainsKey(entry.Path);
+                            checkpoint.SidecarItems[entry.Path] = outcome.Sidecar;
+                            lock (_stateGate)
+                            {
+                                if (hadFail && _cachedFailedCount > 0) _cachedFailedCount--;
+                                if (hadUnsupported && _cachedUnsupportedCount > 0) _cachedUnsupportedCount--;
+                                if (isNewSidecar) _cachedSidecarCount++;
+                            }
                         }
                         else if (outcome.Unsupported != null)
                         {
                             var hadFail = checkpoint.FailedItems.Remove(entry.Path);
+                            var hadSidecar = checkpoint.SidecarItems.Remove(entry.Path);
                             var isNewUnsup = !checkpoint.UnsupportedItems.ContainsKey(entry.Path);
                             checkpoint.UnsupportedItems[entry.Path] = outcome.Unsupported;
                             lock (_stateGate)
                             {
                                 if (hadFail && _cachedFailedCount > 0) _cachedFailedCount--;
+                                if (hadSidecar && _cachedSidecarCount > 0) _cachedSidecarCount--;
                                 if (isNewUnsup) _cachedUnsupportedCount++;
                             }
                         }
@@ -977,7 +1012,7 @@ public sealed class PipelineOrchestrator : IDisposable
                         _currentItem = entry.Path;
                         checkpointCounter++;
                         var now = DateTimeOffset.UtcNow;
-                        if (checkpointCounter >= 4000 && now - lastCheckpointAt >= TimeSpan.FromSeconds(15))
+                        if (checkpointCounter >= 15000 && now - lastCheckpointAt >= TimeSpan.FromSeconds(45))
                         {
                             checkpointCounter = 0;
                             lastCheckpointAt = now;
@@ -1009,6 +1044,8 @@ public sealed class PipelineOrchestrator : IDisposable
                 if (!string.IsNullOrWhiteSpace(c.KeyGuid))
                     checkpoint.ContainerKeyGuids[c.ContainerName] = c.KeyGuid;
             }
+            if (_activeScope == ExtractScope.Full && !retryFailedOnly)
+                checkpoint.ExtractorVersion = ExtractionService.CurrentExtractorVersion;
             checkpoint.LastCompletedStage = PipelineState.VERIFYING;
             checkpoint.UpdatedAt = DateTimeOffset.UtcNow;
             SaveCheckpoint(build, checkpoint);
@@ -1071,7 +1108,8 @@ public sealed class PipelineOrchestrator : IDisposable
                 ExpectedKeyGuids: finalScan.KeyCoverage?.ExpectedGuidCount ?? 0,
                 ValidatedKeyGuids: finalScan.KeyCoverage?.ValidatedGuidCount ?? 0,
                 KeyCompletionGate: finalScan.KeyCoverage?.CompletionGate ?? "NOT_COMPLETE",
-                AssetsUnsupported: checkpoint.UnsupportedItems.Count);
+                AssetsUnsupported: checkpoint.UnsupportedItems.Count,
+                AssetsSidecarLinked: checkpoint.SidecarItems.Count);
             history.Add(runEntry);
             SaveHistory(build, history);
             Log($"Pipeline finished ({finalState}): {runEntry.SummaryMessage}");
@@ -1456,6 +1494,17 @@ public sealed class PipelineOrchestrator : IDisposable
                 catch (IOException) { }
                 catch (UnauthorizedAccessException) { }
             }
+
+            foreach (var staleTmp in Directory.EnumerateFiles(dir, "checkpoint.dat.*.tmp"))
+            {
+                try
+                {
+                    if (DateTime.UtcNow - File.GetLastWriteTimeUtc(staleTmp) > TimeSpan.FromMinutes(5))
+                        File.Delete(staleTmp);
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
         }
         finally
         {
@@ -1547,13 +1596,14 @@ public sealed class PipelineOrchestrator : IDisposable
         _cachedExtractedCount = cp.ExtractedItems.Count;
         _cachedVerifiedCount = verified;
         _cachedUnsupportedCount = cp.UnsupportedItems.Count;
+        _cachedSidecarCount = cp.SidecarItems.Count;
         _cachedOutputBytes = bytes;
         _cachedFailedCount = cp.FailedItems.Count;
         _cachedByCategory = cats.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase);
     }
 
-    private void ApplyExtractedStatUpdate(ExtractedAssetRecord? previous, ExtractedAssetRecord current, bool removedFailure, bool removedUnsupported = false)
+    private void ApplyExtractedStatUpdate(ExtractedAssetRecord? previous, ExtractedAssetRecord current, bool removedFailure, bool removedUnsupported = false, bool removedSidecar = false)
     {
         lock (_stateGate)
         {
@@ -1561,6 +1611,8 @@ public sealed class PipelineOrchestrator : IDisposable
                 _cachedFailedCount--;
             if (removedUnsupported && _cachedUnsupportedCount > 0)
                 _cachedUnsupportedCount--;
+            if (removedSidecar && _cachedSidecarCount > 0)
+                _cachedSidecarCount--;
 
             if (previous == null)
             {
@@ -1626,6 +1678,7 @@ public sealed class PipelineOrchestrator : IDisposable
         var extRaw = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var rawBinaryOnly = 0;
         var mountedExtracted = 0;
+        var mountedSidecars = 0;
         var mountedUnsupported = 0;
         var mountedFailed = 0;
         var mountedPending = 0;
@@ -1638,14 +1691,18 @@ public sealed class PipelineOrchestrator : IDisposable
             var extKey = string.IsNullOrEmpty(f.Ext) ? "(none)" : f.Ext.ToLowerInvariant();
             extRaw[extKey] = extRaw.GetValueOrDefault(extKey) + 1;
             var isCore = extKey is "data" or "proto";
-            if (extKey is not ("data" or "proto" or "usm" or "wem" or "uasset" or "locres" or "png" or "svg" or "txt" or "ini" or "cfg" or "json" or "uplugin" or "upluginmanifest" or "uproject" or "xml" or "csv" or "lua" or "md" or "tps" or "pem"))
+            if (extKey is not ("data" or "proto" or "usm" or "wem" or "uasset" or "umap" or "locres" or "png" or "svg" or "txt" or "ini" or "cfg" or "json" or "uplugin" or "upluginmanifest" or "uproject" or "xml" or "csv" or "lua" or "md" or "tps" or "pem" or "bnk" or "luac" or "ufont" or "ttf" or "otf" or "res" or "brk" or "icu" or "nrm" or "cfu" or "locmeta" or "bgiddata" or "ushaderbytecode" or "upipelinecache" or "tmp"))
                 rawBinaryOnly++;
 
             // Strictly mutually exclusive primary partition across all unique mounted virtual paths:
-            // Extracted > Unsupported > Failed > Pending
+            // Extracted > Sidecars > Unsupported > Failed > Pending
             if (checkpoint.ExtractedItems.ContainsKey(f.Path))
             {
                 mountedExtracted++;
+            }
+            else if (checkpoint.SidecarItems.ContainsKey(f.Path))
+            {
+                mountedSidecars++;
             }
             else if (checkpoint.UnsupportedItems.TryGetValue(f.Path, out var unsup))
             {
@@ -1685,7 +1742,7 @@ public sealed class PipelineOrchestrator : IDisposable
         var unsupportedTotal = checkpoint.UnsupportedItems.Count;
         var derivedTotal = Math.Max(0, extractedTotal - mountedExtracted);
         var derivedNote = derivedTotal > 0 ? $" + {derivedTotal:N0} derived artifact(s) e.g. Protocol/cmd_id.json = {extractedTotal:N0} total extracted" : "";
-        var note = $"Mounted {library.Sorted.Count:N0} unique virtual files across {scan.Summary.ReadableContainers} unlocked containers ({rawCopies:N0} raw VFS entries minus {dupOverrides:N0} patch overrides). Exact partition: {mountedExtracted:N0} mounted extracted + {mountedUnsupported:N0} unsupported/on-demand ({onDemandPreviewable:N0} viewable + {genuineUnsupported:N0} no-parser) + {mountedFailed:N0} failed + {mountedPending:N0} pending = {mountedExtracted + mountedUnsupported + mountedFailed + mountedPending:N0}{derivedNote}. Core (.data + .proto): {eligibleCore:N0}. TSV index ({indexedTotal:N0} name-only rows) covers {indexedLocked:N0} locked + {indexedReadable:N0} readable paths separately.";
+        var note = $"Mounted {library.Sorted.Count:N0} unique virtual files across {scan.Summary.ReadableContainers} unlocked containers ({rawCopies:N0} raw VFS entries minus {dupOverrides:N0} patch overrides). Exact partition: {mountedExtracted:N0} mounted extracted + {mountedSidecars:N0} parent-linked sidecars + {mountedUnsupported:N0} unsupported/on-demand ({onDemandPreviewable:N0} viewable + {genuineUnsupported:N0} no-parser) + {mountedFailed:N0} failed + {mountedPending:N0} pending = {mountedExtracted + mountedSidecars + mountedUnsupported + mountedFailed + mountedPending:N0}{derivedNote}. Core (.data + .proto): {eligibleCore:N0}. TSV index ({indexedTotal:N0} name-only rows) covers {indexedLocked:N0} locked + {indexedReadable:N0} readable paths separately.";
 
         return new FileAccountingSummary(
             DiscoveredUniqueFiles: library.Sorted.Count,
@@ -1712,7 +1769,8 @@ public sealed class PipelineOrchestrator : IDisposable
             DerivedArtifactsTotal: derivedTotal,
             PendingTotal: mountedPending,
             OnDemandPreviewableTotal: onDemandPreviewable,
-            GenuineUnsupportedTotal: genuineUnsupported);
+            GenuineUnsupportedTotal: genuineUnsupported,
+            SidecarLinkedTotal: mountedSidecars);
     }
 
     public void Dispose()

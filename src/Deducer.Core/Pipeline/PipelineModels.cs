@@ -67,8 +67,18 @@ public sealed record FailedExtractionItem(
     DateTimeOffset FailedAt,
     string SourceContainerPath = "");
 
+public sealed record LinkedSidecarItem(
+    string SourcePath,
+    string ParentPackagePath,
+    string ParentKind,
+    long SizeBytes,
+    string SourceFingerprint,
+    DateTimeOffset RecordedAt,
+    string SourceContainerPath = "");
+
 public sealed class PipelineCheckpoint
 {
+    public int ExtractorVersion { get; set; } = 1;
     public string Build { get; set; } = "";
     public string GameDir { get; set; } = "";
     public ExtractScope Scope { get; set; } = ExtractScope.Core;
@@ -81,6 +91,7 @@ public sealed class PipelineCheckpoint
     public Dictionary<string, ExtractedAssetRecord> ExtractedItems { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, UnsupportedExtractionItem> UnsupportedItems { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, FailedExtractionItem> FailedItems { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, LinkedSidecarItem> SidecarItems { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
 }
 
@@ -104,7 +115,8 @@ public sealed record PipelineRunHistoryEntry(
     int ExpectedKeyGuids = 0,
     int ValidatedKeyGuids = 0,
     string KeyCompletionGate = "NOT_COMPLETE",
-    int AssetsUnsupported = 0);
+    int AssetsUnsupported = 0,
+    int AssetsSidecarLinked = 0);
 
 public sealed record PipelineStatusSnapshot(
     PipelineState State,
@@ -162,7 +174,8 @@ public sealed record PipelineStatusSnapshot(
     bool KeyDiscoveryRefreshed = false,
     string KeyDiscoveryReason = "",
     FileAccountingSummary? FileAccounting = null,
-    int AssetsUnsupported = 0);
+    int AssetsUnsupported = 0,
+    int AssetsSidecarLinked = 0);
 
 public sealed record AssetProvenanceSnapshot(
     string SourcePath,
