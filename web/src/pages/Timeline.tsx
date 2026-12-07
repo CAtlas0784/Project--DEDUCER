@@ -390,7 +390,12 @@ export default function Timeline({ params }: PageProps) {
           p.evaluate(Math.min(time, sequence.end - 1e-4), v.activeCamera ?? v.camera)
           const camera = (c.gameCamera && p.camera) || v.camera
           if (levels) envStreamerRef.current?.setLevelShown(levels)
-          if (mapLightsRef.current?.group.parent) mapLightsRef.current.update(camera, envStreamerRef.current?.hiddenLevels ?? new Set(), p.mapActorShown, time, p.shotActors)
+          const rig = mapLightsRef.current
+          if (rig?.group.parent) {
+            rig.update(camera, envStreamerRef.current?.hiddenLevels ?? new Set(), p.mapActorShown, time, p.shotActors)
+            // Each shot fixes its own exposure; a uniform, so no shader changes.
+            if (rig.exposureNow != null) v.renderer.toneMappingExposure = rig.exposureNow
+          }
           envStreamerRef.current?.driveActorVisibility(p.mapActorShown)
           return camera
         }

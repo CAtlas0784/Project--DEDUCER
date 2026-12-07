@@ -25,7 +25,9 @@ public sealed record MapSky(float[] Sh, float Intensity, float[] Color, string? 
 
 /// <param name="ExposureEv100">Exposure of the level's unbound post-process volume (EV100), when it fixes one.</param>
 /// <param name="MainLight">The characters' main light a shot sets (<c>BP_CloseDoorTrigger.OverrideMainLightParam</c>).</param>
-public sealed record MapLighting(IReadOnlyList<MapLight> Lights, MapSky? Sky, float? ExposureEv100, MapMainLight? MainLight = null);
+/// <param name="ManualEv100">EV100 of a post-process volume with manual exposure, bounded or not: a shot's LGTMap sets
+/// one per shot (Cut020_H's biases run from -2.5 to 0). Exposure = 1 / (1.2 · 2^EV100).</param>
+public sealed record MapLighting(IReadOnlyList<MapLight> Lights, MapSky? Sky, float? ExposureEv100, MapMainLight? MainLight = null, float? ManualEv100 = null);
 
 /// <summary>
 /// Silver Palace's character key light: a directional light only character materials see. A level overrides it
@@ -52,10 +54,11 @@ public sealed class MapLightReader(Packages packages)
         MapSky? sky = null;
         float? exposure = null;
         MapMainLight? main = null;
+        float? manual = null;
         foreach (var e in exports)
         {
             if (e.ExportType == "SkyLightComponent") { sky ??= Sky(e, templates); continue; }
-            if (e.ExportType == "PostProcessVolume") { exposure ??= Exposure(e); continue; }
+            if (e.ExportType == "PostProcessVolume") { exposure ??= Exposure(e); manual ??= ManualExposure(e); continue; }
             if (e.ExportType == "BP_CloseDoorTrigger_C") { main ??= MainLight(e); continue; }
             var kind = e.ExportType switch
             {
@@ -91,7 +94,20 @@ public sealed class MapLightReader(Packages packages)
                     _ => "both",
                 }));
         }
-        return new MapLighting(lights, sky, exposure, main);
+        return new MapLighting(lights, sky, exposure, main, manual);
+    }
+
+    /// <summary>
+    /// Manual exposure without the physical camera: Unreal then uses EV100 = 0 shifted by the bias, i.e. an
+    /// exposure of 2^bias / 1.2, returned as EV100 = -bias.
+    /// </summary>
+    private static float? ManualExposure(UObject volume)
+    {
+        if (volume.Properties.FirstOrDefault(p => p.Name.Text == "bEnabled")?.Tag?.GenericValue is false) return null;
+        if (volume.Properties.FirstOrDefault(p => p.Name.Text == "Settings")?.Tag?.GenericValue is not FScriptStruct { StructType: FStructFallback settings }) return null;
+        object? Get(string name) => settings.Properties.FirstOrDefault(p => p.Name.Text == name)?.Tag?.GenericValue;
+        if (Get("AutoExposureMethod")?.ToString()?.EndsWith("AEM_Manual") != true || Get("AutoExposureApplyPhysicalCameraExposure") is true) return null;
+        return -(Get("AutoExposureBias") switch { float f => f, double d => (float)d, _ => 0f });
     }
 
     /// <summary>An enabled, desktop trigger's main light (each LGTMap also holds a <c>bMobileOnly</c> copy).</summary>

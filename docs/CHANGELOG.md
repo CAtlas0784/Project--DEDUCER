@@ -6,7 +6,8 @@
 - **Each shot lit by its own LGTMap (`MapLightReader.cs`, `mapLights.ts`, `sequence.ts`, `Timeline.tsx`)**: Every shot ships a light level beside its sequence (`ShotXXX/LGT/<shot>_LGTMap`; all 34 shots of Cut020_H, 3–31 lights each). Its lights join the pool while the shot plays; lights the shot sequence possesses follow their actor (a face/rim rig carried with a character) and hide when it hides them.
 - **Character and set lights kept apart (`MapLightReader.cs`, `mapLights.ts`, `character.ts`)**: Silver Palace's engine lights character ("limited") materials and the set separately: face and rim lights set `bValidForNonLimitedMaterial` false, set lights `bValidForLimitedMaterial` false. Lights now carry `affects`, character materials a `DEDUCER_CHARACTER` define, and the light's decay holds the mask, so no extra uniforms or programs. Blue set spots no longer bleach faces (Cut020_H 0:30).
 - **Character main light per shot (`MapLightReader.cs`, `mapLights.ts`)**: Each LGTMap's `BP_CloseDoorTrigger.OverrideMainLightParam` (intensity, temperature, direction; the `bMobileOnly` copy skipped) becomes a characters-only directional light while the shot plays. Its direction is the way the light travels: 57 of 64 shots across Cut004/014/020/022 point it down.
-- Proof: `docs/proof/shot-lights-cut020/` (before/after at 0:02, 0:30, 1:09).
+- **Exposure per shot (`MapLightReader.cs`, `mapLights.ts`, `Timeline.tsx`)**: Each LGTMap's post-process volume fixes manual exposure without the physical camera; its bias (Cut020_H: -2.5 to 0, the map's is -1.5) now sets `toneMappingExposure` (2^bias / 1.2) while the shot plays. A uniform, so no shader changes.
+- Proof: `docs/proof/shot-lights-cut020/` (before/after at 0:02, 0:30, 1:09; `exposure-1m09.png` at Shot023a's -2.5).
 
 ## 0.7.7 (2026-12-07)
 

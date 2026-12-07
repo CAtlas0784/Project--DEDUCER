@@ -28,6 +28,8 @@ export interface MapLightingJson {
   sky: { sh: number[]; intensity: number; color: [number, number, number]; source: string | null } | null
   exposureEv100: number | null
   /** The characters' key light a shot sets; see `MapMainLight`. */
+  /** EV100 of a manual-exposure volume, bounded or not (a shot's own exposure). */
+  manualEv100?: number | null
   mainLight?: { intensity: number; color: [number, number, number]; direction: [number, number, number] } | null
 }
 
@@ -69,7 +71,7 @@ export function markCharacterMaterial(material: THREE.Material) {
 
 interface Placed extends MapLightJson { level: string; world: THREE.Vector3; aim: THREE.Vector3 }
 /** A shot's own light level and the root time range it is loaded in. */
-interface ShotLights { start: number; end: number; level: string; lights: Placed[]; main: MapLightingJson['mainLight'] }
+interface ShotLights { start: number; end: number; level: string; lights: Placed[]; main: MapLightingJson['mainLight']; ev: number | null }
 
 const xAxis = new THREE.Vector3(1, 0, 0)
 
@@ -93,6 +95,8 @@ export class MapLightRig {
   readonly group = new THREE.Group()
   /** Display exposure for `renderer.toneMappingExposure`, from the level's EV100; null when the map sets none. */
   exposure: number | null = null
+  /** Exposure now: the active shot's own when it sets one, else the map's (`exposure`). Set by `update`. */
+  exposureNow: number | null = null
   /** Tuning against the game's own frames: one factor per falloff kind, and for the sky. */
   scale = { exponent: 1, squared: 1, sky: 1, sun: 1, main: 1 }
 
@@ -138,10 +142,10 @@ export class MapLightRig {
       const level = levelKey(path)
       const lights = (data?.lights ?? []).filter((l) => l.intensity > 0 && l.kind !== 'directional' && l.affects !== 'none')
         .map((l): Placed => ({ ...l, level, world: new THREE.Vector3(...l.position), aim: new THREE.Vector3(...l.direction).normalize() }))
-      return { start: s.start, end: s.end, level, lights, main: data?.mainLight ?? null }
+      return { start: s.start, end: s.end, level, lights, main: data?.mainLight ?? null, ev: data?.manualEv100 ?? null }
     }))
     if (token !== this.shotToken || signal?.aborted) return
-    this.shots = found.filter((s) => s.lights.length || s.main)
+    this.shots = found.filter((s) => s.lights.length || s.main || s.ev != null)
     this.lastPos.set(Infinity, 0, 0)
   }
 
@@ -212,6 +216,9 @@ export class MapLightRig {
     // hidden); the rest stay where the level puts them.
     const shot = time === undefined ? [] : this.shots.filter((s) => time >= s.start && time < s.end)
     this.setMain(shot.find((s) => s.main) ?? null)
+    // Unreal: exposure = 1 / (1.2 · 2^EV100).
+    const ev = shot.find((s) => s.ev != null)?.ev
+    this.exposureNow = ev != null ? 1 / (1.2 * 2 ** ev) : this.exposure
     let moving = false
     const shotLights: Placed[] = []
     for (const s of shot) for (const l of s.lights) {
