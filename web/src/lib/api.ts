@@ -163,6 +163,7 @@ export type FileAccountingSummary = {
   pendingTotal?: number
   onDemandPreviewableTotal?: number
   genuineUnsupportedTotal?: number
+  sidecarLinkedTotal?: number
 }
 
 export type AssetProvenanceSnapshot = {
@@ -414,6 +415,7 @@ export type PipelineStatus = {
   keyDiscoveryReason?: string
   fileAccounting?: FileAccountingSummary | null
   assetsUnsupported?: number
+  assetsSidecarLinked?: number
 }
 
 export type PipelineHistoryEntry = {
@@ -433,6 +435,7 @@ export type PipelineHistoryEntry = {
   outputBytes: number
   summaryMessage: string
   assetsUnsupported?: number
+  assetsSidecarLinked?: number
 }
 
 export type ExtractedAssetRecord = {
