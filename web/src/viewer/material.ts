@@ -100,7 +100,14 @@ export async function buildMaterial(info: MaterialInfo, textures: TextureStore):
   }
   material.alphaMap = opacity
 
-  if (profile === 'frontHair' || profile === 'hair') {
+  if (profile === 'frontHair') {
+    // MIT_NewHair_FrontHair: the bangs' alpha fades to 0 toward the tips, and FrontHairOpacity is how much of a tip
+    // still covers what is behind it (eyes and brows show through, the anime look). Cutting at the mask's 0.333
+    // removed the lower half of every bang; blend instead, never below FrontHairOpacity (shader below).
+    material.transparent = true
+    material.depthWrite = true
+    material.side = THREE.DoubleSide
+  } else if (profile === 'hair') {
     material.alphaTest = info.alphaCutoff ?? 0.35
     material.alphaToCoverage = true
     material.depthWrite = true
@@ -236,6 +243,14 @@ export async function buildMaterial(info: MaterialInfo, textures: TextureStore):
       (profile === 'emissiveFire' ? `uniform float uTime;\n` : '') +
       `uniform vec4 uEmissiveCol;\nuniform vec4 uFresnel;\nuniform float uFresnelB;\nuniform float uFrontHairOpacity;\nuniform vec3 uCharDivCol;\nuniform float uCharDivOff;\nuniform vec2 uCharRim;\n` +
       shader.fragmentShader
+
+    if (profile === 'frontHair') {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <alphamap_fragment>',
+        `#include <alphamap_fragment>
+        diffuseColor.a = mix(uFrontHairOpacity, 1.0, diffuseColor.a);`,
+      )
+    }
 
     if (profile === 'emissiveFire' && !opacity) {
       shader.fragmentShader = shader.fragmentShader.replace(
