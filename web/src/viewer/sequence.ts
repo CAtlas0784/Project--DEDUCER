@@ -1,8 +1,9 @@
 import * as THREE from 'three'
-import { get, getBinary, type Binding, type CharacterInfo, type Key, type NiagaraVfxSystemData, type Section, type Sequence } from '@/lib/api'
+import { get, getBinary, send, type Binding, type CharacterInfo, type Key, type NiagaraVfxSystemData, type Section, type Sequence } from '@/lib/api'
 import { Character, loadModel, type ModelFile } from './character'
+import type { MaterialInfo } from './binary'
 import { parseClip, type Clip } from './clip'
-import { tickAnimatedMaterials } from './material'
+import { buildMaterial, tickAnimatedMaterials } from './material'
 import type { TextureStore } from './textures'
 import type { EmitterRuntimeDiagnostics } from '@/ui/VfxDebugPanel'
 import { NiagaraVfxGroup } from './vfx'
@@ -266,7 +267,8 @@ export class SequencePlayer {
           // Loaded lazily in the asset pass below
         } else if (binding.model && !binding.model.toLowerCase().endsWith('.umap')) {
           const assemble = binding.assemble !== false
-          specs.push({ actor, key: `${assemble ? 'a' : 'r'}:${binding.model}`, modelPath: binding.model, assemble, interval: range })
+          const mats = binding.materials?.some(Boolean) ? `|${binding.materials.join(',')}` : ''
+          specs.push({ actor, key: `${assemble ? 'a' : 'r'}:${binding.model}${mats}`, modelPath: binding.model, assemble, interval: range })
         } else if (binding.missing) {
           const what = typeof binding.missing === 'string' ? binding.missing : binding.name
           // "Map:PersistentLevel.Actor" = the map loaded but holds no actor by that name (often stripped at cook);
@@ -390,6 +392,8 @@ export class SequencePlayer {
           if (fatal && !this.signal.aborted) this.miss(modelPath, fatal instanceof Error ? fatal.message : 'notFound')
           return
         }
+        const overrides = group[0].actor.binding.materials
+        if (overrides?.some(Boolean)) await this.applyOverrides(pool, overrides)
         this.charPool.set(key, { all: pool, free: [...pool] })
         for (const s of group) s.actor.charKey = key
       }).finally(tick))
@@ -398,6 +402,27 @@ export class SequencePlayer {
     this.files.clear()
     this.characterInfos.clear()
     this.signal.throwIfAborted()
+  }
+
+  /** A component's OverrideMaterials replace the mesh's own per slot (light cards are basic Planes set this way). */
+  private async applyOverrides(pool: Character[], overrides: (string | null)[]) {
+    const wanted = overrides.filter((m): m is string => !!m)
+    let infos: Record<string, MaterialInfo> = {}
+    try { infos = await send<Record<string, MaterialInfo>>('POST', 'world/materials', { paths: wanted }) } catch { return }
+    const built = new Map<number, THREE.Material>()
+    for (let i = 0; i < overrides.length; i++) {
+      const info = overrides[i] ? infos[overrides[i]!] : undefined
+      if (info) built.set(i, await buildMaterial(info, this.textures))
+      else if (overrides[i]) this.miss(overrides[i]!, 'notFound')
+    }
+    if (!built.size) return
+    for (const ch of pool) ch.group.traverse((o) => {
+      const mesh = o as THREE.Mesh
+      if (!mesh.isMesh) return
+      const list = Array.isArray(mesh.material) ? [...mesh.material] : [mesh.material]
+      for (const [slot, mat] of built) if (slot < list.length) list[slot] = mat
+      mesh.material = list.length === 1 ? list[0] : list
+    })
   }
 
   private miss(path: string, reason: string, status?: string | null, container?: string | null, detail?: string | null) {

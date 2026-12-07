@@ -431,13 +431,13 @@ export class WorldSceneStreamer {
    * What the scene shows at a point of the screen (x, y in -1..1): every streamed object the ray crosses, nearest
    * first, with where it came from. For inspecting a map, not for gameplay.
    */
-  probe(x: number, y: number, camera: THREE.Camera, max = 6) {
+  probe(x: number, y: number, camera: THREE.Camera, max = 6, root: THREE.Object3D = this.root) {
     const ray = new THREE.Raycaster()
     ray.setFromCamera(new THREE.Vector2(x, y), camera)
     const byObject = new Map<THREE.Object3D, StreamedNodeRecord>()
     for (const rec of this.nodeRecords.values()) byObject.set(rec.object, rec)
     const shown = (o: THREE.Object3D | null): boolean => { for (; o; o = o.parent) if (!o.visible) return false; return true }
-    const hits = ray.intersectObject(this.root, true).filter((h) => !(h.object as THREE.Line).isLine && shown(h.object))
+    const hits = ray.intersectObject(root, true).filter((h) => !(h.object as THREE.Line).isLine && shown(h.object))
     const out: { distance: number; component: string; mesh: string; map: string; layer: string; material: string; blend: string; instance?: number; obj: string }[] = []
     for (const h of hits) {
       let rec: StreamedNodeRecord | undefined

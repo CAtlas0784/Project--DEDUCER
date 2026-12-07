@@ -219,6 +219,15 @@ public class NiagaraVmProbe
             File.WriteAllText(outFile, sb.ToString());
             return;
         }
+        if (path.StartsWith("exportjson:"))
+        {
+            // exportjson:<package>|<export type>: the JSON CUE4Parse writes for those exports.
+            var (pkgPath, type) = (path[11..].Split('|')[0], path[11..].Split('|')[1]);
+            foreach (var e in pkgs.Load(pkgPath).GetExports().Where(x => x.ExportType == type).Take(8))
+                sb.AppendLine(Newtonsoft.Json.JsonConvert.SerializeObject(e, Newtonsoft.Json.Formatting.Indented));
+            File.WriteAllText(outFile, sb.ToString());
+            return;
+        }
         if (path.StartsWith("types:"))
         {
             // types:<name part>: CUE4Parse types whose name contains it, with their public members.

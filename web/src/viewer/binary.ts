@@ -67,6 +67,8 @@ export type MaterialInfo = {
   metallic: number | null; roughness: number | null; blend: string | null; alphaCutoff: number | null; doubleSided: boolean
   shadingModel?: string | null; shaderProfile?: string | null; parentPath?: string | null
   emissiveMask?: string | null; emissiveColor?: number[] | null; frontHairOpacity?: number | null
+  /** Fake cloud / light cards: fully faded out when the camera is this close (m). */
+  cameraFadeDistance?: number | null
   uvTransform?: number[] | null; flipbook?: number[] | null; fresnel?: number[] | null; warnings?: string[] | null
   fxBaseNew?: FxBaseNewParams | null; characterShader?: CharacterShaderParams | null
 }

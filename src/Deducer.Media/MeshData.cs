@@ -59,7 +59,9 @@ public sealed record MaterialInfo(string Name, string? BaseColor, string? Normal
     float[]? Fresnel = null,
     IReadOnlyList<string>? Warnings = null,
     FxBaseNewParams? FxBaseNew = null,
-    CharacterShaderParams? CharacterShader = null);
+    CharacterShaderParams? CharacterShader = null,
+    /// <summary>Fake cloud / light cards (MIT_Fake_Cloud…): fully faded out when the camera is this close, in metres.</summary>
+    float? CameraFadeDistance = null);
 
 public sealed record MeshSection(int Material, int First, int Count);
 

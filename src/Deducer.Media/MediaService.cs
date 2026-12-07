@@ -151,7 +151,7 @@ public sealed class MediaService
         MediaPage<SequenceItem>.Of(_index.Sequences.Where(s => Matches(s.Path, q)), offset, limit);
 
     /// <summary><c>GET sequence</c>: JSON bytes.</summary>
-    public byte[] Sequence(string path) => _cache.GetOrAdd("sequence-v10", Canonical(path),
+    public byte[] Sequence(string path) => _cache.GetOrAdd("sequence-v12", Canonical(path),
         () => WithGate(_seqGate, () => System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(ReadSequence(path), Container.Json)));
 
     private SequenceInfo SequenceMetadata(string path) =>

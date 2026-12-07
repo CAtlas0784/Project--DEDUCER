@@ -107,6 +107,15 @@ public static class MaterialRules
         var emissive = file(Pick(p, EmissiveNames, EmissiveSuffix, path => !linear(path)) ?? "");
         var emissiveMask = file(Pick(p, EmissiveNames, EmissiveSuffix, path => linear(path)) ?? "");
         var dedicatedOpacity = file(Pick(p, OpacityNames, []) ?? "");
+        // Fake cloud / light cards (MIT_Fake_Cloud_Static…): CloudMap is both colour and coverage, Color tints it, and
+        // the card fades out within FadeDistance of the camera (cm), so a card the camera sits in is not a wall.
+        float? cameraFade = null;
+        if (file(Pick(p, ["cloudmap"], []) ?? "") is { } cloud)
+        {
+            baseColor ??= cloud;
+            dedicatedOpacity ??= cloud;
+            if (p.Scalars.FirstOrDefault(s => Normalize(s.Key) == "fadedistance") is { Key: not null } fade) cameraFade = fade.Value / 100f;
+        }
         var blend = p.Blend switch
         {
             EBlendMode.BLEND_Masked => "masked",
@@ -116,7 +125,7 @@ public static class MaterialRules
             _ => "opaque",
         };
         float[] color = [1, 1, 1, 1];
-        foreach (var name in TintNames)
+        foreach (var name in cameraFade != null ? ["color", .. TintNames] : TintNames)
         {
             var hit = p.Vectors.FirstOrDefault(v => Normalize(v.Key) == name);
             if (hit.Key == null) continue;
@@ -322,7 +331,7 @@ public static class MaterialRules
         return new MaterialInfo(p.Name, baseColor, normal, orm, layout, emissive, opacityOut, color,
             orm == null ? 0 : 1, orm == null ? 0.8f : 1, blend, p.Clip ?? 0.3333f, (p.TwoSided ?? false) || isHair,
             shadingNorm, shaderProfile, p.ParentPath, emissiveMask, emissiveColor, frontHairOpacity,
-            uvTransform, flipbook, fresnel, warnings.Count > 0 ? warnings : null, fxBaseNew, characterShader);
+            uvTransform, flipbook, fresnel, warnings.Count > 0 ? warnings : null, fxBaseNew, characterShader, cameraFade);
     }
 
     private static float? TryScalarOf(MaterialParameters p, string[] names)

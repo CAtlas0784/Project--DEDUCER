@@ -100,7 +100,13 @@ export async function buildMaterial(info: MaterialInfo, textures: TextureStore):
   }
   material.alphaMap = opacity
 
-  if (profile === 'frontHair') {
+  const cameraFade = info.cameraFadeDistance ?? 0
+  if (cameraFade > 0) {
+    // Fake cloud / light card (MIT_Fake_Cloud…): soft coverage from CloudMap, gone when the camera is inside it.
+    material.transparent = true
+    material.depthWrite = false
+    material.side = THREE.DoubleSide
+  } else if (profile === 'frontHair') {
     // MIT_NewHair_FrontHair: the bangs' alpha fades to 0 toward the tips, and FrontHairOpacity is how much of a tip
     // still covers what is behind it (eyes and brows show through, the anime look). Cutting at the mask's 0.333
     // removed the lower half of every bang; blend instead, never below FrontHairOpacity (shader below).
@@ -243,6 +249,18 @@ export async function buildMaterial(info: MaterialInfo, textures: TextureStore):
       (profile === 'emissiveFire' ? `uniform float uTime;\n` : '') +
       `uniform vec4 uEmissiveCol;\nuniform vec4 uFresnel;\nuniform float uFresnelB;\nuniform float uFrontHairOpacity;\nuniform vec3 uCharDivCol;\nuniform float uCharDivOff;\nuniform vec2 uCharRim;\n` +
       shader.fragmentShader
+
+    if (cameraFade > 0) {
+      shader.uniforms.uCameraFade = { value: cameraFade }
+      shader.fragmentShader = 'uniform float uCameraFade;' + String.fromCharCode(10) + shader.fragmentShader.replace(
+        '#include <alphamap_fragment>',
+        `#include <alphamap_fragment>
+        #ifdef USE_MAP
+        diffuseColor.a *= texture2D( map, vMapUv ).r;
+        #endif
+        diffuseColor.a *= smoothstep( 0.0, uCameraFade, length( vViewPosition ) );`,
+      )
+    }
 
     if (profile === 'frontHair') {
       shader.fragmentShader = shader.fragmentShader.replace(

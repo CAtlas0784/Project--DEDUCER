@@ -206,7 +206,7 @@ public sealed class SequenceReader(ISequenceSource source)
                         var partFile = source.FilePath(partModel);
                         if (partFile == null) Miss(partModel);
                         bindings.Add(new SequenceBinding(partId, Text(part.Value["Name"]) ?? partId, "actor", id, partFile,
-                            partFile == null ? null : "level", partFile == null ? Packages.PackageName(partModel) : null, false));
+                            partFile == null ? null : "level", partFile == null ? Packages.PackageName(partModel) : null, false, Materials: OverridesOf(part)));
                         if (Matrix4x4.Decompose(BelowRoot(part, root), out var ps, out var pq, out var pt))
                             fromLevel.Add(Constant(partId, "transform", "LevelTransform", "Transform", new()
                             {
@@ -227,7 +227,8 @@ public sealed class SequenceReader(ISequenceSource source)
                 var kind = camera ? "camera" : isVfxBinding ? "vfx" : spawnable ? "spawnable" : "actor";
                 var placedAt = _placedIn.TryGetValue(id, out var where) ? where : default;
                 bindings.Add(new SequenceBinding(id, labels.GetValueOrDefault(id) ?? Text(item["Name"]) ?? id,
-                    kind, parent, file, file == null ? null : from, missing, parent == null && single, placedAt.Level, placedAt.Actor));
+                    kind, parent, file, file == null ? null : from, missing, parent == null && single, placedAt.Level, placedAt.Actor,
+                    file != null && kind is "actor" or "spawnable" && target is { } meshOwner ? OverridesOf(MeshComponentOf(meshOwner)) : null));
                 if (target is { } placed) fromLevel.AddRange(LevelTracks(id, parent, placed, camera));
             }
             return (bindings, fromLevel);
@@ -367,6 +368,27 @@ public sealed class SequenceReader(ISequenceSource source)
                 current = throughActors && BoundParent(c) == null ? Locate(c["AttachParent"]) : null;
             }
             return m;
+        }
+
+        /// <summary>The component that holds an actor's mesh: the actor itself, or its only mesh component.</summary>
+        private Node MeshComponentOf(Node actor)
+        {
+            if (MeshOf(actor) != null) return actor;
+            var withMesh = Components(actor).Where(c => MeshOf(c) != null).ToArray();
+            return withMesh.Length == 1 ? withMesh[0] : actor;
+        }
+
+        /// <summary>
+        /// A mesh component's OverrideMaterials as file paths per slot, null when it sets none. A light card is a
+        /// basic Plane whose material is set here (MI_SFC_N_SmoothRadi, MI_Fake_Cloud_Static…); without it the plane
+        /// draws as an opaque default-material wall.
+        /// </summary>
+        private IReadOnlyList<string?>? OverridesOf(Node component)
+        {
+            // Static meshes only: character parts keep their own materials (their shaders are built per part).
+            if (!Type(component.Value).Contains("StaticMesh")) return null;
+            var list = Items(Inherited(component, "OverrideMaterials")).Select(m => Reference(m) is { } r ? source.FilePath(r.Package) : null).ToArray();
+            return list.Any(m => m != null) ? list : null;
         }
 
         /// <summary>A component's property, or its blueprint template's when the instance does not override it.</summary>

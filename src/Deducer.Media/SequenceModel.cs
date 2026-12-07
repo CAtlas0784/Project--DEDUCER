@@ -12,7 +12,9 @@ public sealed record SequenceKey(double T, double V, string Interp);
 /// binds it while that level is loaded.</param>
 /// <param name="Actor">That actor's object name in the level (e.g. <c>StaticMeshActor_1260</c>).</param>
 public sealed record SequenceBinding(string Id, string Name, string Kind, string? Parent, string? Model, string? ModelSource, string? Missing, bool Assemble,
-    string? Level = null, string? Actor = null);
+    string? Level = null, string? Actor = null,
+    /// <summary>The mesh component's OverrideMaterials per slot (file paths; null keeps the mesh's own).</summary>
+    IReadOnlyList<string?>? Materials = null);
 
 public sealed record PackageDiagnostic(string Reason, string? Status = null, string? Container = null, string? Detail = null);
 

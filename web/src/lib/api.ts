@@ -1246,7 +1246,9 @@ export type Section = {
 export type Track = { id: string; binding?: string | null; type: string; rawType: string; name: string; sections: Section[] }
 export type Binding = { id: string; name: string; kind: 'actor' | 'camera' | 'spawnable' | 'vfx'; parent?: string | null; model?: string | null; missing?: boolean | string | null; assemble?: boolean
   /** Package of the level the actor is placed in, and its object name there (possessed level actors only). */
-  level?: string | null; actor?: string | null }
+  level?: string | null; actor?: string | null
+  /** The mesh component's OverrideMaterials per slot (file paths; null keeps the mesh's own). */
+  materials?: (string | null)[] | null }
 export type SequenceMissing = { path: string; reason: string; status?: string | null; container?: string | null; detail?: string | null }
 export type Sequence = {
   path: string; name: string; fps: number; start: number; end: number
