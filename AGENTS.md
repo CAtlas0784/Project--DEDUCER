@@ -6,6 +6,14 @@
   `docs/CHANGELOG.md` plus one. Do not move to 0.8, 1.0 or any other line on your own.
 - `1.0.63.6` (shown in the app's footer) is the Silver Palace client version, not DEDUCER's.
 
+## Commits
+
+- One commit per **category of work** (for example lighting, characters, performance), not per fix. Small
+  corrections, changelog wording and test tweaks go into the commit of the work they belong to.
+- Keep the work uncommitted until the category is done and checked. Pushing often is fine.
+- The working tree is shared by several agents: read the diff of each file before staging it and stage only your
+  own changes.
+
 ## Tags
 
 Every release tag is an **annotated** tag with a description. Never create a lightweight tag (`git tag v0.7.N`)

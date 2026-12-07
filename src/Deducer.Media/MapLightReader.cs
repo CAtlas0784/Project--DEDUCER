@@ -34,7 +34,15 @@ public sealed record MapSky(float[] Sh, float Intensity, float[] Color, string? 
 public sealed record MapLighting(IReadOnlyList<MapLight> Lights, MapSky? Sky, float? ExposureEv100, MapMainLight? MainLight = null, float? ManualEv100 = null,
     IReadOnlyList<MapReflection>? Reflections = null, MapPost? Post = null, IReadOnlyList<MapEffect>? Effects = null,
     /// <summary>The actors whose keys set the manual exposure and the main light.</summary>
-    string? ManualActor = null, string? MainActor = null);
+    string? ManualActor = null, string? MainActor = null,
+    IReadOnlyList<MapGrade>? Grades = null);
+
+/// <summary>
+/// The colour grading a post-process volume overrides: white balance, Unreal's colour correction and film curve.
+/// <c>Values</c> holds each overridden setting by its Unreal name (a number, or X/Y/Z/W).
+/// </summary>
+/// <param name="Min">Bounds in the level's space (three.js metres); null for an unbound volume.</param>
+public sealed record MapGrade(float Priority, float[]? Min, float[]? Max, float BlendRadius, IReadOnlyDictionary<string, float[]> Values);
 
 /// <summary>A Niagara actor the level places and switches on itself; three.js space of the level.</summary>
 public sealed record MapEffect(string System, float[] Position, float[] Rotation, float[] Scale);
@@ -83,6 +91,7 @@ public sealed class MapLightReader(Packages packages)
         (float Priority, MapPost Post)? post = null;
         var effects = new List<MapEffect>();
         string? manualActor = null, mainActor = null;
+        var grades = new List<MapGrade>();
         foreach (var e in exports)
         {
             if (e.ExportType == "SkyLightComponent")
@@ -108,6 +117,7 @@ public sealed class MapLightReader(Packages packages)
             {
                 exposure ??= Exposure(e);
                 if (manual == null && ManualExposure(e) is { } found_) { manual = found_; manualActor = e.Name; }
+                if (Grade(e, byPath, templates) is { } grade) grades.Add(grade);
                 if (Post(e) is { } found && (post == null || found.Priority > post.Value.Priority)) post = found;
                 continue;
             }
@@ -152,7 +162,71 @@ public sealed class MapLightReader(Packages packages)
                     _ => "both",
                 }, unit, warmth));
         }
-        return new MapLighting(lights, sky, exposure, main, manual, reflections, post?.Post, effects, manualActor, mainActor);
+        return new MapLighting(lights, sky, exposure, main, manual, reflections, post?.Post, effects, manualActor, mainActor, grades);
+    }
+
+    private static MapGrade? Grade(UObject volume, Dictionary<string, UObject> byPath, Dictionary<string, UObject?> templates)
+    {
+        object? Of(UObject o, string name) => o.Properties.FirstOrDefault(p => p.Name.Text == name)?.Tag?.GenericValue;
+        if (Of(volume, "bEnabled") is false || Of(volume, "bMobileOnly") is true) return null;
+        if (Of(volume, "Settings") is not FScriptStruct { StructType: FStructFallback settings }) return null;
+        object? Get(string name) => settings.Properties.FirstOrDefault(p => p.Name.Text == name)?.Tag?.GenericValue;
+        var values = new Dictionary<string, float[]>();
+        foreach (var property in settings.Properties)
+        {
+            var name = property.Name.Text;
+            if (!(name.StartsWith("White", StringComparison.Ordinal) || name.StartsWith("Color", StringComparison.Ordinal) || name.StartsWith("Film", StringComparison.Ordinal))) continue;
+            if (Get("bOverride_" + name) is not true) continue;
+            switch (property.Tag?.GenericValue)
+            {
+                case float n: values[name] = [n]; break;
+                case double d: values[name] = [(float)d]; break;
+                case FScriptStruct { StructType: { } four } when Axes(four) is { } v: values[name] = v; break;
+            }
+        }
+        if (values.Count == 0) return null;
+        float[]? min = null, max = null;
+        if (Of(volume, "bUnbound") is not true)
+        {
+            if (Bounds(volume, byPath, templates) is not { } box) return null;
+            (min, max) = box;
+        }
+        return new MapGrade(Of(volume, "Priority") is float p ? p : 0f, min, max,
+            (Of(volume, "BlendRadius") is float radius ? radius : 100f) / 100f, values);
+    }
+
+    /// <summary>X, Y, Z, W of a four-part vector, however the reader typed it.</summary>
+    private static float[]? Axes(object vector)
+    {
+        float? One(string name) => (vector.GetType().GetField(name)?.GetValue(vector) ?? vector.GetType().GetProperty(name)?.GetValue(vector)) switch
+        {
+            float f => f, double d => (float)d, _ => null,
+        };
+        return One("X") is { } x && One("Y") is { } y && One("Z") is { } z && One("W") is { } w ? [x, y, z, w] : null;
+    }
+
+    /// <summary>The box around a volume's brush, from the corners of its collision shapes.</summary>
+    private static (float[] Min, float[] Max)? Bounds(UObject volume, Dictionary<string, UObject> byPath, Dictionary<string, UObject?> templates)
+    {
+        object? Of(IEnumerable<FPropertyTag> props, string name) => props.FirstOrDefault(p => p.Name.Text == name)?.Tag?.GenericValue;
+        if (Of(volume.Properties, "BrushComponent") is not FPackageIndex index || index.Load() is not { } brush) return null;
+        if (Of(brush.Properties, "BrushBodySetup") is not FPackageIndex setupIndex || setupIndex.Load() is not { } setup) return null;
+        if (Of(setup.Properties, "AggGeom") is not FScriptStruct { StructType: FStructFallback geometry }) return null;
+        if (Of(geometry.Properties, "ConvexElems") is not UScriptArray shapes) return null;
+        var world = WorldTransform(brush, byPath, templates);
+        float[] min = [float.MaxValue, float.MaxValue, float.MaxValue], max = [float.MinValue, float.MinValue, float.MinValue];
+        foreach (var shape in shapes.Properties)
+        {
+            if (shape.GenericValue is not FScriptStruct { StructType: FStructFallback element }) continue;
+            if (Of(element.Properties, "VertexData") is not UScriptArray vertices) continue;
+            foreach (var vertex in vertices.Properties)
+            {
+                if (vertex.GenericValue is not FScriptStruct { StructType: FVector local }) continue;
+                var at = Coord.Position(world.TransformPosition(local));
+                for (var i = 0; i < 3; i++) { min[i] = MathF.Min(min[i], at[i]); max[i] = MathF.Max(max[i], at[i]); }
+            }
+        }
+        return min[0] <= max[0] ? (min, max) : null;
     }
 
     private (float Priority, MapPost Post)? Post(UObject volume)

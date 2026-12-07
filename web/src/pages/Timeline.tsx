@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { Aperture, AudioLines, Eye, EyeOff, Globe, Loader2, Lock, Mic, Music, Maximize2, Minimize2, Pause, Play, Redo2, SkipBack, Sparkles, Undo2, Video, Volume2, VolumeX } from 'lucide-react'
-import { Vector3, type Camera } from 'three'
+import { Aperture, AudioLines, Eye, SunDim, EyeOff, Globe, Loader2, Lock, Mic, Music, Maximize2, Minimize2, Pause, Play, Redo2, SkipBack, Sparkles, Undo2, Video, Volume2, VolumeX } from 'lucide-react'
+import { Vector3, type Camera, type Mesh } from 'three'
 import type { PageProps } from '@/App'
 import { get, send, url, type CueSheet, type Section, type Sequence, type SequenceEnvironmentInfo } from '@/lib/api'
 import { go, useDebounced, usePaged } from '@/lib/hooks'
@@ -98,6 +98,8 @@ export default function Timeline({ params }: PageProps) {
   // The game camera's depth of field, for watching and for the exported video.
   const [focusBlur, setFocusBlur] = useState(true)
   const focusBlurRef = useRef(true)
+  // Off unless asked for: shadows draw the set again for each casting light and slow the preparation a lot.
+  const [shadows, setShadows] = useState(false)
   const [lock, setLock] = useState('none')
   const history = useRef<{ past: Snapshot[]; future: Snapshot[] }>({ past: [], future: [] })
   const audio = useRef<CuePlayer>(null)
@@ -217,6 +219,11 @@ export default function Timeline({ params }: PageProps) {
     if (!v) return
     const rig = mapLightsRef.current
     const useMap = showEnv && envLayers.atmosphere && mapLit && !!rig
+    // The map's lights cast shadows. The setting is part of every shader, which are then prepared again.
+    if (v.renderer.shadowMap.enabled !== shadows) {
+      v.renderer.shadowMap.enabled = shadows
+      v.scene.traverse((o) => { for (const m of [(o as Mesh).material ?? []].flat()) m.needsUpdate = true })
+    }
     if (useMap) v.scene.add(rig.group)
     else rig?.group.removeFromParent()
     v.setLighting(showEnv && envLayers.atmosphere ? (useMap ? 'map' : 'outdoor') : 'studio', useMap ? rig.exposure ?? undefined : undefined)
@@ -253,7 +260,7 @@ export default function Timeline({ params }: PageProps) {
         rangeScale: 0.5,
       })
     }
-  }, [showEnv, effectiveEnvMap, envLayers, envInfo, mapLit])
+  }, [showEnv, effectiveEnvMap, envLayers, envInfo, mapLit, shadows])
 
   // Level actors the sequence possesses: like the game, bind them only when their level is loaded, and let the
   // sequence's copy replace the map's (a door it opens, a lamp it hides).
@@ -293,7 +300,7 @@ export default function Timeline({ params }: PageProps) {
   // Shader warm-up: once the sequence, the map and its lights are in, visit every shot off screen.
   // Wait for the final light set: a program compiled under other lights is a different program.
   const warmReady = !!player && (!showEnv || (!envLoading && lightsReady))
-  const warmKey = warmReady ? `${path}|${showEnv ? effectiveEnvMap : ''}|${mapLit}` : ''
+  const warmKey = warmReady ? `${path}|${showEnv ? effectiveEnvMap : ''}|${mapLit}|${shadows}` : ''
   useEffect(() => {
     const v = viewport.current
     if (!warmKey || !player || !v || !applyTimeRef.current) return
@@ -419,7 +426,10 @@ export default function Timeline({ params }: PageProps) {
             if (effects.group.visible) effects.update(time, camera, envStreamerRef.current?.hiddenLevels ?? new Set())
           }
           // Bloom and vignette belong to the game camera's picture.
-          if (camera !== v.camera) camera.userData.post = rig?.group.parent ? rig.postNow : null
+          if (camera !== v.camera) {
+            camera.userData.post = rig?.group.parent ? rig.postNow : null
+            camera.userData.grade = rig?.group.parent ? rig.gradeNow : null
+          }
           envStreamerRef.current?.driveActorVisibility(p.mapActorShown, p.possessedNow)
           return camera
         }
@@ -659,6 +669,8 @@ export default function Timeline({ params }: PageProps) {
               <Button active={bloom} title={t('Bloom (HDR VFX)', 'Bloom (HDR VFX)')} icon={<Sparkles />} onClick={() => setBloom((b) => !b)}>{t('Bloom', 'Bloom')}</Button>
               <Button active={focusBlur} icon={<Aperture />} title={t('เบลอระยะตามเลนส์กล้องเกม (มีผลกับวิดีโอที่ export ด้วย)', "The game camera's depth of field (also in the exported video)")}
                 onClick={() => { focusBlurRef.current = !focusBlurRef.current; setFocusBlur(focusBlurRef.current); evalDirty.current = true }}>{t('เบลอระยะ', 'Focus blur')}</Button>
+              <Button active={shadows} icon={<SunDim />} title={t('เงาจากไฟของฉาก (กินเครื่องและเตรียม shader นานขึ้นมาก)', 'Shadows from the set lights (heavy, and the shaders take much longer to prepare)')}
+                onClick={() => setShadows((on) => !on)}>{t('เงา', 'Shadows')}</Button>
               <div className="flex items-center rounded border border-white/[.12] bg-neutral-900/80 p-0.5 text-[11px]">
                 <button type="button" onClick={() => setPreviewMode('preview')} className={`rounded px-2 py-0.5 ${previewMode === 'preview' ? 'bg-sky-500/25 text-sky-200 font-medium' : 'text-neutral-400 hover:text-neutral-200'}`}>{t('พรีวิว', 'Preview')}</button>
                 <button type="button" onClick={() => setPreviewMode('unreal')} title={t('ทดลอง: เรนเดอร์ผ่าน Unreal Engine 5.4 ยังไม่ครบเท่าตัวพรีวิว', 'Experimental: rendering through Unreal Engine 5.4 is not yet as complete as the preview')} className={`rounded px-2 py-0.5 ${previewMode === 'unreal' ? 'bg-amber-500/25 text-amber-200 font-medium' : 'text-neutral-400 hover:text-neutral-200'}`}>UE 5.4 <span className="text-[9px] uppercase tracking-wide text-amber-300/80">{t('ทดลอง', 'Experimental')}</span></button>

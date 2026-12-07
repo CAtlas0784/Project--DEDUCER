@@ -4,6 +4,7 @@ import { levelKey } from './world'
 import type { PostSettings } from './grade'
 import type { MapEffect } from './mapEffects'
 import type { ShotKeys } from './sequence'
+import { gradeValue, type Grade } from './film'
 
 /** `GET world/lights`: the lights a level places (see `MapLightReader`). */
 export interface MapLightJson {
@@ -49,6 +50,7 @@ export interface MapLightingJson {
   post?: PostSettings | null
   manualActor?: string | null
   mainActor?: string | null
+  grades?: { priority: number; min?: [number, number, number] | null; max?: [number, number, number] | null; blendRadius: number; values: Grade }[] | null
   effects?: { system: string; position: [number, number, number]; rotation: [number, number, number, number]; scale: [number, number, number] }[] | null
   mainLight?: { intensity: number; color: [number, number, number]; direction: [number, number, number] } | null
 }
@@ -87,6 +89,15 @@ export function markCharacterMaterial(material: THREE.Material) {
   if (m.defines && 'DEDUCER_CHARACTER' in m.defines) return
   m.defines = { ...(m.defines ?? {}), DEDUCER_CHARACTER: '' }
   m.needsUpdate = true
+}
+
+const SHADOW_REACH = 9
+
+function shadowed(light: THREE.SpotLight | THREE.DirectionalLight, size: number) {
+  light.castShadow = true
+  light.shadow.mapSize.set(size, size)
+  light.shadow.bias = -0.0002
+  light.shadow.normalBias = 0.03
 }
 
 interface Placed extends MapLightJson { level: string; world: THREE.Vector3; aim: THREE.Vector3 }
@@ -144,6 +155,9 @@ export function shotLightMap(shotSequence: string): string {
 
 const POINTS = 16
 const SPOTS = 12
+// The first spot slots cast shadows; with the two directional lights the number of shadow maps never changes,
+// which keeps every shader program as it is.
+const SHADOW_SPOTS = 3
 
 /**
  * The map's own lights in place of the generic studio rig: a fixed pool of point and spot lights (a fixed count,
@@ -165,6 +179,9 @@ export class MapLightRig {
   private reflections: Reflection[] = []
   /** The effects the levels place themselves; `MapEffects` runs them. */
   effects: MapEffect[] = []
+  private grades: { level: string; priority: number; box: THREE.Box3 | null; blend: number; values: Grade }[] = []
+  /** The colour grading at the camera, null where no volume grades. Set by `update`. */
+  gradeNow: Grade | null = null
 
   private lights: Placed[] = []
   private shots: ShotLights[] = []
@@ -180,12 +197,25 @@ export class MapLightRig {
   private skyBase: number[] | null = null
   private lastPos = new THREE.Vector3(Infinity, 0, 0)
   private lastDir = new THREE.Vector3()
+  private frames = 0
   private lastOff = ''
   private loadToken = 0
 
   constructor() {
     for (let i = 0; i < POINTS; i++) { const l = new THREE.PointLight(0xffffff, 0); this.points.push(l); this.group.add(l) }
-    for (let i = 0; i < SPOTS; i++) { const l = new THREE.SpotLight(0xffffff, 0); this.spots.push(l); this.group.add(l, l.target) }
+    for (let i = 0; i < SPOTS; i++) {
+      const l = new THREE.SpotLight(0xffffff, 0)
+      if (i < SHADOW_SPOTS) shadowed(l, 1024)
+      this.spots.push(l)
+      this.group.add(l, l.target)
+    }
+    // Not the characters' main light: the game does not let the set block it (the ceiling would, here).
+    shadowed(this.sun, 2048)
+    const box = this.sun.shadow.camera
+    box.left = box.bottom = -SHADOW_REACH
+    box.right = box.top = SHADOW_REACH
+    box.near = 0.5
+    box.far = 80
     this.sun.intensity = 0
     this.main.intensity = 0
     this.group.add(this.sun, this.sun.target, this.main, this.main.target, this.probe)
@@ -226,6 +256,7 @@ export class MapLightRig {
     this.reflections = []
     this.reflection = null
     this.effects = []
+    this.grades = []
     const levels: { path: string; matrix: THREE.Matrix4 }[] = [{ path: mapPath, matrix: new THREE.Matrix4() }]
     for (const s of overview.streamingLevels) {
       if (s.state !== 'readable' || !s.packagePath) continue
@@ -243,6 +274,10 @@ export class MapLightRig {
         const placed: Placed = { ...l, level, world: new THREE.Vector3(...l.position).applyMatrix4(lv.matrix), aim: new THREE.Vector3(...l.direction).applyMatrix3(turn).normalize() }
         if (l.kind === 'directional') { this.sunSource ??= placed; continue }
         this.lights.push(placed)
+      }
+      for (const g of data.grades ?? []) {
+        const box = g.min && g.max ? new THREE.Box3(new THREE.Vector3(...g.min), new THREE.Vector3(...g.max)).applyMatrix4(lv.matrix) : null
+        this.grades.push({ level, priority: g.priority, box, blend: g.blendRadius, values: g.values })
       }
       for (const e of data.effects ?? []) {
         const local = new THREE.Matrix4().compose(new THREE.Vector3(...e.position), new THREE.Quaternion(...e.rotation), new THREE.Vector3(...e.scale))
@@ -326,6 +361,10 @@ export class MapLightRig {
       moving = true
     }
     const off = [...levelsOff].sort().join(',') + '#' + [...hiddenActors].sort().join(',') + '#' + shot.map((s) => s.level).join(',')
+    this.gradeNow = this.gradeAt(pos, levelsOff)
+    // Also for meshes streamed while paused.
+    this.aimShadows(pos.clone().addScaledVector(dir, 4))
+    if (this.frames++ % 30 === 0) this.enrol()
     if (!moving && pos.distanceTo(this.lastPos) < 0.25 && dir.dot(this.lastDir) > 0.996 && off === this.lastOff) return
     this.lastPos.copy(pos)
     this.lastDir.copy(dir)
@@ -348,7 +387,11 @@ export class MapLightRig {
     const pick = (kind: (l: Placed) => boolean, n: number) => all.filter(kind).map((l) => ({ l, r: rank(l) }))
       .filter((x) => x.r > 0).sort((a, b) => b.r - a.r).slice(0, n).map((x) => x.l)
     const points = pick((l) => l.kind === 'point', POINTS)
-    const spots = pick((l) => l.kind !== 'point', SPOTS)
+    // The shadow slots go to the strongest lights the game lets cast; the rest fill the other slots.
+    const ranked = pick((l) => l.kind !== 'point', SPOTS)
+    const casting = ranked.filter((l) => l.shadows).slice(0, SHADOW_SPOTS)
+    const spots: (Placed | undefined)[] = [...casting, ...Array<undefined>(SHADOW_SPOTS - casting.length), ...ranked.filter((l) => !casting.includes(l))]
+    this.enrol()
     this.points.forEach((light, i) => this.assign(light, points[i]))
     this.spots.forEach((light, i) => this.assign(light, spots[i]))
   }
@@ -365,6 +408,47 @@ export class MapLightRig {
     // The direction the light travels (57 of 64 airship shots point down), so the light sits opposite it.
     this.main.position.set(...m.direction).multiplyScalar(-1000)
     this.main.target.position.set(0, 0, 0)
+  }
+
+  /** Volumes by priority, each over the last: fully inside, fading out over its blend radius. */
+  private gradeAt(point: THREE.Vector3, levelsOff: ReadonlySet<string>): Grade | null {
+    let grade: Grade | null = null
+    for (const volume of [...this.grades].sort((a, b) => a.priority - b.priority)) {
+      if (levelsOff.has(volume.level)) continue
+      const away = volume.box ? volume.box.distanceToPoint(point) : 0
+      const weight = away <= 0 ? 1 : volume.blend > 0 ? 1 - away / volume.blend : 0
+      if (weight <= 0) continue
+      grade ??= {}
+      for (const [name, value] of Object.entries(volume.values)) {
+        const under = gradeValue(grade, name) ?? value
+        grade[name] = value.map((v, i) => under[i] + (v - under[i]) * weight)
+      }
+    }
+    return grade
+  }
+
+  /** The sun's shadow box sits around what the camera looks at. */
+  private aimShadows(centre: THREE.Vector3) {
+    const light = this.sun
+    const travel = light.target.position.clone().sub(light.position).normalize()
+    if (!travel.lengthSq()) return
+    light.target.position.copy(centre)
+    light.position.copy(centre).addScaledVector(travel, -40)
+    light.target.updateMatrixWorld()
+  }
+
+  /** Meshes that arrived since the last call take part in the shadows. */
+  private enrol() {
+    this.group.parent?.traverse((o) => {
+      const mesh = o as THREE.Mesh
+      if (!mesh.isMesh || mesh.userData.shadowed) return
+      mesh.userData.shadowed = true
+      // Smoke, particles and glass cast nothing, and neither does a sky dome, which would shade the whole level.
+      const solid = [mesh.material].flat().some((m) => m.depthWrite && m.blending === THREE.NormalBlending)
+      mesh.geometry.boundingSphere ?? mesh.geometry.computeBoundingSphere()
+      mesh.castShadow = solid && (mesh.geometry.boundingSphere?.radius ?? 0) < 60
+      mesh.receiveShadow = true
+    })
   }
 
   private assign(light: THREE.PointLight | THREE.SpotLight, l: Placed | undefined) {

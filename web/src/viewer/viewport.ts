@@ -7,6 +7,7 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js'
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js'
 import { DofPass, type Lens } from './dof'
+import { FilmPass, type Grade } from './film'
 import { VfxLightPool } from './vfxLights'
 import { GradePass, type PostSettings } from './grade'
 import type { Character } from './character'
@@ -76,6 +77,8 @@ export class Viewport {
   private bloomPass: UnrealBloomPass | null = null
   private dofPass: DofPass | null = null
   private gradePass: GradePass | null = null
+  private filmPass: FilmPass | null = null
+  private outputPass: OutputPass | null = null
   private bloomThreshold = 1.45
   private bloomStrength = 0.36
   private bloomRadius = 0.35
@@ -216,6 +219,9 @@ export class Viewport {
     this.dofPass = dofPass
     composer.addPass(bloomPass)
     composer.addPass(outputPass)
+    this.outputPass = outputPass
+    this.filmPass = new FilmPass()
+    composer.addPass(this.filmPass)
     this.gradePass = new GradePass()
     composer.addPass(this.gradePass)
     this.composer = composer
@@ -241,7 +247,7 @@ export class Viewport {
 
   /** The target the scene is drawn into with `camera`: a program compiled for another one is not the one used. */
   sceneTarget(camera: THREE.Camera): THREE.WebGLRenderTarget | null {
-    if (!(camera.userData.lens || camera.userData.post || this.bloomEnabled)) return null
+    if (!(camera.userData.lens || camera.userData.post || camera.userData.grade || this.bloomEnabled)) return null
     this.ensureComposer()
     return this.composer?.readBuffer ?? null
   }
@@ -260,8 +266,8 @@ export class Viewport {
     this.effectLights.update(this.scene, camera)
     const lens = camera.userData.lens as Lens | null | undefined
     const post = camera.userData.post as PostSettings | null | undefined
-    if (lens || post) this.ensureComposer()
-    if ((lens || post || this.bloomEnabled) && this.composer && this.renderPass && this.dofPass && this.bloomPass && this.gradePass) {
+    if (lens || post || camera.userData.grade) this.ensureComposer()
+    if ((lens || post || camera.userData.grade || this.bloomEnabled) && this.composer && this.renderPass && this.dofPass && this.bloomPass && this.gradePass) {
       this.renderPass.camera = camera
       this.renderPass.enabled = !lens
       this.dofPass.enabled = Boolean(lens)
@@ -274,6 +280,11 @@ export class Viewport {
       this.bloomPass.radius = this.bloomEnabled ? this.bloomRadius : 0.45
       this.bloomPass.threshold = this.bloomEnabled ? this.bloomThreshold : 1.5 / this.renderer.toneMappingExposure
       this.gradePass.enabled = Boolean(post)
+      // A graded map's picture goes to the screen Unreal's way instead of three.js's.
+      const grade = camera.userData.grade as Grade | null | undefined
+      this.outputPass!.enabled = !grade
+      this.filmPass!.enabled = Boolean(grade)
+      if (grade) this.filmPass!.set(grade, this.renderer.toneMappingExposure)
       if (post) this.gradePass.set(post, camera.aspect)
       this.composer.render()
     } else {
@@ -469,6 +480,7 @@ export class Viewport {
     this.bloomPass?.dispose()
     this.dofPass?.dispose()
     this.gradePass?.dispose()
+    this.filmPass?.dispose()
     this.composer?.dispose()
     this.timer.dispose()
     this.renderer.dispose()
