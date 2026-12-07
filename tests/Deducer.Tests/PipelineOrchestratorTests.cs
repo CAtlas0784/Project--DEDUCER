@@ -426,4 +426,70 @@ public sealed class PipelineOrchestratorTests : IDisposable
         Assert.All(orch.GetWorkspaceState().ExtractedAssets, item =>
             Assert.StartsWith(extractedRootB, item.FullOutputPath, StringComparison.OrdinalIgnoreCase));
     }
+
+    [Fact]
+    public async Task Full_extraction_handles_newly_supported_formats_linked_sidecars_and_extractor_upgrade()
+    {
+        var outDir = Path.Combine(_box.Root, "out_full");
+        File.WriteAllText(Path.Combine(_box.Root, "config", "settings.json"), $$"""
+            {
+              "game_dir": "{{_box.Game.Replace("\\", "\\\\")}}",
+              "output_dir": "{{outDir.Replace("\\", "\\\\")}}",
+              "cache_dir": "{{Path.Combine(_box.Root, "cache_full").Replace("\\", "\\\\")}}",
+              "auto_process_on_launch": false
+            }
+            """);
+
+        // Valid SFNT font, empty .md, valid HCACEPIP .upipelinecache, .ubulk WITH mounted parent, and orphan .ubulk
+        var sfnt = new byte[] { 0x00, 0x01, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00 };
+        var hcacepip = new byte[32];
+        Encoding.ASCII.GetBytes("HCACEPIP").CopyTo(hcacepip, 0);
+        BitConverter.GetBytes(29u).CopyTo(hcacepip, 8);
+        var linkedBulk = new byte[] { 1, 2, 3, 4 };
+        var orphanBulk = new byte[] { 5, 6, 7, 8 };
+
+        // OutputVerifier checks for ttf and 0-byte expected text
+        var verifyRoot = Path.Combine(_box.Root, "verify_check");
+        Assert.True(OutputVerifier.WriteAndVerifyAtomic(verifyRoot, _box.Game, "Fonts/f.ttf", sfnt, "ttf").Success);
+        Assert.False(OutputVerifier.WriteAndVerifyAtomic(verifyRoot, _box.Game, "Fonts/bad.ttf", [1, 2, 3, 4], "ttf").Success);
+        Assert.True(OutputVerifier.WriteAndVerifyAtomic(verifyRoot, _box.Game, "Text/empty.md", [], "text", expectedRawSize: 0).Success);
+        Assert.False(OutputVerifier.WriteAndVerifyAtomic(verifyRoot, _box.Game, "Text/bad.json", [], "json").Success);
+
+        FakePak.Write(Path.Combine(_box.Paks, "base.pak"), Mount,
+            ("Fonts/Test.ufont", sfnt),
+            ("Docs/README.md", []),
+            ("Shaders/Test.upipelinecache", hcacepip),
+            ("Textures/T_Hero.uasset", [0xC1, 0x83, 0x2A, 0x9E]),
+            ("Textures/T_Hero.ubulk", linkedBulk),
+            ("Movies/Orphan.ubulk", orphanBulk));
+
+        // Pre-seed a v1 checkpoint with Test.ufont cached as Unsupported to verify ExtractorVersion=2 re-evaluates it
+        var build = "unassociated";
+        var cpDir = Path.Combine(outDir, "Library", "SilverPalace", build, "Cache");
+        Directory.CreateDirectory(cpDir);
+        var v1Cp = new PipelineCheckpoint { Build = build, GameDir = _box.Game, Scope = ExtractScope.Full, ExtractorVersion = 1 };
+        v1Cp.UnsupportedItems["SilverPalace/Content/Fonts/Test.ufont"] = new UnsupportedExtractionItem(
+            "SilverPalace/Content/Fonts/Test.ufont", "Fonts", "ufont", sfnt.Length,
+            $"0|{sfnt.Length}|base.pak", "Unsupported raw binary format (.ufont)", DateTimeOffset.UtcNow);
+        File.WriteAllText(Path.Combine(cpDir, "checkpoint.json"),
+            System.Text.Json.JsonSerializer.Serialize(v1Cp, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)));
+
+        var store = new SecureKeyStore(Path.Combine(_box.Root, "ks_full.dat"), new PassThroughKeyProtector());
+        using var orch = new PipelineOrchestrator(_box.Root, store, _ => null);
+        await orch.StartAndWaitAsync(ExtractScope.Full);
+
+        var st = orch.GetStatus();
+        Assert.Equal(PipelineState.COMPLETED, st.State);
+        Assert.NotNull(st.FileAccounting);
+        // 3 extracted (Test.ufont -> .ttf, README.md, Test.upipelinecache -> .json), 1 sidecar (T_Hero.ubulk), 2 unsupported (T_Hero.uasset without media bridge + Orphan.ubulk)
+        Assert.Equal(3, st.FileAccounting!.ExtractedTotal);
+        Assert.Equal(3, st.FileAccounting.VerifiedTotal);
+        Assert.Equal(1, st.FileAccounting.SidecarLinkedTotal);
+        Assert.Equal(2, st.FileAccounting.UnsupportedTotal);
+        Assert.Equal(0, st.FileAccounting.FailedTotal);
+
+        var extractedRoot = ExtractionService.ExtractedRoot(outDir, _box.Game, st.GameBuild);
+        Assert.Empty(Directory.GetFiles(extractedRoot, "*.ubulk", SearchOption.AllDirectories));
+        Assert.Single(Directory.GetFiles(extractedRoot, "*.ttf", SearchOption.AllDirectories));
+    }
 }
