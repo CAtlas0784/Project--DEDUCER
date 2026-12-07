@@ -249,6 +249,15 @@ public static class MaterialRules
             sv *= ScalarOf(p, ["detailmapcolortiling"], 1f);
             warnings.Add("Layered material: only the detail colour layer is drawn (no mask, rust, dirt or edge layers).");
         }
+        // A reactor (the glowing core of a gauntlet) is black with a picture inside it, tinted and lit by itself. The
+        // game also turns that picture and sets it behind the surface; here it lies on the surface.
+        if (shaderProfile == "characterReactor" && file(Pick(p, ["centraltex"], []) ?? "") is { } core
+            && TryVectorOf(p, ["centercolortint"]) is { } glow)
+        {
+            emissive = core;
+            if (TryVectorOf(p, ["basecolor"]) is { } surface) color = [surface[0], surface[1], surface[2], 1];
+            emissiveColor = [glow[0], glow[1], glow[2], Math.Clamp(ScalarOf(p, ["centraltextotalintensity"], 1f), 0f, 12f)];
+        }
         if (shaderProfile == "emissiveFire" && panU == 0f && panV == 0f)
         {
             panV = 0.22f;
