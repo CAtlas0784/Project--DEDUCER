@@ -141,6 +141,13 @@ export class NiagaraVfxGroup {
         continue
       }
 
+      // Screen-space blur/refraction (MI_SceneBlur): it bends what is behind it and has no colour of its own, so a
+      // plain sprite of it is a white blob the game never shows. Not drawn until distortion is rendered.
+      if (/\/(ScreenBlur|SceneBlur)\//i.test(r.material?.parentPath ?? '') && !r.material?.baseColor) {
+        console.info('VFX: screen-blur renderer not drawn', this.data.assetPath, r.emitterName)
+        continue
+      }
+
       const kind: 'sprite' | 'mesh' | 'ribbon' =
         r.rendererKind === 'mesh' && r.meshFilePath
           ? 'mesh'
@@ -501,6 +508,21 @@ export class NiagaraVfxGroup {
             tmpFwd.crossVectors(tmpRight, tmpUp).normalize()
             tmpBasis.makeBasis(tmpRight, tmpUp, tmpFwd)
             dummy.quaternion.setFromRotationMatrix(tmpBasis)
+          } else if (facing.includes('custom') && (p.facing ?? em.data.customFacingVector)) {
+            // Unreal: the facing vector is the sprite plane's normal; a custom alignment only turns the sprite
+            // within that plane (its up). A ground decal faces up and lies flat whatever the alignment says.
+            const cfv = p.facing ?? em.data.customFacingVector!
+            tmpFwd.set(cfv[0], cfv[1], cfv[2]).normalize()
+            const cav = align.includes('custom') ? (p.align ?? em.data.customAlignmentVector) : null
+            if (cav) tmpUp.set(cav[0], cav[1], cav[2])
+            else tmpUp.set(0, 1, 0)
+            tmpRight.crossVectors(tmpUp, tmpFwd)
+            if (tmpRight.lengthSq() < 1e-6) tmpRight.set(1, 0, 0).cross(tmpFwd)
+            if (tmpRight.lengthSq() < 1e-6) tmpRight.set(0, 0, 1)
+            tmpRight.normalize()
+            tmpUp.crossVectors(tmpFwd, tmpRight).normalize()
+            tmpBasis.makeBasis(tmpRight, tmpUp, tmpFwd)
+            dummy.quaternion.setFromRotationMatrix(tmpBasis)
           } else if (align.includes('custom') && (p.align ?? em.data.customAlignmentVector)) {
             const cav = p.align ?? em.data.customAlignmentVector!
             tmpUp.set(cav[0], cav[1], cav[2]).normalize()
@@ -510,16 +532,6 @@ export class NiagaraVfxGroup {
             if (tmpRight.lengthSq() < 1e-6) tmpRight.set(1, 0, 0)
             else tmpRight.normalize()
             tmpFwd.crossVectors(tmpRight, tmpUp).normalize()
-            tmpBasis.makeBasis(tmpRight, tmpUp, tmpFwd)
-            dummy.quaternion.setFromRotationMatrix(tmpBasis)
-          } else if (facing.includes('custom') && (p.facing ?? em.data.customFacingVector)) {
-            const cfv = p.facing ?? em.data.customFacingVector!
-            tmpFwd.set(cfv[0], cfv[1], cfv[2]).normalize()
-            tmpUp.set(0, 1, 0)
-            tmpRight.crossVectors(tmpUp, tmpFwd)
-            if (tmpRight.lengthSq() < 1e-6) tmpRight.set(1, 0, 0)
-            else tmpRight.normalize()
-            tmpUp.crossVectors(tmpFwd, tmpRight).normalize()
             tmpBasis.makeBasis(tmpRight, tmpUp, tmpFwd)
             dummy.quaternion.setFromRotationMatrix(tmpBasis)
           } else {
