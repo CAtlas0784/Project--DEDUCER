@@ -17,9 +17,11 @@ type Stage = 'sound' | 'picture' | 'save'
  * Saves the timeline as an MP4 in output/videos: the picture as the viewer shows it (game or free camera), with the
  * sound that is switched on. Runs from start to end whatever the clock shows.
  */
-export function ExportVideo({ path, viewport, player, clock, audio, busy, previewMode = 'preview', onUeVideo }: {
+export function ExportVideo({ path, viewport, player, clock, audio, apply, busy, previewMode = 'preview', onUeVideo }: {
   path: string; viewport: Viewport; player: SequencePlayer; clock: { time: number; playing: boolean; gameCamera: boolean }
   audio: CuePlayer | null; busy: (on: boolean) => void
+  /** The timeline's own step for one moment: poses, level states, the shot's lights, effects and grading. */
+  apply: (time: number) => void
   previewMode?: 'preview' | 'unreal'
   onUeVideo?: (videoPath: string, imagePath?: string) => void
 }) {
@@ -117,7 +119,7 @@ export function ExportVideo({ path, viewport, player, clock, audio, busy, previe
       }
       viewport.hold(width, height)
       const draw = (time: number) => {
-        player.evaluate(Math.min(end - 1e-4, time + 1e-6))
+        apply(Math.min(end - 1e-4, time + 1e-6))
         viewport.activeCamera = clock.gameCamera ? player.camera : null
         viewport.draw()
       }

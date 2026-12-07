@@ -10,6 +10,7 @@ import { baseName, clock, cn, errorText, stem } from '@/lib/util'
 import { Badge, Button, Count, ListRow, Note, PagedList, Panel, SearchBox, Select, Spinner } from '@/ui'
 import { CameraBar, spots } from './models/CameraBar'
 import { ExportVideo } from './TimelineExport'
+import { record } from '@/viewer/record'
 import { TimelineEnvPanel, type TimelineEnvLayers, type TimelineVfxFilter } from './TimelineEnvPanel'
 import { CuePlayer, voiceKey, type CueKind } from '@/viewer/audio'
 import { SoundKinds } from './SoundKinds'
@@ -462,7 +463,7 @@ export default function Timeline({ params }: PageProps) {
         }
         setState({})
         setPlayer(p)
-        window.deducer = { player: p, viewport: v, clock: c, audio: audio.current, get world() { return envStreamerRef.current }, get lights() { return mapLightsRef.current }, get warming() { return warmingRef.current }, warmUpStats }
+        window.deducer = { player: p, viewport: v, clock: c, audio: audio.current, apply: applyTime, record, get world() { return envStreamerRef.current }, get lights() { return mapLightsRef.current }, get warming() { return warmingRef.current }, warmUpStats }
       } catch (error) {
         if (!abort.signal.aborted) setState({ error: errorText(error) })
       }
@@ -702,6 +703,7 @@ export default function Timeline({ params }: PageProps) {
                   clock={c}
                   audio={audio.current}
                   busy={setRecording}
+                  apply={(time) => applyTimeRef.current?.(time)}
                   previewMode={previewMode}
                   onUeVideo={(_vid, img) => { if (img) setUeImage({ path: img, ts: Date.now() }) }}
                 />
