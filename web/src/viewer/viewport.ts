@@ -203,9 +203,8 @@ export class Viewport {
     const w = Math.max(1, size.x), h = Math.max(1, size.y)
     const pr = this.renderer.getPixelRatio()
     const target = new THREE.WebGLRenderTarget(Math.max(1, Math.floor(w * pr)), Math.max(1, Math.floor(h * pr)), {
+      // Only full-screen passes write here; the scene is multisampled in its own target (`DofPass`).
       type: THREE.HalfFloatType,
-      samples: 4,
-      stencilBuffer: true,
     })
     const composer = new EffectComposer(this.renderer, target)
     composer.setPixelRatio(pr)
@@ -269,9 +268,9 @@ export class Viewport {
     if (lens || post || camera.userData.grade) this.ensureComposer()
     if ((lens || post || camera.userData.grade || this.bloomEnabled) && this.composer && this.renderPass && this.dofPass && this.bloomPass && this.gradePass) {
       this.renderPass.camera = camera
-      this.renderPass.enabled = !lens
-      this.dofPass.enabled = Boolean(lens)
-      if (lens) this.dofPass.set(camera, lens)
+      this.renderPass.enabled = false
+      this.dofPass.enabled = true
+      this.dofPass.set(camera, lens ?? null)
       // The toggle's own bloom wins; else the shot's, scaled to this pass (Unreal's is a different bloom) and
       // with the threshold above screen white whatever the exposure.
       const shotBloom = post?.bloom ?? 0

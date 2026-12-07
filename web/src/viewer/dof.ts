@@ -6,18 +6,22 @@ export type Lens = { focus: number; fstop: number; focal_mm: number; sensor: num
 
 // Unreal's default cap of the blur radius, as a fraction of the view width (r.DOF.Kernel.Max*Radius).
 const maxRadius = 0.025
-const taps = 160
+const taps = 64
 
 /**
- * Depth of field with the thin-lens circle of confusion Unreal uses. Draws the scene itself (it needs the depth),
- * then gathers each pixel from a golden-angle disk. Stands in for `RenderPass` while a lens is set.
+ * Draws the scene for the post-process chain, with the only multisampled target of it, and applies the depth of
+ * field of the thin-lens circle of confusion Unreal uses. The blur is gathered at half size, from a golden-angle
+ * disk, and laid over the sharp picture where the circle is wider than a pixel or two.
  */
 export class DofPass extends Pass {
   private scene: THREE.Scene
   private camera: THREE.Camera
   private target: THREE.WebGLRenderTarget
   private material: THREE.ShaderMaterial
+  private blur: THREE.WebGLRenderTarget
+  private combine: THREE.ShaderMaterial
   private quad: FullScreenQuad
+  private lensed = false
 
   constructor(scene: THREE.Scene, camera: THREE.Camera) {
     super()
@@ -50,11 +54,10 @@ export class DofPass extends Pass {
           vec4 sharp = texture2D(tColor, vUv);
           vec3 sum = sharp.rgb;
           float count = 1.0, reach = max(maxBack, maxFront);
-          // Turn the disk differently per pixel, so a bright point blurs into a soft disk and not a ring of dots.
-          float turn = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) * 6.2831853;
+          float spill = 0.0;
           for (int i = 0; i < ${taps}; i++) {
             float r = sqrt((float(i) + 0.5) / ${taps}.0) * reach;
-            float a = float(i) * 2.39996323 + turn;
+            float a = float(i) * 2.39996323;
             vec2 uv = vUv + vec2(cos(a), sin(a) * aspect) * r;
             float d = depthAt(uv), s = abs(coc(d));
             // A sharp subject must not take colour from the blurred background behind it.
@@ -62,11 +65,34 @@ export class DofPass extends Pass {
             float w = smoothstep(r - reach * 0.05, r + reach * 0.05, s);
             // A wide blur has gaps between its taps: each reads a mip about as wide as the gap, so a bright point
             // does not come out as a pattern of dots. A sharp sample reads the picture itself.
-            float lod = clamp(log2(min(s, r) * width * ${(2.5 / Math.sqrt(taps)).toFixed(4)}), 0.0, 5.0);
+            float lod = clamp(log2(min(s, r) * width * ${(3.2 / Math.sqrt(taps)).toFixed(4)}), 0.0, 5.0);
             sum += mix(sum / count, textureLod(tColor, uv, lod).rgb, w);
             count += 1.0;
+            if (d < centerDepth) spill += w;
           }
-          gl_FragColor = vec4(sum / count, sharp.a);
+          gl_FragColor = vec4(sum / count, clamp(spill / ${(taps * 0.15).toFixed(1)}, 0.0, 1.0));
+        }`,
+      depthTest: false,
+      depthWrite: false,
+    })
+    this.blur = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false })
+    this.combine = new THREE.ShaderMaterial({
+      uniforms: { ...this.material.uniforms, tBlur: { value: this.blur.texture } },
+      vertexShader: this.material.vertexShader,
+      fragmentShader: `
+        #include <packing>
+        uniform sampler2D tColor, tDepth, tBlur;
+        uniform float near, far, focus, scale, maxBack, maxFront, width;
+        varying vec2 vUv;
+        void main() {
+          vec4 sharp = textureLod(tColor, vUv, 0.0);
+          if (scale <= 0.0) { gl_FragColor = sharp; return; }
+          float d = -perspectiveDepthToViewZ(texture2D(tDepth, vUv).x, near, far);
+          float radius = abs(clamp(scale * (d - focus) / max(d, 1e-3), -maxFront, maxBack)) * width;
+          vec4 soft = texture2D(tBlur, vUv);
+          // A blurred neighbour spills over a sharp pixel, which the half-size gather records in alpha.
+          float amount = max(smoothstep(0.75, 2.5, radius), soft.a);
+          gl_FragColor = vec4(mix(sharp.rgb, soft.rgb, amount), sharp.a);
         }`,
       depthTest: false,
       depthWrite: false,
@@ -74,9 +100,11 @@ export class DofPass extends Pass {
     this.quad = new FullScreenQuad(this.material)
   }
 
-  set(camera: THREE.PerspectiveCamera, lens: Lens) {
+  set(camera: THREE.PerspectiveCamera, lens: Lens | null) {
     this.camera = camera
     const u = this.material.uniforms
+    this.lensed = Boolean(lens)
+    if (!lens) { u.scale.value = 0; return }
     const focusMm = Math.max(lens.focus * 10, lens.focal_mm * 1.01)
     // Radius on the sensor for a point at infinity: f² / (N · (S − f)) / 2.
     const radius = (lens.focal_mm * lens.focal_mm) / (lens.fstop * (focusMm - lens.focal_mm)) / 2
@@ -90,6 +118,7 @@ export class DofPass extends Pass {
 
   setSize(width: number, height: number) {
     this.target.setSize(width, height)
+    this.blur.setSize(Math.max(1, width >> 1), Math.max(1, height >> 1))
     this.material.uniforms.width.value = width
   }
 
@@ -97,6 +126,12 @@ export class DofPass extends Pass {
     renderer.setRenderTarget(this.target)
     renderer.clear()
     renderer.render(this.scene, this.camera)
+    if (this.lensed) {
+      this.quad.material = this.material
+      renderer.setRenderTarget(this.blur)
+      this.quad.render(renderer)
+    }
+    this.quad.material = this.combine
     renderer.setRenderTarget(this.renderToScreen ? null : read)
     this.quad.render(renderer)
   }
@@ -104,7 +139,9 @@ export class DofPass extends Pass {
   dispose() {
     this.target.depthTexture?.dispose()
     this.target.dispose()
+    this.blur.dispose()
     this.material.dispose()
+    this.combine.dispose()
     this.quad.dispose()
   }
 }
