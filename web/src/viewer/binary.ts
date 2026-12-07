@@ -70,7 +70,7 @@ export type MaterialInfo = {
   /** Fake cloud / light cards: fully faded out when the camera is this close (m). */
   cameraFadeDistance?: number | null
   /** Pearl skin and crystal gloss: an additive matcap and a coloured rim; see `SheenParams`. */
-  sheen?: { matcap: string | null; matcapLight: number; matcapShade: number; rimColor: number[] | null; rimStrength: number; rimWidth: number; rimSmooth: number } | null
+  sheen?: { matcap: string | null; matcapLight: number; matcapShade: number; rimColor: number[] | null; rimStrength: number; rimWidth: number; rimSmooth: number; metal?: boolean } | null
   uvTransform?: number[] | null; flipbook?: number[] | null; fresnel?: number[] | null; warnings?: string[] | null
   fxBaseNew?: FxBaseNewParams | null; characterShader?: CharacterShaderParams | null
 }

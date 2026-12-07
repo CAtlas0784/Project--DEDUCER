@@ -47,10 +47,10 @@ public sealed record CharacterShaderParams(
     float? RimExponent = null);
 
 /// <summary>
-/// The gloss of Silver Palace's pearl skin and crystal materials: an additive matcap (a picture of a shiny ball,
-/// looked up by the view-space normal) with its strength on the lit and shaded side, and a coloured rim.
+/// The gloss of Silver Palace's pearl skin, crystal and liquid silver materials: a matcap (the reflection, looked up by
+/// the view-space normal) with its strength on the lit and shaded side, and a coloured rim.
 /// </summary>
-public sealed record SheenParams(string? Matcap, float MatcapLight, float MatcapShade, float[]? RimColor, float RimStrength, float RimWidth, float RimSmooth);
+public sealed record SheenParams(string? Matcap, float MatcapLight, float MatcapShade, float[]? RimColor, float RimStrength, float RimWidth, float RimSmooth, bool Metal = false);
 
 public sealed record MaterialInfo(string Name, string? BaseColor, string? Normal, string? Orm, string? OrmLayout, string? Emissive,
     string? Opacity, float[] Color, float Metallic, float Roughness, string Blend, float AlphaCutoff, bool DoubleSided,

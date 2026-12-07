@@ -219,6 +219,39 @@ public class NiagaraVmProbe
             File.WriteAllText(outFile, sb.ToString());
             return;
         }
+        if (path.StartsWith("post:"))
+        {
+            // post:<substr,substr>: every camera, post-process volume, fog and property track in the matching packages.
+            var wanted = path[5..].Split(',');
+            var files = pkgs.Provider.Files.Keys.Where(k => (k.EndsWith(".umap") || k.EndsWith(".uasset")) && wanted.Any(w => k.Contains(w, StringComparison.OrdinalIgnoreCase))).ToArray();
+            sb.AppendLine($"files={files.Length}");
+            var failed = 0;
+            foreach (var f in files)
+            {
+                try
+                {
+                    foreach (var e in pkgs.Load(f[..f.LastIndexOf('.')] + f[f.LastIndexOf('.')..]).GetExports())
+                    {
+                        var t = e.ExportType;
+                        if (t is "PostProcessVolume" or "CineCameraComponent" or "CameraComponent" or "ExponentialHeightFogComponent" or "DirectionalLightComponent" or "PostProcessComponent")
+                        {
+                            sb.AppendLine($"=== {f} :: {t} {e.Name}");
+                            foreach (var prop in e.Properties) Write(sb, prop.Name.Text, prop.Tag?.GenericValue, 1, 0);
+                        }
+                        else if (t is "MovieSceneFloatTrack" or "MovieSceneDoubleTrack" or "MovieSceneColorTrack")
+                        {
+                            var binding = e.Properties.FirstOrDefault(p => p.Name.Text == "PropertyBinding")?.Tag?.GenericValue;
+                            var s = new StringBuilder(); Write(s, "b", binding, 0, 0);
+                            sb.AppendLine($"track {f} :: {s.ToString().ReplaceLineEndings(" ")}");
+                        }
+                    }
+                }
+                catch (Exception ex) { failed++; sb.AppendLine($"!! {f}: {ex.Message}"); }
+            }
+            sb.AppendLine($"failed={failed}");
+            File.WriteAllText(outFile, sb.ToString());
+            return;
+        }
         if (path.StartsWith("exportjson:"))
         {
             // exportjson:<package>|<export type>: the JSON CUE4Parse writes for those exports.

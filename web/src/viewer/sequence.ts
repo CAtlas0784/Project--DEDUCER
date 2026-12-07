@@ -103,7 +103,10 @@ function applyTransform(channels: Map<string, Sampler>, time: number, object: TH
 // An Unreal camera looks along +X; a three.js camera looks along -Z.
 const cameraTurn = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -Math.PI / 2)
 
-type FloatSampler = { kind: 'fov' | 'focal' | 'other'; sections: Section[] }
+type FloatSampler = { kind: 'fov' | 'focal' | 'other' | LensKey; sections: Section[] }
+/** The game camera's lens: focus distance (cm), f-stop, focal length and sensor width (mm), foreground blur cap (of view width). */
+const lensKeys = { lensfocus: 'focus', lensaperture: 'fstop', lensfocal: 'focal_mm', lenssensor: 'sensor', lensmaxforeground: 'maxForeground' } as const
+type LensKey = (typeof lensKeys)[keyof typeof lensKeys]
 type Actor = {
   binding: Binding; object: THREE.Group; character: Character | null; charKey: string | null; camera: THREE.PerspectiveCamera | null
   vfxGroup: NiagaraVfxGroup | null; vfxPath: string | null; isCharacterEffect: boolean
@@ -313,7 +316,7 @@ export class SequencePlayer {
         }
         else if (actor && t.type === 'float') {
           const name = t.name.toLowerCase().replace(/[^a-z]/g, '')
-          const kind = name.includes('fieldofview') || name === 'fov' ? 'fov' : name.includes('focallength') ? 'focal' : 'other'
+          const kind: FloatSampler['kind'] = (lensKeys as Record<string, LensKey | undefined>)[name] ?? (name.includes('fieldofview') || name === 'fov' ? 'fov' : name.includes('focallength') ? 'focal' : 'other')
           if (kind !== 'other') actor.floats.push({ kind, sections: t.sections })
         }
         if (t.type === 'animation') for (const s of t.sections) if (s.anim) clipPaths.add(s.anim)
@@ -717,10 +720,12 @@ export class SequencePlayer {
     }
     if (camera) {
       let fovChanged = false
+      const lens: Partial<Record<LensKey, number>> = {}
       for (const track of actor.floats) {
         const section = at(track.sections, time) ?? track.sections[0]
         const v = section && this.firstSampler(section)?.sample(time)
         if (v === undefined) continue
+        if (track.kind !== 'fov' && track.kind !== 'focal' && track.kind !== 'other') { lens[track.kind] = v; continue }
         // Unreal's field of view is horizontal; focal lengths assume its default 24.89 mm wide sensor.
         const horizontal = track.kind === 'fov' ? v : (2 * Math.atan(24.89 / (2 * v))) / degrees
         if (horizontal) {
@@ -732,6 +737,8 @@ export class SequencePlayer {
         }
       }
       if (fovChanged) camera.updateProjectionMatrix()
+      // Read by the viewport for depth of field.
+      camera.userData.lens = lens.focus && lens.fstop && lens.focal_mm && lens.sensor ? lens : null
     }
   }
 

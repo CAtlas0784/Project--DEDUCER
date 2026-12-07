@@ -213,6 +213,8 @@ export default function Timeline({ params }: PageProps) {
     if (useMap) v.scene.add(rig.group)
     else rig?.group.removeFromParent()
     v.setLighting(showEnv && envLayers.atmosphere ? (useMap ? 'map' : 'outdoor') : 'studio', useMap ? rig.exposure ?? undefined : undefined)
+    // That put back the map's exposure and the stand-in reflections: draw the frame again so the shot's apply, paused too.
+    evalDirty.current = true
     if (!showEnv || !effectiveEnvMap) {
       if (envStreamerRef.current) envStreamerRef.current.root.visible = false
       return

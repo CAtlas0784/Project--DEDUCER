@@ -109,7 +109,7 @@ public static class MaterialRules
         // The liquid silver (M_Sliver): its shine is a matcap picture of an environment.
         if (Parent("M_Sliver"))
             return file(Pick(p, ["matcapmap"], []) ?? "") is { } env
-                ? new SheenParams(env, ScalarOf(p, ["matcapintensitylight"], 1f), ScalarOf(p, ["matcapintensityshade"], 1f), null, 0f, 0f, 0f)
+                ? new SheenParams(env, ScalarOf(p, ["matcapintensitylight"], 1f), ScalarOf(p, ["matcapintensityshade"], 1f), null, 0f, 0f, 0f, Metal: true)
                 : null;
         return null;
     }

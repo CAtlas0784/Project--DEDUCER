@@ -74,7 +74,7 @@ public sealed class SequenceReader(ISequenceSource source)
 
             // The level's own values count only where the sequence does not animate them.
             var animated = tracks.Where(t => t.Sections.Any(s => s.Channels is { Count: > 0 } || s.Binding != null)).Select(t => (t.Binding, t.Type)).ToHashSet();
-            tracks.AddRange(fromLevel.Where(t => !animated.Contains((t.Binding, t.Type))));
+            tracks.AddRange(fromLevel.Where(t => t.Name.StartsWith("Lens", StringComparison.Ordinal) || !animated.Contains((t.Binding, t.Type))));
             foreach (var track in tracks.Where(t => t is { Type: "transform", RawType: not "LevelTransform" }))
                 FillTransform(track, fromLevel.FirstOrDefault(t => t.Type == "transform" && t.Binding == track.Binding));
             AddCameraAngles(tracks, bindings);
@@ -347,6 +347,24 @@ public sealed class SequenceReader(ISequenceSource source)
             {
                 if (c["FieldOfView"] is { } fov) yield return Constant(id, "float", "LevelCamera", "FieldOfView", new() { ["value"] = Number(fov, 90) });
                 if (c["Filmback"] is JObject filmback) _sensors[id] = Number(filmback["SensorWidth"], 24.89);
+                if (!Type(c.Value).Contains("CineCameraComponent")) continue;
+                // The lens, for depth of field; keyed values replace these in AddCameraAngles. Defaults are Unreal's.
+                var focus = c["FocusSettings"] as JObject;
+                var method = Text(focus?["FocusMethod"]) ?? "";
+                if (method.EndsWith("Disable") || method.EndsWith("DoNotOverride")) continue;
+                var lens = c["LensSettings"] as JObject;
+                foreach (var (name, value) in new[]
+                {
+                    ("LensFocus", Number(focus?["ManualFocusDistance"], 100000)),
+                    ("LensAperture", Number(c["CurrentAperture"], 2.8)),
+                    ("LensFocal", Number(c["CurrentFocalLength"], 35)),
+                    ("LensSensor", _sensors.GetValueOrDefault(id, 24.89)),
+                    ("LensMaxForeground", Number(c["LensSettings"]?["MaxForegroundRadius"] ?? lens?["MaxForegroundRadius"], 0.025)),
+                })
+                    yield return new SequenceTrack($"level-{name}-{id}", id, "float", "LevelCamera", name, [new SequenceSection
+                    {
+                        Start = _start, End = _end, Channels = new() { ["value"] = [new SequenceKey(_start, value, "constant")] },
+                    }]);
             }
         }
 
@@ -428,13 +446,24 @@ public sealed class SequenceReader(ISequenceSource source)
         {
             foreach (var b in bindings.Where(b => b.Parent != null && bindings.Any(p => p.Id == b.Parent && p.Kind == "camera")))
             {
+                // Keyed lens values of the component replace the camera's level values.
+                SequenceTrack? Keyed(string suffix) => tracks.FirstOrDefault(t => t.Binding == b.Id && t.Type == "float"
+                    && t.Name.EndsWith(suffix, StringComparison.Ordinal) && t.Sections.Any(s => s.Channels is { Count: > 0 }));
+                foreach (var (suffix, name) in new[] { ("ManualFocusDistance", "LensFocus"), ("CurrentAperture", "LensAperture"),
+                    ("CurrentFocalLength", "LensFocal"), ("SensorWidth", "LensSensor"), ("MaxForegroundRadius", "LensMaxForeground") })
+                {
+                    if (Keyed(suffix) is not { } keyed || tracks.All(t => !(t.Binding == b.Parent && t.Name == name))) continue;
+                    tracks.RemoveAll(t => t.Binding == b.Parent && t.Name == name);
+                    tracks.Add(new SequenceTrack($"lens-{keyed.Id}", b.Parent!, "float", keyed.RawType, name, keyed.Sections));
+                }
                 var angles = tracks.Where(t => t.Binding == b.Id && t.Type == "float" && t.Name is "CurrentFocalLength" or "FieldOfView"
                                                && t.Sections.Any(s => s.Channels != null)).ToArray();
                 // The engine derives the angle from the focal length, so that one wins.
                 if (angles.OrderBy(t => t.Name).FirstOrDefault() is not { } track) continue;
-                var sensor = _sensors.GetValueOrDefault(b.Parent!, 24.89);
+                var sensor = Keyed("SensorWidth")?.Sections.SelectMany(s => s.Channels?.Values.SelectMany(k => k) ?? []).Select(k => (double?)k.V).FirstOrDefault()
+                    ?? _sensors.GetValueOrDefault(b.Parent!, 24.89);
                 double Angle(double v) => track.Name == "FieldOfView" ? v : v > 0 ? 360 / Math.PI * Math.Atan(sensor / (2 * v)) : 0;
-                tracks.RemoveAll(t => t.Binding == b.Parent && t.RawType == "LevelCamera");
+                tracks.RemoveAll(t => t.Binding == b.Parent && t.RawType == "LevelCamera" && t.Name == "FieldOfView");
                 tracks.Add(new SequenceTrack($"fov-{track.Id}", b.Parent, "float", track.RawType, "FieldOfView", track.Sections.Select(s => new SequenceSection
                 {
                     Start = s.Start, End = s.End,

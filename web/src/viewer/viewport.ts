@@ -6,6 +6,7 @@ import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js'
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js'
+import { DofPass, type Lens } from './dof'
 import type { Character } from './character'
 import { Navigator } from './navigator'
 
@@ -64,6 +65,7 @@ export class Viewport {
   private composer: EffectComposer | null = null
   private renderPass: RenderPass | null = null
   private bloomPass: UnrealBloomPass | null = null
+  private dofPass: DofPass | null = null
   private bloomThreshold = 1.45
   private bloomStrength = 0.36
   private bloomRadius = 0.35
@@ -190,9 +192,12 @@ export class Viewport {
     composer.setPixelRatio(pr)
     composer.setSize(w, h)
     const renderPass = new RenderPass(this.scene, this.activeCamera ?? this.camera)
+    const dofPass = new DofPass(this.scene, this.activeCamera ?? this.camera)
     const bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), this.bloomStrength, this.bloomRadius, this.bloomThreshold)
     const outputPass = new OutputPass()
     composer.addPass(renderPass)
+    composer.addPass(dofPass)
+    this.dofPass = dofPass
     composer.addPass(bloomPass)
     composer.addPass(outputPass)
     this.composer = composer
@@ -227,8 +232,14 @@ export class Viewport {
       camera.aspect = this.camera.aspect
       camera.updateProjectionMatrix()
     }
-    if (this.bloomEnabled && this.composer && this.renderPass) {
+    const lens = camera.userData.lens as Lens | null | undefined
+    if (lens) this.ensureComposer()
+    if ((lens || this.bloomEnabled) && this.composer && this.renderPass && this.dofPass && this.bloomPass) {
       this.renderPass.camera = camera
+      this.renderPass.enabled = !lens
+      this.dofPass.enabled = Boolean(lens)
+      if (lens) this.dofPass.set(camera, lens)
+      this.bloomPass.enabled = this.bloomEnabled
       this.composer.render()
     } else {
       this.renderer.render(this.scene, camera)
@@ -381,6 +392,7 @@ export class Viewport {
     this.grid.dispose()
     this.environment.dispose()
     this.bloomPass?.dispose()
+    this.dofPass?.dispose()
     this.composer?.dispose()
     this.timer.dispose()
     this.renderer.dispose()

@@ -327,7 +327,7 @@ export async function buildMaterial(info: MaterialInfo, textures: TextureStore):
     const base = material.onBeforeCompile
     material.onBeforeCompile = (shader, renderer) => {
       base.call(material, shader, renderer)
-      let code = ''
+      let code = '', reflect = ''
       if (matcap) {
         shader.uniforms.uMatcap = { value: matcap }
         shader.uniforms.uMatcapGain = { value: new THREE.Vector2(sheen.matcapShade, sheen.matcapLight) }
@@ -341,7 +341,14 @@ export async function buildMaterial(info: MaterialInfo, textures: TextureStore):
         for (int i = 0; i < NUM_DIR_LIGHTS; i++)
           if (dot(directionalLights[i].color, vec3(1.0)) > 0.0) sheenLit = max(sheenLit, saturate(dot(normal, directionalLights[i].direction)));
         #endif
-        totalEmissiveRadiance += texture2D(uMatcap, vec2(sheenUv.x, 1.0 - sheenUv.y)).rgb * mix(uMatcapGain.x, uMatcapGain.y, smoothstep(0.0, 0.3, sheenLit));`
+        vec3 sheenGlint = texture2D(uMatcap, vec2(sheenUv.x, 1.0 - sheenUv.y)).rgb * mix(uMatcapGain.x, uMatcapGain.y, smoothstep(0.0, 0.3, sheenLit));`
+        // A reflection, not light of its own: weighted by what the surface reflects (4 % for a glazed non-metal,
+        // its colour for the metal) and by the light that reaches it.
+        reflect = `
+        vec3 sheenF0 = ${sheen.metal ? 'vec3(1.0)' : 'mix(vec3(0.04), diffuseColor.rgb, metalnessFactor)'};
+        const vec3 sheenLuma = vec3(0.2126, 0.7152, 0.0722);
+        float sheenLight = saturate(dot(reflectedLight.directDiffuse + reflectedLight.indirectDiffuse, sheenLuma) * PI / max(dot(diffuseColor.rgb, sheenLuma), 0.05));
+        reflectedLight.indirectSpecular += sheenGlint * sheenF0 * sheenLight;`
       }
       if (sheen.rimColor && sheen.rimStrength > 0) {
         shader.uniforms.uRimColor = { value: new THREE.Color(sheen.rimColor[0], sheen.rimColor[1], sheen.rimColor[2]) }
@@ -353,10 +360,11 @@ export async function buildMaterial(info: MaterialInfo, textures: TextureStore):
       const declare = ['uniform sampler2D uMatcap;', 'uniform vec2 uMatcapGain;', 'uniform vec3 uRimColor;', 'uniform vec3 uRim;'].join(String.fromCharCode(10))
       // The lights are declared before main(), so the loop above can read them where emissive light is added.
       shader.fragmentShader = declare + String.fromCharCode(10) + shader.fragmentShader.replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>' + code)
+        .replace('#include <lights_fragment_end>', '#include <lights_fragment_end>' + reflect)
     }
   }
 
-  material.customProgramCacheKey = () => `deducer-${sheen ? (sheen.matcap ? 'matcap' : 'rim') : ''}${cameraFade > 0 ? 'fade' : ''}-${profile}-${JSON.stringify(layout)}-${hasAnimUv ? 1 : 0}-${emissiveMask ? 1 : 0}-${fr[0] > 0 ? 1 : 0}-${hasCharShader ? 1 : 0}-${baseArray ? 'arr' : ''}${normalArray ? 'n' : ''}${ormArray ? 'o' : ''}`
+  material.customProgramCacheKey = () => `deducer-${sheen ? (sheen.matcap ? (sheen.metal ? 'matcapmetal' : 'matcap') : 'rim') : ''}${cameraFade > 0 ? 'fade' : ''}-${profile}-${JSON.stringify(layout)}-${hasAnimUv ? 1 : 0}-${emissiveMask ? 1 : 0}-${fr[0] > 0 ? 1 : 0}-${hasCharShader ? 1 : 0}-${baseArray ? 'arr' : ''}${normalArray ? 'n' : ''}${ormArray ? 'o' : ''}`
   return material
 }
 
