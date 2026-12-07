@@ -173,6 +173,9 @@ export class SequencePlayer {
   storyHiddenLevels: ReadonlySet<string> = new Set<string>()
   /** After each evaluate: `level|actor` → shown, for possessed map actors the player draws no model for. */
   readonly mapActorShown = new Map<string, boolean>()
+  /** After each evaluate: `level|actor` → object for actors placed in the active shot's own levels (its LGTMap
+   *  lights among them), or null while the shot hides them. */
+  readonly shotActors = new Map<string, THREE.Object3D | null>()
 
   /**
    * Every possessed actor placed in a level, with whether the sequence draws a model for it and the first time it
@@ -469,6 +472,7 @@ export class SequencePlayer {
     }
     this.camera = null
     this.mapActorShown.clear()
+    this.shotActors.clear()
     this.releaseInactive(this.root, time, true)
     this.evaluateLevel(this.root, time)
   }
@@ -543,6 +547,7 @@ export class SequencePlayer {
       this.mapActorShown.set(key, (this.mapActorShown.get(key) ?? true) && isVisible)
     }
     if (!isVisible && !camera) {
+      if (b.level && b.actor && /\/SeqRes\//i.test(b.level)) this.shotActors.set(`${levelKey(b.level)}|${b.actor.toLowerCase()}`, null)
       if (object.parent) object.removeFromParent()
       return
     }
@@ -554,6 +559,7 @@ export class SequencePlayer {
     // Sections keep their last value after they end, like Unreal's "keep state".
     const transform = at(actor.transform, time) ?? lastEnded(actor.transform, time) ?? actor.transform[0]
     if (transform) applyTransform(this.read(transform), time, object)
+    if (b.level && b.actor && /\/SeqRes\//i.test(b.level)) this.shotActors.set(`${levelKey(b.level)}|${b.actor.toLowerCase()}`, object)
     if (actor.vfxPath) {
       const vfxSec = actor.vfx.length ? at(actor.vfx, time) : null
       const spawnActive = actor.vfx.length === 0 || !!vfxSec

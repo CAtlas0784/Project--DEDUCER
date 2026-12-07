@@ -14,8 +14,11 @@ namespace Deducer.Media;
 /// <param name="Color">Linear RGB (sRGB <c>LightColor</c> decoded), times the temperature tint when used.</param>
 /// <param name="Exponent">Falloff exponent when the light does not use inverse-squared falloff; 0 when it does.</param>
 /// <param name="MaxDistance">The game stops drawing the light beyond this camera distance (metres); 0 = always.</param>
+/// <param name="Affects"><c>both</c>, <c>characters</c> or <c>world</c>. Silver Palace's engine lights character
+/// ("limited") materials and the rest apart: a shot's face and rim lights set <c>bValidForNonLimitedMaterial</c>
+/// false, its set lights <c>bValidForLimitedMaterial</c> false.</param>
 public sealed record MapLight(string Id, string Actor, string Kind, float[] Position, float[] Direction, float Intensity, float Range,
-    float[] Color, float InnerCone, float OuterCone, float Exponent, bool Shadows, float SourceRadius, float MaxDistance);
+    float[] Color, float InnerCone, float OuterCone, float Exponent, bool Shadows, float SourceRadius, float MaxDistance, string Affects = "both");
 
 /// <param name="Sh">Radiance as 9 spherical-harmonic RGB coefficients (27 floats, three.js axes and basis).</param>
 public sealed record MapSky(float[] Sh, float Intensity, float[] Color, string? Source);
@@ -67,7 +70,14 @@ public sealed class MapLightReader(Packages packages)
                 (Float(e, "AttenuationRadius", templates) ?? 1000f) / 100f, color, inner, outer,
                 squared || kind == "directional" ? 0f : Float(e, "LightFalloffExponent", templates) ?? 8f,
                 Bool(e, "CastShadows", templates) ?? true, (Float(e, "SourceRadius", templates) ?? 0f) / 100f,
-                (Float(e, "MaxDrawDistance", templates) ?? 0f) / 100f));
+                (Float(e, "MaxDrawDistance", templates) ?? 0f) / 100f,
+                (Bool(e, "bValidForLimitedMaterial", templates) ?? true, Bool(e, "bValidForNonLimitedMaterial", templates) ?? true) switch
+                {
+                    (true, false) => "characters",
+                    (false, true) => "world",
+                    (false, false) => "none",
+                    _ => "both",
+                }));
         }
         return new MapLighting(lights, sky, exposure);
     }

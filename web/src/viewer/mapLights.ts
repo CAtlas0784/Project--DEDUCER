@@ -20,6 +20,8 @@ export interface MapLightJson {
   shadows: boolean
   sourceRadius: number
   maxDistance: number
+  /** Which materials the light reaches: the game lights characters ("limited" materials) and the set apart. */
+  affects?: 'both' | 'characters' | 'world' | 'none'
 }
 export interface MapLightingJson {
   lights: MapLightJson[]
@@ -28,14 +30,44 @@ export interface MapLightingJson {
 }
 
 // Unreal's exponent falloff, pow(1 - saturate(d²/R²), E), is far tighter than three.js's window for large E. A
-// negative decay marks such a light; the patch runs before any material compiles, since this module loads first.
+// negative decay marks such a light. Hundreds in the decay say which materials it reaches (+100 characters only,
+// +200 the set only), so masking costs no uniform and no recompile. The patch runs before any material compiles,
+// since this module loads first.
 const falloff = 'float distanceFalloff = 1.0 / max( pow( lightDistance, decayExponent ), 0.01 );'
-if (!THREE.ShaderChunk.lights_pars_begin.includes('decayExponent < 0.0')) {
-  THREE.ShaderChunk.lights_pars_begin = THREE.ShaderChunk.lights_pars_begin.replace(falloff,
-    `if ( decayExponent < 0.0 ) return cutoffDistance > 0.0 ? pow( saturate( 1.0 - pow2( lightDistance / cutoffDistance ) ), - decayExponent ) : 1.0;\n\t${falloff}`)
+const CHARACTERS_ONLY = 100, WORLD_ONLY = 200
+if (!THREE.ShaderChunk.lights_pars_begin.includes('decayMode')) {
+  THREE.ShaderChunk.lights_pars_begin = THREE.ShaderChunk.lights_pars_begin.replace(falloff, `float decayMode = floor( ( decayExponent + 50.0 ) / 100.0 );
+	#ifdef DEDUCER_CHARACTER
+	if ( decayMode == 2.0 ) return 0.0;
+	#else
+	if ( decayMode == 1.0 ) return 0.0;
+	#endif
+	float decayE = decayExponent - decayMode * 100.0;
+	if ( decayE < 0.0 ) return cutoffDistance > 0.0 ? pow( saturate( 1.0 - pow2( lightDistance / cutoffDistance ) ), - decayE ) : 1.0;
+	float distanceFalloff = 1.0 / max( pow( lightDistance, decayE ), 0.01 );`)
+}
+
+/** Marks a character's material: the game's "limited" materials, lit by the face and rim lights meant for them. */
+export function markCharacterMaterial(material: THREE.Material) {
+  const m = material as THREE.Material & { defines?: Record<string, string> }
+  if (m.defines && 'DEDUCER_CHARACTER' in m.defines) return
+  m.defines = { ...(m.defines ?? {}), DEDUCER_CHARACTER: '' }
+  m.needsUpdate = true
 }
 
 interface Placed extends MapLightJson { level: string; world: THREE.Vector3; aim: THREE.Vector3 }
+/** A shot's own light level and the root time range it is loaded in. */
+interface ShotLights { start: number; end: number; level: string; lights: Placed[] }
+
+const xAxis = new THREE.Vector3(1, 0, 0)
+
+/** `…/Shot002a/ShotSEQ/X_Shot002a_SHOTSEQ` → `…/Shot002a/LGT/X_Shot002a_LGTMap`, the shot's light level. */
+export function shotLightMap(shotSequence: string): string {
+  const pkg = shotSequence.replace(/\.[^/.]*$/, '')
+  const cut = pkg.lastIndexOf('/')
+  const dir = pkg.slice(0, cut).replace(/\/ShotSEQ$/i, '')
+  return `${dir}/LGT/${pkg.slice(cut + 1).replace(/_SHOTSEQ$/i, '')}_LGTMap`
+}
 
 const POINTS = 16
 const SPOTS = 12
@@ -53,6 +85,8 @@ export class MapLightRig {
   scale = { exponent: 1, squared: 1, sky: 1, sun: 1 }
 
   private lights: Placed[] = []
+  private shots: ShotLights[] = []
+  private shotToken = 0
   private readonly points: THREE.PointLight[] = []
   private readonly spots: THREE.SpotLight[] = []
   private readonly sun = new THREE.DirectionalLight()
@@ -73,6 +107,27 @@ export class MapLightRig {
   }
 
   get count() { return this.lights.length }
+  get shotCount() { return this.shots.reduce((n, s) => n + s.lights.length, 0) }
+
+  /**
+   * Each shot's LGTMap: the lights the lighting artist placed for that shot alone, loaded by the shot's sequence
+   * while it plays (`MovieSceneLevelVisibilityTrack`). Placed at the level origin, like the game streams it.
+   */
+  async loadShots(sections: { start: number; end: number; sequence?: string | null }[], signal?: AbortSignal) {
+    const token = ++this.shotToken
+    this.shots = []
+    const found = await Promise.all(sections.filter((s) => s.sequence).map(async (s) => {
+      const path = shotLightMap(s.sequence!)
+      const data = await get<MapLightingJson>('world/lights', { path }, signal).catch(() => null)
+      const level = levelKey(path)
+      const lights = (data?.lights ?? []).filter((l) => l.intensity > 0 && l.kind !== 'directional' && l.affects !== 'none')
+        .map((l): Placed => ({ ...l, level, world: new THREE.Vector3(...l.position), aim: new THREE.Vector3(...l.direction).normalize() }))
+      return { start: s.start, end: s.end, level, lights }
+    }))
+    if (token !== this.shotToken || signal?.aborted) return
+    this.shots = found.filter((s) => s.lights.length)
+    this.lastPos.set(Infinity, 0, 0)
+  }
 
   /** Reads the lights of the map and every sublevel, placed with the sublevel's own transform. */
   async load(mapPath: string, overview: WorldOverview, signal?: AbortSignal) {
@@ -94,7 +149,7 @@ export class MapLightRig {
       const level = levelKey(lv.path)
       const turn = new THREE.Matrix3().setFromMatrix4(lv.matrix)
       for (const l of data.lights) {
-        if (!(l.intensity > 0)) continue
+        if (!(l.intensity > 0) || l.affects === 'none') continue
         const placed: Placed = { ...l, level, world: new THREE.Vector3(...l.position).applyMatrix4(lv.matrix), aim: new THREE.Vector3(...l.direction).applyMatrix3(turn).normalize() }
         if (l.kind === 'directional') { this.sunSource ??= placed; continue }
         this.lights.push(placed)
@@ -130,13 +185,29 @@ export class MapLightRig {
    * Fills the pool with the lights that light the view most: lights on, inside the game's draw distance, ranked
    * by their strength where the camera looks. Re-picks only when the view or the loaded levels change.
    */
-  update(camera: THREE.Camera, levelsOff: ReadonlySet<string>, actorShown?: ReadonlyMap<string, boolean>) {
+  update(camera: THREE.Camera, levelsOff: ReadonlySet<string>, actorShown?: ReadonlyMap<string, boolean>,
+    time?: number, shotActors?: ReadonlyMap<string, THREE.Object3D | null>) {
     const pos = camera.getWorldPosition(new THREE.Vector3())
     const dir = camera.getWorldDirection(new THREE.Vector3())
     // The sequence hides some light actors itself (`level|actor` → shown).
     const hiddenActors = new Set([...(actorShown ?? [])].filter(([, shown]) => !shown).map(([key]) => key))
-    const off = [...levelsOff].sort().join(',') + '#' + [...hiddenActors].sort().join(',')
-    if (pos.distanceTo(this.lastPos) < 0.25 && dir.dot(this.lastDir) > 0.996 && off === this.lastOff) return
+    // The active shot's lights. Those its sequence possesses follow their actor (moved, attached to a character,
+    // hidden); the rest stay where the level puts them.
+    const shot = time === undefined ? [] : this.shots.filter((s) => time >= s.start && time < s.end)
+    let moving = false
+    const shotLights: Placed[] = []
+    for (const s of shot) for (const l of s.lights) {
+      const key = `${l.level}|${l.actor.toLowerCase()}`
+      if (!shotActors?.has(key)) { shotLights.push(l); continue }
+      const object = shotActors.get(key)
+      if (!object) continue
+      object.updateWorldMatrix(true, false)
+      const q = object.getWorldQuaternion(new THREE.Quaternion())
+      shotLights.push({ ...l, world: object.getWorldPosition(new THREE.Vector3()), aim: xAxis.clone().applyQuaternion(q) })
+      moving = true
+    }
+    const off = [...levelsOff].sort().join(',') + '#' + [...hiddenActors].sort().join(',') + '#' + shot.map((s) => s.level).join(',')
+    if (!moving && pos.distanceTo(this.lastPos) < 0.25 && dir.dot(this.lastDir) > 0.996 && off === this.lastOff) return
     this.lastPos.copy(pos)
     this.lastDir.copy(dir)
     this.lastOff = off
@@ -150,7 +221,8 @@ export class MapLightRig {
       const strength = l.exponent > 0 ? l.intensity * (1 - (d / l.range) ** 2) ** l.exponent : l.intensity / Math.max(d * d, 1)
       return strength * Math.max(l.color[0], l.color[1], l.color[2])
     }
-    const pick = (kind: (l: Placed) => boolean, n: number) => this.lights.filter(kind).map((l) => ({ l, r: rank(l) }))
+    const all = shotLights.length ? [...this.lights, ...shotLights] : this.lights
+    const pick = (kind: (l: Placed) => boolean, n: number) => all.filter(kind).map((l) => ({ l, r: rank(l) }))
       .filter((x) => x.r > 0).sort((a, b) => b.r - a.r).slice(0, n).map((x) => x.l)
     const points = pick((l) => l.kind === 'point', POINTS)
     const spots = pick((l) => l.kind !== 'point', SPOTS)
@@ -163,7 +235,7 @@ export class MapLightRig {
     light.position.copy(l.world)
     light.color.setRGB(l.color[0], l.color[1], l.color[2])
     light.distance = l.range
-    light.decay = l.exponent > 0 ? -l.exponent : 2
+    light.decay = (l.exponent > 0 ? -l.exponent : 2) + (l.affects === 'characters' ? CHARACTERS_ONLY : l.affects === 'world' ? WORLD_ONLY : 0)
     light.intensity = l.intensity * (l.exponent > 0 ? this.scale.exponent : this.scale.squared)
     if (light instanceof THREE.SpotLight) {
       // Unreal's cone angles are half-angles in degrees.
@@ -175,6 +247,7 @@ export class MapLightRig {
 
   dispose() {
     this.loadToken++
+    this.shotToken++
     this.group.removeFromParent()
     for (const l of [...this.points, ...this.spots, this.sun]) l.dispose()
   }

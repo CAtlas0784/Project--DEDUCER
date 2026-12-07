@@ -257,14 +257,15 @@ export default function Timeline({ params }: PageProps) {
     const abort = new AbortController()
     const rig = (mapLightsRef.current ??= new MapLightRig())
     setLightsReady(false)
-    void rig.load(effectiveEnvMap, overview, abort.signal).finally(() => {
+    const shots = player?.root?.shots.map((s) => s.section) ?? []
+    void Promise.all([rig.load(effectiveEnvMap, overview, abort.signal), rig.loadShots(shots, abort.signal)]).finally(() => {
       if (abort.signal.aborted) return
       setMapLit(rig.count > 0)
       setLightsReady(true)
       evalDirty.current = true
     })
     return () => abort.abort()
-  }, [showEnv, effectiveEnvMap, envLoading])
+  }, [showEnv, effectiveEnvMap, envLoading, player])
 
   // Shader warm-up: once the sequence, the map and its lights are in, visit every shot off screen.
   // Wait for the final light set: a program compiled under other lights is a different program.
@@ -380,7 +381,7 @@ export default function Timeline({ params }: PageProps) {
           p.evaluate(Math.min(time, sequence.end - 1e-4), v.activeCamera ?? v.camera)
           const camera = (c.gameCamera && p.camera) || v.camera
           if (levels) envStreamerRef.current?.setLevelShown(levels)
-          if (mapLightsRef.current?.group.parent) mapLightsRef.current.update(camera, envStreamerRef.current?.hiddenLevels ?? new Set(), p.mapActorShown)
+          if (mapLightsRef.current?.group.parent) mapLightsRef.current.update(camera, envStreamerRef.current?.hiddenLevels ?? new Set(), p.mapActorShown, time, p.shotActors)
           envStreamerRef.current?.driveActorVisibility(p.mapActorShown)
           return camera
         }
@@ -413,7 +414,7 @@ export default function Timeline({ params }: PageProps) {
         }
         setState({})
         setPlayer(p)
-        window.deducer = { player: p, viewport: v, clock: c, audio: audio.current, get world() { return envStreamerRef.current }, get lights() { return mapLightsRef.current } }
+        window.deducer = { player: p, viewport: v, clock: c, audio: audio.current, get world() { return envStreamerRef.current }, get lights() { return mapLightsRef.current }, get warming() { return warmingRef.current } }
       } catch (error) {
         if (!abort.signal.aborted) setState({ error: errorText(error) })
       }

@@ -3,6 +3,7 @@ import { getBinary, type PartRole } from '@/lib/api'
 import { Container, type ArrayRef, type ModelJson, type MorphGroup } from './binary'
 import type { Clip } from './clip'
 import { buildMaterial } from './material'
+import { markCharacterMaterial } from './mapLights'
 import { addClip, blendPose, clampScale, isIdentity, isLeft, mirrorName, mirrorOffset, newOffset, Pose, PoseEdits, resetOffset, sampleClip, sampleCurves, type EditKind, type Offset } from './pose'
 import type { TextureStore } from './textures'
 
@@ -112,6 +113,8 @@ export class Character {
       this.dispose()
       signal.throwIfAborted()
     }
+    // The game lights character ("limited") materials with their own face and rim lights.
+    for (const mats of allMaterials) for (const m of mats) markCharacterMaterial(m)
     for (let idx = 0; idx < loaded.length; idx++) {
       const p = loaded[idx], { json } = p.file, materials = allMaterials[idx]
       const morphs = (json.morphs ?? []).map(({ name, group }) => ({ name, group }))
