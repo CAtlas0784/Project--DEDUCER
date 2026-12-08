@@ -459,12 +459,11 @@ export class Viewport {
   screenshot() {
     const grid = this.grid.visible
     this.grid.visible = this.helpers.visible = false
-    this.renderer.setClearAlpha(0)
-    this.renderer.render(this.scene, this.activeCamera ?? this.camera)
+    // The same path as the screen, so bloom is in the picture too.
+    this.render()
     const data = this.renderer.domElement.toDataURL('image/png')
     this.grid.visible = grid
     this.helpers.visible = true
-    this.renderer.setClearAlpha(1)
     return data
   }
 

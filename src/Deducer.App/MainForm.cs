@@ -103,7 +103,7 @@ internal sealed class MainForm : Form
         web.FrameNavigationStarting += (_, e) => e.Cancel = true;
         web.NewWindowRequested += (_, e) => e.Handled = true;
         web.PermissionRequested += (_, e) => e.State = CoreWebView2PermissionState.Deny;
-        web.DownloadStarting += (_, e) => e.Cancel = !e.DownloadOperation.Uri.StartsWith("data:image/png") && !e.DownloadOperation.Uri.StartsWith(Origin);
+        web.DownloadStarting += (_, e) => e.Cancel = !e.DownloadOperation.Uri.StartsWith("blob:" + Origin) && !e.DownloadOperation.Uri.StartsWith(Origin);
 
         if (_selfTest != null) _ = _selfTest.Run(web, Close);
         web.Navigate(Origin);
