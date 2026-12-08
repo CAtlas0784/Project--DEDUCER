@@ -7,7 +7,20 @@ import type { Character } from './character'
 import { buildParticleMaterial } from './material'
 import type { TextureStore } from './textures'
 import type { VmProgram } from './niagaraVm'
-import { gpuSamples, MAX_PARTICLES, toParticleSamples, VmSystemSim } from './niagaraVmHost'
+import { gpuSamples, gpuShaderSamples, MAX_PARTICLES, toParticleSamples, VmSystemSim } from './niagaraVmHost'
+import type { GpuModule } from './gpuShader'
+
+const gpuModuleCache = new Map<string, Promise<GpuModule | null>>()
+
+function loadGpuModule(hash: string): Promise<GpuModule | null> {
+  let pending = gpuModuleCache.get(hash)
+  if (!pending) {
+    const url = new URL(`api/vfx/gpu-shader?hash=${encodeURIComponent(hash)}`, document.baseURI).href
+    pending = import(/* @vite-ignore */ url).then((m) => m as GpuModule).catch(() => null)
+    gpuModuleCache.set(hash, pending)
+  }
+  return pending
+}
 import { createEmitterSimCache, evaluateEmitterAtTime, MAX_PARTICLES_PER_EMITTER, sampleCurveLut, type EmitterSimCache } from './vfxSim'
 
 type EmitterInstance = {
@@ -82,7 +95,17 @@ export class NiagaraVfxGroup {
     const vfx = new NiagaraVfxGroup(data, attachSocket)
     if (program) {
       try {
-        const sim = new VmSystemSim(program)
+        const gpuModules = new Map<string, GpuModule>()
+        const hashes = [...new Set(
+          program.emitters
+            .filter((e) => e.simTarget !== 'CPUSim' && e.gpuShader?.hash && !e.gpuShader.dataInterfaces.some((d) => d.kind === 'unsupported'))
+            .map((e) => e.gpuShader!.hash),
+        )]
+        if (hashes.length > 0 && typeof document !== 'undefined') {
+          const loaded = await Promise.all(hashes.map(async (h) => [h, await loadGpuModule(h)] as const))
+          for (const [h, mod] of loaded) if (mod) gpuModules.set(h, mod)
+        }
+        const sim = new VmSystemSim(program, undefined, gpuModules)
         if (sim.runnable) {
           for (const field of sim.fieldPaths) {
             const half = new Uint16Array(await getBinary('vfx/field', { path: field }, signal))
@@ -93,6 +116,7 @@ export class NiagaraVfxGroup {
           vfx.vm = sim
           for (const e of program.emitters) if (e.simTarget === 'CPUSim' && e.spawn && e.update) vfx.vmEmitters.add(e.name)
           for (const name of sim.gpuParticles().keys()) vfx.vmEmitters.add(name)
+          for (const name of sim.gpuShaderData().keys()) vfx.vmEmitters.add(name)
         }
       } catch (error) {
         console.warn('VectorVM: cannot run', path, error)
@@ -179,8 +203,8 @@ export class NiagaraVfxGroup {
 
       const initEval = evaluateEmitterAtTime(idx, r, 0, simCache)
       const viaVm = this.vmEmitters.has(r.emitterName)
-      // A transcribed GPU emitter draws all it simulates: cutting it off would keep only the oldest, farthest ones.
-      const gpu = this.vm?.gpuParticles().has(r.emitterName)
+      // A GPU emitter draws all it simulates: cutting it off would keep only the oldest, farthest ones.
+      const gpu = this.vm?.gpuParticles().has(r.emitterName) || this.vm?.gpuShaderData().has(r.emitterName)
       const capacity = gpu ? MAX_PARTICLES : viaVm ? MAX_PARTICLES_PER_EMITTER : Math.min(MAX_PARTICLES_PER_EMITTER, Math.max(1, initEval.poolCapacity))
 
       if (kind === 'mesh' && r.meshFilePath) {
@@ -373,9 +397,12 @@ export class NiagaraVfxGroup {
       try { vmSets = this.vm.evaluate(t) } catch (error) { console.warn('VectorVM: stopped', this.data.assetPath, error); this.vm = null }
     }
     const gpu = vmSets ? this.vm?.gpuParticles() : undefined
+    const gpuSh = vmSets ? this.vm?.gpuShaderData() : undefined
     for (const em of this.emitters) {
+      const shData = gpuSh?.get(em.data.emitterName)
       const kernel = gpu?.get(em.data.emitterName)
-      const vmParticles = kernel ? gpuSamples(kernel)
+      const vmParticles = shData ? gpuShaderSamples(shData.shader, shData.particles)
+        : kernel ? gpuSamples(kernel)
         : vmSets && this.vmEmitters.has(em.data.emitterName) ? toParticleSamples(vmSets.get(em.data.emitterName) ?? null) : null
       const sim = vmParticles
         ? {

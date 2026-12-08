@@ -232,6 +232,15 @@ public class NiagaraVmProbe
             File.WriteAllLines(outFile, new[] { $"scanned {n}" }.Concat(hits.OrderBy(x => x)));
             return;
         }
+        if (path.StartsWith("dxiljs:"))
+        {
+            // dxiljs:<folder>: translate every disassembled shader (*.ll) in it to JavaScript.
+            foreach (var ll in Directory.GetFiles(path[7..], "*.ll").OrderBy(x => x))
+                try { File.WriteAllText(Path.ChangeExtension(ll, ".mjs"), DxilToJs.Translate(File.ReadAllText(ll))); sb.AppendLine($"ok   {Path.GetFileName(ll)}"); }
+                catch (Exception x) { sb.AppendLine($"FAIL {Path.GetFileName(ll)}: {x.Message}"); }
+            File.WriteAllText(outFile, sb.ToString());
+            return;
+        }
         if (path.StartsWith("shaderhash:"))
         {
             // shaderhash:<package>: where the package's bytes hold a shader map hash of any shipped shader library.

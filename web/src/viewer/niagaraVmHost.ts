@@ -4,9 +4,10 @@
 
 import {
   base64Bytes, DataSet, decodeFlat, layoutOf, Rng, runScript,
-  type Instr, type Layout, type VmEmitter, type VmExternal, type VmProgram, type VmScript,
+  type Instr, type Layout, type VmEmitter, type VmExternal, type VmGpuShader, type VmProgram, type VmScript,
 } from './niagaraVm'
-import { gpuKernel, identityOwner, type GpuKernel, type GpuOwner, type GpuParticle } from './niagaraGpu'
+import { gpuKernel, identityOwner, sampleField, type GpuKernel, type GpuOwner, type GpuParticle } from './niagaraGpu'
+import { GpuShader, type GpuDataInterface, type GpuModule, type GpuParticleState, type GpuTick } from './gpuShader'
 
 export const VM_STEP = 1 / 60
 const CHECKPOINT_STEPS = 30
@@ -19,14 +20,22 @@ function prepare(script: VmScript | null): Prepared | null {
   return { script, code: decodeFlat(script.code), layout: layoutOf(script.attributes), params: base64Bytes(script.paramData), literals: base64Bytes(script.literals) }
 }
 
-type EmitterState = { particles: DataSet | null; totalSpawned: number; rng: Rng; nextId: { value: number }; age: number; gpu: GpuParticle[] }
+type EmitterState = { particles: DataSet | null; totalSpawned: number; rng: Rng; nextId: { value: number }; age: number; gpu: GpuParticle[]; gpuState: GpuParticleState[] }
 type State = { step: number; system: DataSet | null; emitters: EmitterState[] }
 
 function cloneState(s: State): State {
   return {
     step: s.step,
     system: s.system?.clone() ?? null,
-    emitters: s.emitters.map((e) => ({ particles: e.particles?.clone() ?? null, totalSpawned: e.totalSpawned, rng: new Rng(e.rng.state), nextId: { value: e.nextId.value }, age: e.age, gpu: e.gpu.map((q) => ({ ...q, p: [...q.p], v: [...q.v] }) as GpuParticle) })),
+    emitters: s.emitters.map((e) => ({
+      particles: e.particles?.clone() ?? null,
+      totalSpawned: e.totalSpawned,
+      rng: new Rng(e.rng.state),
+      nextId: { value: e.nextId.value },
+      age: e.age,
+      gpu: e.gpu.map((q) => ({ ...q, p: [...q.p], v: [...q.v] }) as GpuParticle),
+      gpuState: e.gpuState.map((q) => ({ f: new Float32Array(q.f), i: new Int32Array(q.i) })),
+    })),
   }
 }
 
@@ -40,7 +49,7 @@ export class VmSystemSim {
   readonly unsupported = new Set<string>()
   private readonly sysSpawn: Prepared | null
   private readonly sysUpdate: Prepared | null
-  private readonly emitters: { data: VmEmitter; spawn: Prepared | null; update: Prepared | null; kernel: GpuKernel | null }[]
+  private readonly emitters: { data: VmEmitter; spawn: Prepared | null; update: Prepared | null; shader: GpuShader | null; shaderField: string | null; kernel: GpuKernel | null }[]
   /** Vector fields the GPU kernels sample, by asset path; fill them before `evaluate`. */
   readonly fields = new Map<string, Float32Array>()
   /** Where the component stands, for GPU kernels that work in world space. */
@@ -52,11 +61,10 @@ export class VmSystemSim {
 
   readonly program: VmProgram
 
-  constructor(program: VmProgram, userOverrides?: Record<string, number[]>) {
+  constructor(program: VmProgram, userOverrides?: Record<string, number[]>, gpuModules?: Map<string, GpuModule>) {
     this.program = program
     this.sysSpawn = prepare(program.systemSpawn)
     this.sysUpdate = prepare(program.systemUpdate)
-    this.emitters = program.emitters.map((e) => ({ data: e, spawn: prepare(e.spawn), update: prepare(e.update), kernel: e.simTarget === 'CPUSim' ? null : gpuKernel(program.path, e.name) }))
     this.userData = base64Bytes(program.userData)
     const dv = new DataView(this.userData.buffer, this.userData.byteOffset, this.userData.byteLength)
     for (const p of program.userParams) {
@@ -68,21 +76,93 @@ export class VmSystemSim {
       }))
     }
     for (const [k, v] of Object.entries(userOverrides ?? {})) this.user.set(k, v)
+    this.emitters = program.emitters.map((e) => {
+      let shader: GpuShader | null = null
+      let shaderField: string | null = null
+      if (e.simTarget !== 'CPUSim' && e.gpuShader && gpuModules) {
+        const mod = gpuModules.get(e.gpuShader.hash)
+        if (mod && !e.gpuShader.dataInterfaces.some((d) => d.kind === 'unsupported')) {
+          try {
+            const built = this.buildGpuShader(mod, e.gpuShader)
+            shader = built.shader
+            shaderField = built.fieldPath
+          } catch (err) {
+            console.warn('GpuShader: fallback for', e.name, err)
+          }
+        }
+      }
+      return {
+        data: e, spawn: prepare(e.spawn), update: prepare(e.update),
+        shader, shaderField,
+        kernel: e.simTarget === 'CPUSim' || shader ? null : gpuKernel(program.path, e.name),
+      }
+    })
     this.current = this.initial()
     this.checkpoints.set(0, cloneState(this.current))
   }
 
-  /** True when every emitter that renders runs on the CPU VM (GPU emitters have no bytecode). */
+  private buildGpuShader(mod: GpuModule, spec: VmGpuShader): { shader: GpuShader; fieldPath: string | null } {
+    let fieldPath: string | null = null
+    const dis: GpuDataInterface[] = spec.dataInterfaces.map((d) => {
+      if (d.kind === 'curve') {
+        return { kind: 'curve', lut: d.lut ?? [], min: d.minTime ?? 0, invRange: d.invRange ?? 1, samplesMinusOne: d.samplesMinusOne ?? 0 }
+      }
+      if (d.kind === 'vectorField') {
+        if (d.fieldPath) fieldPath = d.fieldPath
+        const mn = d.minBounds ?? [-500, -500, 0]
+        const mx = d.maxBounds ?? [500, 500, 1000]
+        return { kind: 'vectorField', min: [mn[0] ?? -500, mn[1] ?? -500, mn[2] ?? 0], max: [mx[0] ?? 500, mx[1] ?? 500, mx[2] ?? 1000] }
+      }
+      if (d.kind === 'spriteInfo') {
+        const sub = d.subImageSize ?? [1, 1]
+        return { kind: 'spriteInfo', subImages: [sub[0] ?? 1, sub[1] ?? 1] }
+      }
+      return { kind: 'array', values: d.values ?? [] }
+    })
+    const ext = base64Bytes(spec.paramData)
+    const extDv = new DataView(ext.buffer, ext.byteOffset, ext.byteLength)
+    for (const p of spec.params) {
+      if (!p.lanes) continue
+      const v = this.user.get(p.name)
+      if (!v) continue
+      for (let k = 0; k < p.lanes.length; k++) {
+        const at = p.offset + k * 4
+        if (at + 4 > ext.byteLength) break
+        if (p.lanes[k] === 'i') extDv.setInt32(at, v[k] ?? 0, true)
+        else extDv.setFloat32(at, v[k] ?? 0, true)
+      }
+    }
+    const attrs = spec.attributes.map((a) => ({
+      name: a.name,
+      floats: [...a.lanes].filter((c) => c === 'f').length,
+      ints: [...a.lanes].filter((c) => c === 'i').length,
+    }))
+    const shader = new GpuShader(mod, attrs, dis, ext, (u, v, w, out) => {
+      const f = fieldPath ? this.fields.get(fieldPath) : undefined
+      if (f) sampleField(f, u, v, w, out)
+      else out[0] = out[1] = out[2] = 0
+    })
+    return { shader, fieldPath }
+  }
+
+  /** True when every emitter that renders runs on the CPU VM or a GPU shader/kernel. */
   get runnable() {
-    return this.sysUpdate != null && this.emitters.some((e) => (e.spawn && e.update) || e.kernel)
+    return this.sysUpdate != null && this.emitters.some((e) => (e.spawn && e.update) || e.shader || e.kernel)
   }
 
   /** The vector fields to fetch before running. */
-  get fieldPaths() { return [...new Set(this.emitters.flatMap((e) => (e.kernel ? [e.kernel.field] : [])))] }
+  get fieldPaths() {
+    return [...new Set(this.emitters.flatMap((e) => (e.shaderField ? [e.shaderField] : e.kernel ? [e.kernel.field] : [])))]
+  }
 
   /** Particles of the transcribed GPU emitters after the last `evaluate`, by emitter name. */
   gpuParticles(): Map<string, GpuParticle[]> {
     return new Map(this.emitters.flatMap((e, i) => (e.kernel ? [[e.data.name, this.current.emitters[i].gpu] as const] : [])))
+  }
+
+  /** Particles of the DXIL-translated GPU emitters after the last `evaluate`, by emitter name. */
+  gpuShaderData(): Map<string, { shader: GpuShader; particles: GpuParticleState[] }> {
+    return new Map(this.emitters.flatMap((e, i) => (e.shader ? [[e.data.name, { shader: e.shader, particles: this.current.emitters[i].gpuState }] as const] : [])))
   }
 
   private initial(): State {
@@ -91,7 +171,7 @@ export class VmSystemSim {
       system: null,
       emitters: this.emitters.map((e, i) => ({
         particles: null, totalSpawned: 0, age: 0, nextId: { value: 0 },
-        rng: new Rng((e.data.randomSeed ^ Math.imul(i + 1, 0x9e3779b1)) | 0), gpu: [],
+        rng: new Rng((e.data.randomSeed ^ Math.imul(i + 1, 0x9e3779b1)) | 0), gpu: [], gpuState: [],
       })),
     }
   }
@@ -129,6 +209,7 @@ export class VmSystemSim {
       const es = s.emitters[i]
       const name = e.data.name
       const state = s.system?.read(`${name}.ExecutionState`, 0)?.[0] ?? 0
+      if (e.shader) { this.tickGpuShader(e.shader, es, s.system, name, state, time, dt, e.data.randomSeed); return }
       if (e.kernel) { this.tickKernel(e.kernel, es, s.system, name, state, dt); return }
       if (!e.update || !e.spawn) return
       if (state >= 2) { es.particles = null; return }
@@ -158,6 +239,27 @@ export class VmSystemSim {
       es.age += dt
     })
     s.step++
+  }
+
+  private tickGpuShader(shader: GpuShader, es: EmitterState, system: DataSet | null, name: string, state: number, time: number, dt: number, seed: number) {
+    if (state >= 2) { es.gpuState = []; return }
+    const tick: GpuTick = { dt, time, emitterAge: es.age, seed, owner: this.owner }
+    const next: GpuParticleState[] = []
+    for (const p of es.gpuState) if (shader.update(p, tick)) next.push(p)
+    es.gpuState = next
+    if (state === 0 && system) {
+      for (const attr of this.spawnInfoNames(system, name)) {
+        const info = system.read(attr, 0)
+        if (!info) continue
+        const n = Math.min(Math.max(0, Math.round(info[0])), MAX_PARTICLES - es.gpuState.length)
+        for (let i = 0; i < n; i++) {
+          // GPU compute shader spawn() already performs the initial dt integration step.
+          const p = shader.spawn(es.totalSpawned++, tick)
+          if (p) es.gpuState.push(p)
+        }
+      }
+    }
+    es.age += dt
   }
 
   private tickKernel(kernel: GpuKernel, es: EmitterState, system: DataSet | null, name: string, state: number, dt: number) {
@@ -213,7 +315,7 @@ export class VmSystemSim {
       const index = this.emitters.findIndex((e) => e.data.name === per[1])
       const es = index >= 0 ? ctx.emitters?.[index] : undefined
       if (per[2] === 'SpawnCountScale') return [1]
-      if (per[2] === 'NumParticles') return [es ? (this.emitters[index].kernel ? es.gpu.length : es.particles?.count ?? 0) : 0]
+      if (per[2] === 'NumParticles') return [es ? (this.emitters[index].shader ? es.gpuState.length : this.emitters[index].kernel ? es.gpu.length : es.particles?.count ?? 0) : 0]
       if (per[2] === 'TotalSpawnedParticles') return [es?.totalSpawned ?? 0]
       return [index >= 0 ? this.emitters[index].data.randomSeed : 0]
     }
@@ -384,6 +486,46 @@ function meshEuler(x: number, y: number, z: number, w: number) {
   const [rx, rz] = Math.abs(m13) < 0.9999999 ? [Math.atan2(-m23, m33), Math.atan2(-m12, m11)] : [Math.atan2(m32, m22), 0]
   const deg = 180 / Math.PI
   return { rxDeg: rx * deg, ryDeg: ry * deg, rzDeg: rz * deg }
+}
+
+export function gpuShaderSamples(shader: GpuShader, particles: GpuParticleState[]): import('./vfxSim').ParticleSample[] {
+  const out: import('./vfxSim').ParticleSample[] = []
+  const get = (name: string) => shader.layout.get(name)
+  const pos = get('Position'), vel = get('Velocity'), col = get('Color'), size = get('SpriteSize'), rot = get('SpriteRotation')
+  const sub = get('SubImageIndex'), age = get('Age'), life = get('Lifetime'), nage = get('NormalizedAge'), id = get('UniqueID')
+  const align = get('SpriteAlignment'), facing = get('SpriteFacing')
+  const scale = get('Scale'), orient = get('MeshOrientation'), dyn = get('DynamicMaterialParameter'), width = get('RibbonWidth')
+  const val = (a: { float: number; floats: number; int: number; ints: number } | undefined, k: number, p: GpuParticleState, d: number) => {
+    if (!a) return d
+    if (k < a.floats) return p.f[a.float + k] ?? d
+    const ik = k - a.floats
+    return ik < a.ints ? (p.i[a.int + ik] ?? d) : d
+  }
+  for (let i = 0; i < particles.length; i++) {
+    const p = particles[i]
+    const lifetime = val(life, 0, p, 1)
+    const a = val(age, 0, p, 0)
+    const euler = orient ? meshEuler(val(orient, 0, p, 0), val(orient, 1, p, 0), val(orient, 2, p, 0), val(orient, 3, p, 1)) : { rxDeg: 0, ryDeg: 0, rzDeg: 0 }
+    const sx = size ? val(size, 0, p, 10) / 100 : scale ? val(scale, 0, p, 1) : width ? val(width, 0, p, 10) / 100 : 0.1
+    const sy = size ? val(size, 1, p, 10) / 100 : scale ? val(scale, 2, p, 1) : sx
+    out.push({
+      spawnIndex: val(id, 0, p, i),
+      age: a,
+      lifetime,
+      normalizedAge: nage ? val(nage, 0, p, 0) : lifetime > 0 ? a / lifetime : 0,
+      px: val(pos, 0, p, 0) / 100, py: val(pos, 2, p, 0) / 100, pz: val(pos, 1, p, 0) / 100,
+      vx: val(vel, 0, p, 0) / 100, vy: val(vel, 2, p, 0) / 100, vz: val(vel, 1, p, 0) / 100,
+      sx, sy, sz: scale ? val(scale, 1, p, 1) : 1,
+      r: val(col, 0, p, 1), g: val(col, 1, p, 1), b: val(col, 2, p, 1), a: val(col, 3, p, 1),
+      subImage: val(sub, 0, p, 0),
+      rotDeg: val(rot, 0, p, 0),
+      ...euler,
+      d0: val(dyn, 0, p, 0), d1: val(dyn, 1, p, 0), d2: val(dyn, 2, p, 0), d3: val(dyn, 3, p, 0),
+      align: align ? [val(align, 0, p, 0), val(align, 2, p, 0), val(align, 1, p, 0)] : undefined,
+      facing: facing ? [val(facing, 0, p, 0), val(facing, 2, p, 0), val(facing, 1, p, 0)] : undefined,
+    })
+  }
+  return out
 }
 
 export function gpuSamples(particles: GpuParticle[]): import('./vfxSim').ParticleSample[] {

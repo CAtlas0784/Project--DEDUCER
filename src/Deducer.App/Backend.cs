@@ -801,6 +801,10 @@ internal sealed class Backend : IDisposable
                 return s.Media.ReadVfxVm(Need("path")) is { } vmProgram
                     ? Reply.Json(vmProgram)
                     : Reply.Error(404, "Not a Niagara system");
+            case ("GET", "vfx/gpu-shader"):
+                return s.Media.ReadVfxGpuShader(Need("hash")) is { Length: > 0 } gpuJs
+                    ? Reply.Bytes(gpuJs, "text/javascript; charset=utf-8")
+                    : Reply.Error(404, "GPU shader module unavailable");
             case ("GET", "vfx/catalog"):
                 return Reply.Json(s.Media.ListVfxCatalog(q, Text("char"), offset, Number("limit") ?? 100));
             case ("GET", "vfx/coverage"):

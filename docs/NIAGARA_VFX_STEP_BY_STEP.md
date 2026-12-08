@@ -246,3 +246,11 @@ shader 50 ตัวใน 22 ระบบ มีโครงสร้างต�
 
 ส่วน "ยังไม่ทำ" ถอดมือได้ทีละแบบ แต่มีราว 22 แบบเฉพาะ Cut020 (ทั้งเกมราว 317 emitter) ทางที่คุ้มคือตัวรัน DXIL
 ดึง shader: probe `shaderhash:<package>` แล้ว `dxc -dumpbin`
+
+## ตัวแปลง shader อัตโนมัติ (ต่อเข้าตัวเล่นแล้ว 2026-12-08)
+
+`src/Deducer.Media/DxilToJs.cs` แปลง DXIL เป็น JavaScript (`NiagaraGpuShaderExtractor` + `GET vfx/gpu-shader`, cache ใน `DiskCache`) และ `web/src/viewer/gpuShader.ts` + `niagaraVmHost.ts` + `vfx.ts` เป็นตัวรัน
+- แปลงผ่าน **50 จาก 50 shader** ของรายการ Cut020 (เพิ่ม `atomicBinOp` 1–8, `textureLoad`, `textureGather`, `rawBufferLoad`, `rawBufferStore`, `dot2`, `isSpecialFloat`)
+- **แก้บั๊ก RNG แล้ว:** เติม `ci[3]` (`cb0[0].w`, `EmitterTickCounter`/seed) ต่ออนุภาคทั้งตอน spawn และ update (คง `%21 = 0`) ทดสอบ `NS_OPW_AirborneDust_002/Empty003` ใน node ได้อายุ 2–4 วินาที แรงลม 800–1200 และแรงโน้มถ่วง -50 ตรงตามจริง
+- `NS_BurstLeavesArray`, `NS_FallingLeaves`, `NS_FX_CrowFeathers_002`, `NS_SpawnOnGBuffer9`, `NS_C000_A001_S001_C020_H_Shot034_001` และ `NS_InfightArm_Hugin` แปลงผ่านทั้งหมด แต่ข้อมูลตอนรัน (collision / ray trace / ผิวตัวละคร) คืนค่าศูนย์เมื่อไม่มีข้อมูลจริงใน preview
+ไฟล์ shader ที่ถอดไว้สำเนาอยู่ที่ `E:\DeducerOutput\gpu-shader-work\`

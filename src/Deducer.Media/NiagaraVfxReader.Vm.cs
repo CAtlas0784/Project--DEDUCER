@@ -32,8 +32,17 @@ public sealed record NiagaraVmScriptData(string Usage, int[] Code, int Temps, in
 
 /// <summary>One variable of a system script's second input set, which the engine refills every tick.</summary>
 public sealed record NiagaraVmInstanceParam(string Name, int FloatStart, int Floats, int IntStart, int Ints);
+/// <summary>One data interface bound to a GPU compute shader, in <c>DataInterfaceParamInfo</c> order.</summary>
+public sealed record NiagaraVmGpuDi(string Kind, string ClassName, float[]? Lut = null, float MinTime = 0,
+    float InvRange = 1, int SamplesMinusOne = 0, string? FieldPath = null, float[]? MinBounds = null,
+    float[]? MaxBounds = null, int[]? SubImageSize = null, float[]? Values = null);
+
+/// <summary>Compiled SM6 GPU compute shader metadata and parameter store for a <c>GPUComputeSim</c> emitter.</summary>
+public sealed record NiagaraVmGpuShaderData(string Hash, NiagaraVmAttribute[] Attributes, NiagaraVmGpuDi[] DataInterfaces,
+    NiagaraVmParam[] Params, byte[] ParamData);
+
 public sealed record NiagaraVmEmitterData(string Name, string SimTarget, bool LocalSpace, bool Deterministic, int RandomSeed,
-    NiagaraVmScriptData? Spawn, NiagaraVmScriptData? Update, string[] Renderers);
+    NiagaraVmScriptData? Spawn, NiagaraVmScriptData? Update, string[] Renderers, NiagaraVmGpuShaderData? GpuShader = null);
 
 /// <param name="UserParams">The system's exposed <c>User.*</c> parameters: their defaults are in <paramref name="UserData"/> at each offset.</param>
 public sealed record NiagaraVmProgramData(string Path, NiagaraVmScriptData? SystemSpawn, NiagaraVmScriptData? SystemUpdate,
@@ -73,7 +82,8 @@ public sealed partial class NiagaraVfxReader
                 .Select(r => r.Name).ToArray();
             emitters.Add(new NiagaraVmEmitterData(em.HandleName, simTarget, BoolProp(src, "bLocalSpace", false), BoolProp(src, "bDeterminism", false),
                 PropVal(src, "RandomSeed") is int seed ? seed : 0,
-                Script(ResolveScriptProp(src, "SpawnScriptProps")), Script(ResolveScriptProp(src, "UpdateScriptProps")), renderers));
+                Script(ResolveScriptProp(src, "SpawnScriptProps")), Script(ResolveScriptProp(src, "UpdateScriptProps")), renderers,
+                simTarget == "GPUComputeSim" ? ReadGpuShader(filePath, src, warnings) : null));
         }
         warnings.AddRange(missing.Select(m => "missing " + m));
         var exposed = UnwrapStruct(PropVal(primary, "ExposedParameters"));
@@ -267,4 +277,150 @@ public sealed partial class NiagaraVfxReader
         "Matrix44f" or "Matrix" or "NiagaraMatrix" => new string('f', 16),
         _ => "?",
     };
+
+    private NiagaraVmGpuShaderData? ReadGpuShader(string packagePath, object src, List<string> warnings)
+    {
+        if (gpuShaders == null) return null;
+        var gpuScript = ResolveScriptProp(src, "GPUComputeScript");
+        if (gpuScript == null) return null;
+        var hash = gpuShaders.FindShaderHash(packagePath, gpuScript);
+        if (hash == null) return null;
+
+        var vm = UnwrapStruct(PropVal(gpuScript, "CachedScriptVM"));
+        if (vm == null) return null;
+
+        var attributes = new List<NiagaraVmAttribute>();
+        if (PropVal(vm, "Attributes") is UScriptArray attrs)
+            foreach (var a in attrs.Properties)
+                if (Variable(a?.GenericValue) is { } v)
+                    attributes.Add(new NiagaraVmAttribute(v.Name, v.Type, v.Lanes));
+
+        var store = UnwrapStruct(PropVal(gpuScript, "ScriptExecutionParamStore"));
+        var paramData = Bytes(PropVal(store, "ParameterData")) ?? [];
+        var @params = new List<NiagaraVmParam>();
+        if (PropVal(store, "SortedParameterOffsets") is UScriptArray offsets)
+            foreach (var o in offsets.Properties)
+                if (Variable(o?.GenericValue) is { } v)
+                    @params.Add(new NiagaraVmParam(v.Name, v.Offset, v.Type, v.Lanes));
+
+        var resolved = new List<(string NormName, string ClassName, UObject Obj)>();
+        if (PropVal(gpuScript, "ResolvedDataInterfaces") is UScriptArray rdi)
+            foreach (var item in rdi.Properties)
+            {
+                var st = UnwrapStruct(item?.GenericValue);
+                if (PropVal(st, "ResolvedDataInterface") is not FPackageIndex idx || idx.IsNull || !idx.TryLoad(out var obj) || obj == null) continue;
+                var name = StrProp(st, "CompileName") ?? StrProp(st, "Name") ?? obj.Name;
+                resolved.Add((NormalizeHlslSymbol(name), obj.ExportType, obj));
+            }
+
+        var dis = new List<NiagaraVmGpuDi>();
+        var meta = FieldOrProp(vm, "ShaderScriptParametersMetadata");
+        if (FieldOrProp(meta, "DataInterfaceParamInfo") is UScriptArray diInfos)
+        {
+            var used = new HashSet<int>();
+            foreach (var info in diInfos.Properties)
+            {
+                var st = info?.GenericValue;
+                var sym = NormalizeHlslSymbol(FieldOrProp(st, "DataInterfaceHLSLSymbol")?.ToString() ?? "");
+                var diClass = FieldOrProp(st, "DIClassName")?.ToString() ?? "";
+                var matchIdx = -1;
+                for (var i = 0; i < resolved.Count; i++)
+                {
+                    if (!used.Contains(i) && resolved[i].NormName.Equals(sym, StringComparison.OrdinalIgnoreCase)) { matchIdx = i; break; }
+                }
+                if (matchIdx < 0)
+                {
+                    for (var i = 0; i < resolved.Count; i++)
+                    {
+                        if (!used.Contains(i) && resolved[i].ClassName.Equals(diClass, StringComparison.OrdinalIgnoreCase)) { matchIdx = i; break; }
+                    }
+                }
+                UObject? di = null;
+                if (matchIdx >= 0) { used.Add(matchIdx); di = resolved[matchIdx].Obj; }
+                dis.Add(BuildGpuDi(diClass, di, warnings, gpuScript.Name));
+            }
+        }
+
+        return new NiagaraVmGpuShaderData(hash, [.. attributes], [.. dis], [.. @params], paramData);
+    }
+
+    private NiagaraVmGpuDi BuildGpuDi(string diClass, UObject? di, List<string> warnings, string scriptName)
+    {
+        if (di != null && diClass.EndsWith("Curve", StringComparison.Ordinal) && PropVal(di, "ShaderLUT") is UScriptArray lutArr)
+        {
+            var channels = diClass switch
+            {
+                "NiagaraDataInterfaceColorCurve" => 4,
+                "NiagaraDataInterfaceVectorCurve" => 3,
+                "NiagaraDataInterfaceVector2DCurve" => 2,
+                _ => 1,
+            };
+            var lut = lutArr.Properties.Select(p => ToFloat(p?.GenericValue) ?? 0f).ToArray();
+            var minT = NumProp(di, "LUTMinTime") ?? 0f;
+            var invRange = NumProp(di, "LUTInvTimeRange");
+            if (invRange is null or <= 1e-6f)
+            {
+                var maxT = NumProp(di, "LUTMaxTime") ?? 1f;
+                invRange = 1f / MathF.Max(1e-6f, maxT - minT);
+            }
+            var samplesMinusOne = Math.Max(0, lut.Length / channels - 1);
+            return new NiagaraVmGpuDi("curve", diClass, Lut: lut, MinTime: minT, InvRange: invRange.Value, SamplesMinusOne: samplesMinusOne);
+        }
+        if (di != null && diClass == "NiagaraDataInterfaceVectorField")
+        {
+            string? fieldPath = null;
+            float[] minB = [-500f, -500f, 0f];
+            float[] maxB = [500f, 500f, 1000f];
+            if (PropVal(di, "Field") is FPackageIndex fi && !fi.IsNull)
+            {
+                var rawPath = Packages.ObjectPath(fi);
+                fieldPath = rawPath != null ? packages.FilePath(rawPath) ?? rawPath : null;
+                if (fi.TryLoad(out var vf) && vf != null)
+                {
+                    var b = UnwrapStruct(PropVal(vf, "Bounds"));
+                    var mn = Components(PropVal(b, "Min")).ToArray();
+                    var mx = Components(PropVal(b, "Max")).ToArray();
+                    if (mn.Length >= 3) minB = [mn[0], mn[1], mn[2]];
+                    if (mx.Length >= 3) maxB = [mx[0], mx[1], mx[2]];
+                }
+            }
+            return new NiagaraVmGpuDi("vectorField", diClass, FieldPath: fieldPath, MinBounds: minB, MaxBounds: maxB);
+        }
+        if (di != null && diClass is "NiagaraDataInterfaceSpriteRendererInfo" or "NiagaraDataInterfaceMeshRendererInfo")
+        {
+            var rendererProp = diClass == "NiagaraDataInterfaceSpriteRendererInfo" ? "SpriteRenderer" : "MeshRenderer";
+            int[] sub = [1, 1];
+            if (PropVal(di, rendererProp) is FPackageIndex ri && !ri.IsNull && ri.TryLoad(out var renderer) && renderer != null)
+            {
+                var size = Components(PropVal(renderer, "SubImageSize")).ToArray();
+                if (size.Length >= 2) sub = [(int)size[0], (int)size[1]];
+            }
+            return new NiagaraVmGpuDi("spriteInfo", diClass, SubImageSize: sub);
+        }
+        if (di != null && diClass.StartsWith("NiagaraDataInterfaceArray", StringComparison.Ordinal))
+        {
+            var data = PropVal(di, "FloatData", "IntData", "InternalFloatData", "VectorData", "Vector2DData", "Vector4Data", "ColorData");
+            var vals = data is UScriptArray arr ? arr.Properties.SelectMany(p => Components(p?.GenericValue)).ToArray() : [];
+            return new NiagaraVmGpuDi("array", diClass, Values: vals);
+        }
+        if (di == null) warnings.Add($"{scriptName}: no GPU data interface object for {diClass}");
+        return new NiagaraVmGpuDi("unsupported", diClass);
+    }
+
+    private static object? FieldOrProp(object? obj, string name)
+    {
+        if (obj is FScriptStruct ss) obj = ss.StructType;
+        if (obj == null) return null;
+        if (obj is UObject or FStructFallback) return PropVal(obj, name);
+        var t = obj.GetType();
+        return t.GetProperty(name)?.GetValue(obj) ?? t.GetField(name)?.GetValue(obj);
+    }
+
+    private static string NormalizeHlslSymbol(string s)
+    {
+        var sb = new System.Text.StringBuilder(s.Length);
+        foreach (var ch in s)
+            if (char.IsLetterOrDigit(ch) || ch == '_') sb.Append(ch);
+        return sb.ToString();
+    }
 }

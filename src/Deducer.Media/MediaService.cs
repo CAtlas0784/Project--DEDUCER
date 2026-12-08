@@ -39,6 +39,7 @@ public sealed class MediaService
     private readonly AnimSequenceConverter _anims;
     private readonly AssetIndex _index;
     private readonly AssetInspector _inspector;
+    private readonly NiagaraGpuShaderExtractor _gpuShaders;
     private readonly NiagaraVfxReader _vfx;
     private readonly DiskCache _cache;
     private readonly Lazy<Dictionary<string, string>> _modelNames;
@@ -60,7 +61,8 @@ public sealed class MediaService
         _cache = new DiskCache(cacheDir, _packages.Stamp(), gameDir);
         _index = new AssetIndex(_packages, _cache);
         _inspector = new AssetInspector(_packages, ReadAnim);
-        _vfx = new NiagaraVfxReader(_packages, _materials);
+        _gpuShaders = new NiagaraGpuShaderExtractor(_packages, _cache);
+        _vfx = new NiagaraVfxReader(_packages, _materials, _gpuShaders);
         _modelNames = new(() => _index.Models.GroupBy(m => m.Name, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() == 1)
             .ToDictionary(g => g.Key, g => g.First().Path, StringComparer.OrdinalIgnoreCase));
         _diagnose = diagnose;
@@ -345,6 +347,9 @@ public sealed class MediaService
 
     /// <summary><c>GET vfx/vm</c>: the system's VectorVM scripts, ready to run.</summary>
     public NiagaraVmProgramData? ReadVfxVm(string path) => _vfx.ReadVmProgram(Canonical(path));
+
+    /// <summary><c>GET vfx/gpu-shader</c>: translated DXIL-to-JS compute shader module for a GPU Niagara emitter.</summary>
+    public byte[]? ReadVfxGpuShader(string hash) => _gpuShaders.GetTranslatedJs(hash);
 
     public NiagaraVfxCoverageReport GetVfxCoverage(int sampleLimit = 200) =>
         CachedIndexJson($"vfx-coverage-{Math.Clamp(sampleLimit, 1, 500)}", () => _vfx.BuildCoverageReport(sampleLimit));

@@ -195,7 +195,7 @@ public sealed record NiagaraVfxCoverageReport(
 /// VM StatScope module stacks, ShaderLUT curves, and honest simulation diagnostics from
 /// <c>UNiagaraSystem</c> and <c>UNiagaraEmitter</c> packages.
 /// </summary>
-public sealed partial class NiagaraVfxReader(Packages packages, MaterialReader materials)
+public sealed partial class NiagaraVfxReader(Packages packages, MaterialReader materials, NiagaraGpuShaderExtractor? gpuShaders = null)
 {
     private static readonly HashSet<string> SupportedModuleNames = new(StringComparer.OrdinalIgnoreCase)
     {

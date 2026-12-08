@@ -15,9 +15,19 @@ export type VmScript = {
   usage: string; code: number[]; temps: number; engineBytes: number; paramSize: number
   paramData: string; literals: string; params: VmParam[]; attributes: VmAttribute[]; externals: VmExternal[]
 }
+export type VmGpuDi = {
+  kind: string; className: string
+  lut?: number[] | null; minTime?: number; invRange?: number; samplesMinusOne?: number
+  fieldPath?: string | null; minBounds?: number[] | null; maxBounds?: number[] | null
+  subImageSize?: number[] | null; values?: number[] | null
+}
+export type VmGpuShader = {
+  hash: string; attributes: VmAttribute[]; dataInterfaces: VmGpuDi[]
+  params: VmParam[]; paramData: string
+}
 export type VmEmitter = {
   name: string; simTarget: string; localSpace: boolean; deterministic: boolean; randomSeed: number
-  spawn: VmScript | null; update: VmScript | null; renderers: string[]
+  spawn: VmScript | null; update: VmScript | null; renderers: string[]; gpuShader?: VmGpuShader | null
 }
 export type VmProgram = {
   path: string; systemSpawn: VmScript | null; systemUpdate: VmScript | null; emitters: VmEmitter[]
