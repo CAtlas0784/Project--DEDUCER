@@ -43,6 +43,11 @@ export class GeometryCacheMesh {
       at += vertices * 12
       const normal = new Int8Array(buffer, at, vertices * 4)
       at += vertices * 4
+      // Some cached vertices have a zero normal (degenerate Alembic points). Normalizing it gives NaN in the lighting, and
+      // the blur and bloom passes then spread that NaN over the whole picture (the viewport turned blank or grey).
+      for (let v = 0; v < vertices; v++) {
+        if (normal[v * 4] === 0 && normal[v * 4 + 1] === 0 && normal[v * 4 + 2] === 0) normal[v * 4 + 1] = 127
+      }
       const small = vertices <= 65535
       const index = small ? new Uint16Array(buffer, at, indices) : new Uint32Array(buffer, at, indices)
       at += small ? (indices + (indices % 2)) * 2 : indices * 4
