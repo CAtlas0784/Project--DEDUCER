@@ -163,6 +163,8 @@ export default function World({ params }: PageProps) {
       maxSublevels: 40,
       includeHlod: true, // load the far ring always; the toggle only hides it
     }).catch((err) => {
+      // A map replaced by another one (or by a second effect run) aborts its load: that is not an error to show.
+      if ((err as { name?: string } | null)?.name === 'AbortError') return
       setSceneError(err instanceof Error ? err.message : String(err))
     })
   }, [selectedMapPath])

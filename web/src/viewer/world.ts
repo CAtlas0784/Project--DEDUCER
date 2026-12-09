@@ -515,7 +515,16 @@ export class WorldSceneStreamer {
       this.emitStats()
 
       // 1. Stream all pages of the root map
-      await this.streamAllPages(mapPath, new THREE.Matrix4(), false, ac.signal)
+      try { await this.streamAllPages(mapPath, new THREE.Matrix4(), false, ac.signal) }
+      catch (error) {
+        // The root map failing must not leave the cells and sublevels unloaded.
+        if (!ac.signal.aborted && !this.disposed && this.warnings.length < 200) this.warnings.push(`Root map failed: ${error instanceof Error ? error.message : String(error)}`)
+      }
+      if (ac.signal.aborted || this.disposed) return
+
+      // Sublevels (a dungeon's environment levels, level instances) come before the cells: for maps like the factory
+      // dungeons they are the scene, and they used to load last, one at a time, after every cell.
+      await this.streamSublevels(ov, ac, opts?.maxSublevels)
       if (ac.signal.aborted || this.disposed) return
 
       // 2. Stream nearby World Partition _Generated_ cells first so Open World cities appear promptly
@@ -542,29 +551,40 @@ export class WorldSceneStreamer {
         }
       }
 
-      // 3. Stream StreamingLevels & LevelInstances at their respective transforms
-      const mapBase = (ov.mapName || '').replace(/_(P|Persistent|Main)$/i, '')
-      const allReadableSubs = ov.streamingLevels.filter((s) => s.state === 'readable' && s.packagePath && isPresentationSublevel(s.packagePath))
-      const filteredSubs = allReadableSubs.length > 8 && mapBase
-        ? allReadableSubs.filter((s) => {
-            const subName = s.packagePath!.split('/').pop()?.replace(/\.umap$/i, '') ?? ''
-            return subName.toLowerCase().startsWith(mapBase.toLowerCase())
-          })
-        : allReadableSubs
-      const readableSubs = (filteredSubs.length > 0 ? filteredSubs : allReadableSubs).slice(0, opts?.maxSublevels ?? 48)
-      for (const sub of readableSubs) {
-        if (ac.signal.aborted || this.disposed) return
-        const parentMat = makeTransformMatrix(sub.position, sub.rotation, sub.scale)
-        await this.streamAllPages(sub.packagePath!, parentMat, false, ac.signal).catch(() => {})
-        this.streamedSublevels++
-        this.emitStats()
-      }
     } finally {
       if (!ac.signal.aborted) {
         this.loading = false
         this.emitStats()
       }
     }
+  }
+
+  /**
+   * Streams the map's StreamingLevels and LevelInstances at their transforms, three at a time. A level whose name starts
+   * with the map's own name goes first; the others follow instead of being dropped (the factory dungeon's environment
+   * levels do not share its name). A level that fails is reported in the warnings.
+   */
+  private async streamSublevels(ov: WorldOverview, ac: AbortController, maxSublevels = 48) {
+    const mapBase = (ov.mapName || '').replace(/_(P|Persistent|Main)$/i, '').toLowerCase()
+    const subs = ov.streamingLevels.filter((s) => s.state === 'readable' && s.packagePath && isPresentationSublevel(s.packagePath))
+    const name = (s: { packagePath?: string | null }) => (s.packagePath ?? '').split('/').pop()?.replace(/\.umap$/i, '').toLowerCase() ?? ''
+    const own = (s: { packagePath?: string | null }) => (mapBase && name(s).startsWith(mapBase) ? 0 : 1)
+    const ordered = subs.map((s, i) => ({ s, i })).sort((a, b) => own(a.s) - own(b.s) || a.i - b.i).map((x) => x.s).slice(0, maxSublevels)
+    if (subs.length > ordered.length && this.warnings.length < 200) this.warnings.push(`Sublevels: ${subs.length - ordered.length} of ${subs.length} not loaded (limit ${maxSublevels})`)
+    let next = 0
+    const worker = async () => {
+      while (next < ordered.length && !ac.signal.aborted && !this.disposed) {
+        const sub = ordered[next++]
+        const parentMat = makeTransformMatrix(sub.position, sub.rotation, sub.scale)
+        try { await this.streamAllPages(sub.packagePath!, parentMat, false, ac.signal) }
+        catch (error) {
+          if (!ac.signal.aborted && !this.disposed && this.warnings.length < 200) this.warnings.push(`Sublevel ${name(sub)} failed: ${error instanceof Error ? error.message : String(error)}`)
+        }
+        this.streamedSublevels++
+        this.emitStats()
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(3, ordered.length) }, worker))
   }
 
   async streamAround(target: THREE.Vector3, maxAdditionalCells = 12) {
@@ -642,6 +662,8 @@ export class WorldSceneStreamer {
         if (!cell.packagePath || this.streamedCellPaths.has(cell.packagePath)) continue
         this.streamedCellPaths.add(cell.packagePath)
         await this.streamAllPages(cell.packagePath, new THREE.Matrix4(), isHlod, signal).catch((error) => {
+          // Forget a failed cell so the next pass around the camera tries it again.
+          this.streamedCellPaths.delete(cell.packagePath!)
           // A cell that cannot load is shown in the warnings instead of leaving a silent hole in the map.
           if (signal.aborted || this.disposed) return
           if (this.warnings.length < 200) this.warnings.push(`Cell ${(cell.packagePath ?? "").split('/').pop()} failed: ${error instanceof Error ? error.message : String(error)}`)
