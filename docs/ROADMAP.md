@@ -1,40 +1,73 @@
-# Roadmap: what stays in 0.7.x and what waits for 0.8.x
+# Roadmap: what is done, what is left in 0.7.x, what waits for 0.8.x
 
-Written 2026-12-09 by Claude (Sonnet 5.5) after the user asked to split the pending work. Rule of thumb: **0.7.x** =
-fix or finish something DEDUCER already does, small enough to check with a test or a screenshot. **0.8.x** = new
-rendering or data architecture, or work too large to land as a fix. 0.8.x does not start until the user says so
-(see `AGENTS.md`); this file only sorts the work.
+Rewritten 2026-12-09 by Claude (Sonnet 5.5) at the user's request. Version numbering is in `AGENTS.md` (`0.N.M` = one
+category, `0.N.M.K` = a fix or small change inside it). **0.7.x** = fix or finish something DEDUCER already does,
+small enough to check with a test or a screenshot. **0.8.x** = new rendering or data architecture, or work too large to
+land as a fix. 0.8.x does not start until the user says so.
 
-## 0.7.x: do first, in this order (easy to hard)
+## Done in 0.7.x (see `docs/CHANGELOG.md`)
 
-| # | Work | State on 2026-12-09 |
+| Version | Category | Main results |
 |---|---|---|
-| 1 | Commit Gemini's VectorVM fixes (`niagaraVmHost.ts`, `check-vm.ts`: Array stride, Int32 Get, `sysRng`, `PREV_*`, checkpoint cap) | Edited by Gemini, `check-vm.ts` passes, uncommitted |
-| 2 | Resolver follow-ups: drop the 8/6-shot caps, show provenance and warnings in the Game Environment panel, remember a manual map choice per scene, report swallowed failures (empty `catch` around the sequence parse, unreadable or oversize packages) | Evidence-based primary and cache done (`ff83a07`); rest not started |
-| 3 | "Actor not in map" (147 for Cut020_H): dump the `*_LGTMap` / `*_FXMap` exports and diff against the requested names to learn whether they are stripped at cook or looked up wrongly | Not started |
-| 4 | Purple/black Chinese-text texture: log the texture path requested for an affected surface, then widen `IsPlaceholderTexture` | Cause is a game placeholder asset (inferred); asset name unknown |
-| 5 | SP overworld not loading: read the app log for `SP_OW_Main`, check the 512 MB package cap and `ReadOverview` time, surface per-cell errors in the World status bar | Not reproduced |
-| 6 | Airship exterior, cheap part: stream `OB_Assets_Outside` and `OB_Assets_Outside_Vision` (dropped by `isPresentationSublevel`), use the decoded sky cube as `scene.background` | Not started |
-| 7 | `M_FX_Ash` (two dust emitters), Cut014 Shot019a eye (3 Niagara systems not attached at 25 s) | Gemini's category 3, not started |
-| 8 | Mind Palace white materials (`MI_Scene_MindGhost*`, `MI_RMFMP_CombineTex*`) | Gemini's category 4, not started |
-| 9 | GPU emitters: compare the generic runner with the hand kernels on Cut020 shots 017a/024a/027a/028a, tests for unique-id randomness and DI binding, then the 6 runtime-data shaders | Runner committed (`f68c27d`); not compared |
-| 10 | Liquid-to-weapon (Cut020_H 0:11-0:45) not visible; grey full-screen sheets where liquid moves | Not investigated |
-| 11 | Loading: measure RAM at the wider gate, start viewer asset jobs as sequences resolve instead of after all shots | Gates widened (`4538baf`), RAM not measured |
-| 12 | Culling polish: split instanced nodes into chunks, hysteresis, pixel-diff check as a script | First pass done (`0054030`), frame time not measured |
-| 13 | Failing tests (`Phase10UnrealReadinessTests`, `MultiEngineAndPocTests`), full regression, push | Resolver test fixed; two left |
+| 0.7.8 | Scene loading and environment | Conversion gates 4-8, vector fields of any size, resolver by evidence with honest status and a disk cache, retry on 503, deprecated-asset texture skipped, LODs like Unreal, Niagara answers cached, cell failures reported |
+| 0.7.9 | Lighting, materials, the look | Per-shot lights, exposure, grading, fog, reflections from the game's cubemaps, hair, skin, white surfaces, depth of field |
+| 0.7.10 | Effects, GPU emitters, liquid silver | VectorVM fixes, DXIL-to-JS GPU runner (19 of 19 GPU emitters of Cut020_H drawn), geometry caches, placed effects, weapon states |
+| 0.7.11 | Playback speed and fixes | Shader warm-up, culling (distance, size, lens, hysteresis, right camera, empty emitters, behind-camera effects), catch-up budget, NaN normals of the liquid fixed, two failing tests fixed |
+| 0.7.12 | Open-world loading and sequence data | Sublevels first and in parallel, none dropped by name, Niagara float parameter tracks, texture fast path, findings on the liquid caches |
+
+## 0.7.x leftovers ("เก็บตก"): finish these before opening 0.8
+
+Each row says what is not done. A leftover that fits an existing version becomes its `0.7.N.K`; a new category gets the next `0.7.N`.
+
+| # | Work | State |
+|---|---|---|
+| L1 | **Compare with the game.** Fog and dust, reflections, pearl and crystal, geometry caches, GPU emitters were checked only against earlier builds. The user's four game frames and an app sweep are in `docs/proof/cut020-vs-game/`: the game has gold light with volumetric shafts, sparks and brighter fires where the app is cool and dark. Needs matching times in the CBT2 clip (download needs the user's OK) | Not done |
+| L2 | **Liquid silver.** Left: the tracks the viewer still ignores (Niagara vector parameter 1, custom primitive data 11, bool 76, byte 34, material parameter collection 4, component and primitive material 6), what the liquid looks like across cuts against the game, liquid-to-weapon at Cut020_H 0:11-0:45 | Partly (NaN fix, parameter tracks) |
+| L3 | **Open world.** Done: sublevel order and parallelism. Left: stream by distance and size to the camera, the 4-package scene cache (6 cells at once, no single-flight), disk cache for `world/overview` and `world/scene`, components skipped by a class whitelist, ISMs with no instances drawn as one mesh, instance cap 20,000, `SP_OW_Main` shows 40 of 17,418 cells after 2 minutes, and **an audit probe over every map** (skipped component classes, unresolved parents, sublevels listed against `c_dungeonsublevelsdata`) so maps are not checked one by one | Partly |
+| L4 | **Textures.** Cached ones no longer queue. Left: a failing texture (422) falls back to PNG and its failure is cached; one full DTEX per path instead of one per `maxSize`; one `TextureStore` for the map streamer and the sequence player (a quality choice for the user: sequence textures are full size); release the client gate before the GPU upload; why the first open still takes about 110 s (visit 10 s, draw 5 s) | Partly |
+| L5 | **Culling leftovers.** Skip the depth-of-field pass for effect groups with no particles; a frustum test for effects (instead of "behind the camera"); culling of shadows, skinned characters and geometry caches | Not done |
+| L6 | **Resolver follow-ups.** A panel with the provenance and reason, remember a manual map choice per scene, "Actor not in map" (147 for Cut020_H: stripped at cook or lost in the lookup) | Not done |
+| L7 | **Airship exterior, cheap part.** Stream `OB_Assets_Outside`, use the decoded sky cube as background. Needs a camera that looks out of a window to judge | Not done |
+| L8 | **`M_FX_Ash`** (two dust emitters, cooked material graph) and the **Cut014 Shot019a eye** (3 Niagara systems not attached at 25 s) | Not started |
+| L9 | **Mind Palace white materials**: 30+ `MI_Scene_MindGhost_*` in `ArtRes/MindPalace/Interaction/` and `MI_RMFMP_CombineTex*` in `RMFMP/Common/`. Open a scene that uses them and find why they are white | Not started |
+| L10 | **Other users of the `T_Dump` placeholder**, and "what other placeholder textures does the game keep" | Not started |
+| L11 | **Memory.** Loading Cut020_H peaked near 6.5 GB (app plus WebView2, may include other apps); there is no figure from before the wider gate to compare | Not measured |
+| L12 | **Release build.** Rebuild Release and `web/dist` so the user's own run shows everything above | Not done |
+| L13 | **Tags.** `v0.7.8` to `v0.7.12` are not created; the last tag is `v0.7.7`. Create them (annotated, against the previous tag) when the user asks | Waiting |
 
 ## 0.8.x: later, after the user opens it
 
+### 0.8 lines of work (new category per 0.8.N)
+
 - **Lighting like a real engine**: screen-space GI/AO (GTAO, SSGI), baked light-probe volumes from the level,
-  reflection probes, then a Lumen-like path (radiance cascades or WebGPU/TSL); an offline path-traced reference to
-  judge looks. Needs the sun, sky-light and fog the map readers already extract.
+  reflection probes, then a Lumen-like path (radiance cascades or WebGPU/TSL); volumetric light shafts and the warm key
+  light seen in the game frames; an offline path-traced reference to judge looks.
 - **A real sky**: `SkyAtmosphere`, volumetric clouds, the `BP_Sky` sphere material and cloud cards, second fog and
   aerial perspective, so interiors have a believable outside.
-- **One-time level index of every map** (streaming lists, bounds, WP flag), a cached per-scene audit table, and
-  resolving a scene from the level its bindings live in rather than by name.
-- **Parallel load architecture**: Web Workers for JSON and container parsing; per-cell/sublevel visibility groups;
-  occlusion or portal culling for the airship rooms.
+- **Level index of every map** (streaming lists, bounds, WP flag), a cached per-scene audit table, and resolving a scene
+  from the level its bindings live in rather than by name.
+- **Performance the way game engines do it** (the techniques AAA games use):
+  - *Visibility*: hierarchical-Z or software occlusion culling, portals or cells for interiors (the airship rooms),
+    per-cluster frustum culling for instanced meshes, GPU-driven culling and indirect draws (needs WebGPU).
+  - *Level of detail*: HLOD proxies per cell, impostors and billboards for far foliage and props, LOD for instanced
+    meshes, animation LOD (update skinned characters at a lower rate with distance), mesh LOD streaming.
+  - *Texture streaming*: mip streaming by screen size, a texture memory budget with eviction, compressed GPU formats
+    (BC/KTX2) kept compressed, a shared texture store.
+  - *Effects scalability*: per-effect budgets by distance and screen size (like Niagara scalability), fewer emitters or
+    particles far away, GPU simulation for the heavy ones once WebGPU is there.
+  - *Shadows*: cascaded shadow maps with caster culling, cached static shadows, distance-faded contact shadows.
+  - *Lights*: clustered or tiled light culling instead of per-object light lists.
+  - *Frame pacing*: dynamic resolution, temporal upsampling (TAA or an FSR-like pass), frame-time budgets per system.
+  - *Loading*: a shader and pipeline cache across launches, asset prefetch by shot order, Web Workers (or a job system)
+    for JSON, container and mesh parsing, memory pools to avoid garbage-collector stalls, streaming priority by camera
+    distance and size.
 - **WebGPU renderer migration** (replaces the EffectComposer pipeline and shader patches); only if WebView2 exposes it.
-- **GPU data interfaces not yet supported**: Landscape, CollisionQuery, SkeletalMesh, WindField, AsyncGpuTrace, Camera.
+- **GPU data interfaces not yet supported**: Landscape, CollisionQuery, SkeletalMesh, WindField, AsyncGpuTrace, Camera
+  (they hold back `NS_FallingLeaves` x9, `NS_BurstLeavesArray` and `NS_FX_CrowFeathers_002` in Cut020_H).
 - **Golden-image CI**: fixed-frame baselines with a pixel-diff gate (the one idea worth taking from the Nemotron
   document; its monorepo/IR/WebGPU-only plan does not fit this codebase).
+
+### 0.8.N.K (bug fixes and small changes inside a 0.8 version)
+
+Empty until 0.8 opens. Anything small that turns up while a 0.8.N category is being built goes here as `0.8.N.K`, not
+into the category's own entry.

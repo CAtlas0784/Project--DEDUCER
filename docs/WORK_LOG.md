@@ -36,3 +36,11 @@
 - **Done and checked**: map-effect emitter count (`6515647`: Cut020_H, 41 map effects, 19 GPU emitters, all drawn); cell load failures reported as warnings (`da8926c`, build only, no failing cell to test with); culling frame time measured (`34af3dd`: no gain in Cut020_H, ~21 ms either way); regression: 73 tests pass (the 6-minute PoC test and probes excluded; the PoC test passed earlier), `check-vm.ts` and `check-vfx.ts` pass.
 - **Not done**: Mind Palace (8) and liquid-to-weapon/grey sheets (10) need a scene compared with the game; `M_FX_Ash`/Cut014 eye (7); RAM at the wider gate (11); the 11 map effects with no VM program; comparison with the game for all five /goal items.
 - **Push failed**: `git push origin feat/world-streaming-and-vfx-0.7` returned an SSL handshake error twice (remote `gaytea.cod-algieba.ts.net`); commits are local only.
+
+### 2026-12-09, evening — Claude (Sonnet 5.5): culling, textures, open world, liquid, versioning
+
+- **Asked by**: user: finish culling (all kinds), texture loading, liquid vanishing on cut, open-world loading/LOD/misplaced objects (Dun Factory); then "commit and push, group leftovers, write the versioning and tag rules in AGENTS.md".
+- **Done and checked** (commits `b0222a9`, `320115b`, `395c775`, `3daf2d6`, `0aa484d`, docs): culling edits (pixel-identical at 3 times), cached-texture fast path (slow calls 14 to 0, first open not faster), sublevel loading rework (Dun_DarkFactory_P loads 20 of 21), Niagara float parameter tracks (parameters reach the effects; not compared with the game), changelog split into 0.7.8-0.7.12, versioning and tag rules in `AGENTS.md`, roadmap rewritten.
+- **Pushed**: `feat/world-streaming-and-vfx-0.7` is on the remote up to this commit (the earlier push failures were an authentication error that went away). No tags were created or pushed.
+- **Not done**: see `docs/ROADMAP.md` "0.7.x leftovers" L1-L13. Not verified: anything against the game; Release build not rebuilt.
+- **Stopped because**: not stopped; this entry closes the session's pushed state.
