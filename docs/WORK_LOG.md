@@ -30,3 +30,9 @@
 - **Not verified**: the `T_Dump` fix on the original Cut006 building frame (the scene now resolves to `SP_OW_Main`); RAM at the wider gate; culling frame time.
 - **Not started**: roadmap 0.7.x items 2 (leftovers), 5, 6, 7, 8, 10, 11, 12 and the full regression run and push (13). Item 8 groundwork: 30+ `MI_Scene_MindGhost_*` instances in `ArtRes/MindPalace/Interaction/` and `MI_RMFMP_CombineTex*` in `RMFMP/Common/` (found with the `findany:` probe); the scene that shows the white result is not chosen yet.
 - **Stopped because**: the session was long; each remaining item needs a scene opened in the app and compared with the game.
+
+### 2026-12-09, later — Claude (Sonnet 5.5), goal "do the queue items that need no question"
+
+- **Done and checked**: map-effect emitter count (`6515647`: Cut020_H, 41 map effects, 19 GPU emitters, all drawn); cell load failures reported as warnings (`da8926c`, build only, no failing cell to test with); culling frame time measured (`34af3dd`: no gain in Cut020_H, ~21 ms either way); regression: 73 tests pass (the 6-minute PoC test and probes excluded; the PoC test passed earlier), `check-vm.ts` and `check-vfx.ts` pass.
+- **Not done**: Mind Palace (8) and liquid-to-weapon/grey sheets (10) need a scene compared with the game; `M_FX_Ash`/Cut014 eye (7); RAM at the wider gate (11); the 11 map effects with no VM program; comparison with the game for all five /goal items.
+- **Push failed**: `git push origin feat/world-streaming-and-vfx-0.7` returned an SSL handshake error twice (remote `gaytea.cod-algieba.ts.net`); commits are local only.
