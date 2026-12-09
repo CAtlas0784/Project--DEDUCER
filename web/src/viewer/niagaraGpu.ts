@@ -47,7 +47,7 @@ const curlField = 'Engine/Plugins/FX/Niagara/Content/VectorFields/Assets/TilingC
 
 /** Trilinear, tiled sample of a 32³ field (x fastest), at texture coordinates as the GPU takes them. */
 export function sampleField(field: Float32Array, u: number, v: number, w: number, out: number[]) {
-  const n = fieldSize
+  const n = field.length === fieldSize ** 3 * 3 ? fieldSize : Math.round(Math.cbrt(field.length / 3))
   const x = u * n - 0.5, y = v * n - 0.5, z = w * n - 0.5
   const x0 = Math.floor(x), y0 = Math.floor(y), z0 = Math.floor(z)
   const fx = x - x0, fy = y - y0, fz = z - z0

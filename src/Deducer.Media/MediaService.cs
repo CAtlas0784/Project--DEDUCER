@@ -48,8 +48,14 @@ public sealed class MediaService
     private readonly Dictionary<string, LinkedListNode<(string Key, Lazy<ISequenceExports?> Value)>> _exportsMap = new(StringComparer.OrdinalIgnoreCase);
     private readonly LinkedList<(string Key, Lazy<ISequenceExports?> Value)> _exportsLru = new();
     private const int MaxPackageExportsCache = 2;
-    private readonly SemaphoreSlim _convertGate = new(Math.Clamp(Environment.ProcessorCount / 2, 2, 4), Math.Clamp(Environment.ProcessorCount / 2, 2, 4));
-    private readonly SemaphoreSlim _seqGate = new(2, 2);
+    // Gates bound how many cache-miss conversions run at once (each holds a whole package in memory). A timeline opens
+    // with hundreds of them, so the ceiling is two thirds of the cores, up to 8: it used to be half the cores, at most 4,
+    // which left 8 of 12 threads idle during a load.
+    private static readonly int ConvertSlots = Math.Clamp(Environment.ProcessorCount * 2 / 3, 4, 8);
+    private readonly SemaphoreSlim _convertGate = new(ConvertSlots, ConvertSlots);
+    private readonly SemaphoreSlim _seqGate = new(4, 4);
+    // Resolving a sequence's environment can take over a minute; on the conversion gate it held a slot the whole time.
+    private readonly SemaphoreSlim _envGate = new(1, 1);
 
     public MediaService(DefaultFileProvider provider, string cacheDir, string gameDir, Func<string, PackageDiagnostic?>? diagnose = null)
     {
@@ -340,8 +346,17 @@ public sealed class MediaService
     /// </summary>
     public byte[] VectorField(string path)
     {
-        const int size = 32 * 32 * 32 * 8;
-        var raw = _packages.File(Canonical(path)).Read();
+        var file = _packages.File(Canonical(path));
+        var raw = file.Read();
+        // The voxel grid is SizeX*SizeY*SizeZ half-float RGBA; assets are not all 32³ (the Munin one is 20³).
+        var n = 32;
+        try
+        {
+            var e = _packages.Load(file.Path).GetExports().FirstOrDefault(x => x.ExportType.Contains("VectorField"));
+            if (e != null && e.GetOrDefault("SizeX", 0) is var sx and > 0 && e.GetOrDefault("SizeY", 0) == sx && e.GetOrDefault("SizeZ", 0) == sx) n = sx;
+        }
+        catch { }
+        var size = n * n * n * 8;
         return raw.Length >= size + 4 ? raw[^(size + 4)..^4] : [];
     }
 
@@ -359,7 +374,7 @@ public sealed class MediaService
         var canon = Canonical(path);
         SequenceInfo? seq = null;
         try { seq = System.Text.Json.JsonSerializer.Deserialize<SequenceInfo>(Sequence(canon), Container.Json); } catch { }
-        return WithGate(_convertGate, () => SeqEnvResolver.Resolve(canon, seq));
+        return WithGate(_envGate, () => SeqEnvResolver.Resolve(canon, seq));
     }
 
     public object ListVfxCatalog(string? q = null, string? charFilter = null, int offset = 0, int limit = 100)
