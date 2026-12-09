@@ -9,6 +9,8 @@ export interface MapEffect { level: string; system: string; matrix: THREE.Matrix
 const prewarm = 10
 // Farther systems are not simulated or drawn.
 const range = 60
+// While playing, one effect may spend this long per frame catching up with the clock (ms), shared out over frames.
+const catchUpBudgetMs = 4
 
 /** Runs the effects placed in the map's levels, which no sequence drives. */
 export class MapEffects {
@@ -39,10 +41,11 @@ export class MapEffects {
     const step = time - this.last
     this.last = time
     if (step > 0 && step < 0.5) this.clock += step
+    const live = step > 0 && step < 0.5
     const eye = camera.getWorldPosition(new THREE.Vector3())
     for (const item of this.items) {
       item.place.visible = !levelsOff.has(item.level) && eye.distanceTo(item.place.position) < range
-      if (item.place.visible) item.vfx.setTime(this.clock, camera)
+      if (item.place.visible) item.vfx.setTime(this.clock, camera, live ? catchUpBudgetMs : undefined)
     }
   }
 

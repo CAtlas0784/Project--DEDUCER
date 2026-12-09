@@ -373,7 +373,7 @@ export class NiagaraVfxGroup {
     return this.emitters.map((e) => e.lastDiag)
   }
 
-  setTime(timeSec: number, camera?: THREE.Camera) {
+  setTime(timeSec: number, camera?: THREE.Camera, catchUpBudgetMs?: number) {
     if (this.disposed) return
     const t = Math.max(0, timeSec)
     this.lastTime = t
@@ -395,7 +395,7 @@ export class NiagaraVfxGroup {
         return [m[c] / l, m[c + 2] / l, m[c + 1] / l]
       }
       this.vm.owner = { x: axis(0), y: axis(8), z: axis(4), at: [m[12] * 100, m[14] * 100, m[13] * 100] }
-      try { vmSets = this.vm.evaluate(t) } catch (error) { console.warn('VectorVM: stopped', this.data.assetPath, error); this.vm = null }
+      try { vmSets = this.vm.evaluate(t, catchUpBudgetMs) } catch (error) { console.warn('VectorVM: stopped', this.data.assetPath, error); this.vm = null }
     }
     const gpu = vmSets ? this.vm?.gpuParticles() : undefined
     const gpuSh = vmSets ? this.vm?.gpuShaderData() : undefined

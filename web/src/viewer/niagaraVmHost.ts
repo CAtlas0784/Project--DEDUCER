@@ -180,14 +180,18 @@ export class VmSystemSim {
   }
 
   /** Particles of each emitter (by emitter name) at `time` seconds, in Unreal space. */
-  evaluate(time: number): Map<string, DataSet | null> {
+  evaluate(time: number, budgetMs?: number): Map<string, DataSet | null> {
     const target = Math.max(0, Math.floor(time / VM_STEP + 1e-6))
+    // With a budget (live playback) a system far behind its clock catches up over several frames instead of one
+    // long stall: the state shown lags until it has caught up. Without one (seeks, exports) it runs to `time`.
+    const started = budgetMs !== undefined ? performance.now() : 0
     if (target < this.current.step) {
       let best = 0
       for (const k of this.checkpoints.keys()) if (k <= target && k > best) best = k
       this.current = cloneState(this.checkpoints.get(best)!)
     }
     while (this.current.step < target) {
+      if (budgetMs !== undefined && performance.now() - started > budgetMs) break
       this.tick(this.current)
       if (this.current.step % CHECKPOINT_STEPS === 0 && !this.checkpoints.has(this.current.step)) {
         if (this.checkpoints.size >= MAX_CHECKPOINTS) {
