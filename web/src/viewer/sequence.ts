@@ -115,6 +115,8 @@ type Actor = {
   vfxGroup: NiagaraVfxGroup | null; vfxPath: string | null; isCharacterEffect: boolean
   transform: Section[]; animation: Section[]; visibility: Section[]; attach: Section[]; vfx: Section[]; floats: FloatSampler[]
   geo: GeometryCacheMesh | null; geocache: Section[]
+  /** Niagara user parameters over time (a `Width` float track on the component), by parameter name. */
+  niagaraParams: { name: string; sections: Section[] }[]
   /** The blueprint's `Status` over time, and the value last applied to the mesh. */
   states: Section[]; shownState?: number; owner?: Actor
   keyed: { key: keyof ShotKeys; sections: Section[] }[]
@@ -271,6 +273,7 @@ export class SequencePlayer {
           floats: [],
           geo: null,
           geocache: [],
+          niagaraParams: [],
           states: [],
           keyed: [],
         }
@@ -325,6 +328,7 @@ export class SequencePlayer {
           }
         }
         else if (actor && t.type === 'state') actor.states.push(...t.sections)
+        else if (actor && t.type === 'niagara') actor.niagaraParams.push({ name: t.name, sections: t.sections })
         else if (actor && t.type === 'color') {
           if (/lightcolor$/i.test(t.name)) actor.keyed.push({ key: 'color', sections: t.sections })
         } else if (actor && t.type === 'float') {
@@ -351,6 +355,8 @@ export class SequencePlayer {
         const parentActor = level.actors.get(actor.binding.parent)
         if (parentActor?.vfxPath && parentActor.vfxPath.toLowerCase() === actor.vfxPath.toLowerCase()) {
           if (actor.vfx.length) parentActor.vfx.push(...actor.vfx)
+          // The component's parameter tracks drive the effect its actor plays.
+          if (actor.niagaraParams.length) parentActor.niagaraParams.push(...actor.niagaraParams)
           if (!parentActor.visibility.length && actor.visibility.length) parentActor.visibility.push(...actor.visibility)
           if (!parentActor.attach.length && actor.attach.length) parentActor.attach.push(...actor.attach)
           actor.vfxPath = null
@@ -696,6 +702,21 @@ export class SequencePlayer {
     this.stated.add(character)
   }
 
+  /** Hands the component's parameter tracks to the effect's simulation; `offset` turns the effect's time into the sequence's. */
+  private driveNiagaraParams(actor: Actor, offset: number) {
+    const vm = actor.vfxGroup?.vm
+    if (!vm || !actor.niagaraParams.length) return
+    for (const { name, sections } of actor.niagaraParams) {
+      const value = (t: number) => {
+        const section = at(sections, t) ?? lastEnded(sections, t) ?? sections[0]
+        return [section ? this.firstSampler(section)?.sample(t) ?? 0 : 0]
+      }
+      const read = (local: number) => value(local + offset)
+      vm.userAnim.set(name, read)
+      vm.userAnim.set(`User.${name}`, read)
+    }
+  }
+
   private evaluateActor(actor: Actor, level: Level, time: number) {
     const { object, camera } = actor
     const isVisible = this.isActorVisible(actor, time)
@@ -743,6 +764,7 @@ export class SequencePlayer {
             actor.isCharacterEffect ||= vfx.isCharacterEffect
             actor.object.add(vfx.group)
             const localT = vfxSec ? Math.max(0, time - vfxSec.start + (vfxSec.startOffset ?? 0)) : time
+            this.driveNiagaraParams(actor, time - localT)
             vfx.setTime(localT, this.activeCameraRef)
           })
           .catch(() => {})
@@ -757,6 +779,7 @@ export class SequencePlayer {
             actor.vfxGroup.syncAttachment(attachTarget.character)
           }
           const localT = vfxSec ? Math.max(0, time - vfxSec.start + (vfxSec.startOffset ?? 0)) : time
+          this.driveNiagaraParams(actor, time - localT)
           actor.vfxGroup.setTime(localT, this.activeCameraRef)
         }
       }

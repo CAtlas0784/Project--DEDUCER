@@ -58,6 +58,11 @@ export class VmSystemSim {
   owner: GpuOwner = identityOwner
   private readonly userData: Uint8Array
   private readonly user = new Map<string, number[]>()
+  /**
+   * User parameters that change over time (a sequencer parameter track), by name: read at every tick with the effect's
+   * own time, so re-simulating from a checkpoint after a seek gives the same result.
+   */
+  readonly userAnim = new Map<string, (time: number) => number[]>()
   private readonly checkpoints = new Map<number, State>()
   private current: State
 
@@ -213,6 +218,7 @@ export class VmSystemSim {
   private tick(s: State) {
     const dt = VM_STEP
     const time = s.step * dt
+    for (const [name, value] of this.userAnim) this.user.set(name, value(time))
     const rng = s.sysRng
     const ctx: Context = { time, dt, systemAge: time, emitters: s.emitters }
 

@@ -494,6 +494,8 @@ public sealed class SequenceReader(ISequenceSource source)
             "MovieScene3DAttachTrack" => "attach",
             "MovieSceneFloatTrack" or "MovieSceneDoubleTrack" => "float",
             "MovieSceneNiagaraSystemTrack" => "vfx",
+            // A user parameter of a Niagara component driven over time (named by its Parameter, e.g. "Width").
+            "MovieSceneNiagaraFloatParameterTrack" => "niagara",
             "MovieSceneGeometryCacheTrack" => "geocache",
             "MovieSceneColorTrack" => "color",
             // The game's own track: numbered keys that start dialogue nodes, which hold the voices.
@@ -509,6 +511,7 @@ public sealed class SequenceReader(ISequenceSource source)
             var name = Text(property?["PropertyPath"]) ?? Text(property?["PropertyName"]) ?? Regex.Replace(raw, "^MovieScene|Track$", "");
             // A character blueprint's state, which hides or shows parts of its meshes.
             if (name == "Status" && raw is "MovieSceneIntegerTrack" or "MovieSceneByteTrack") type = "state";
+            if (type == "niagara" && Text(track["Parameter"]?["Name"]) is { Length: > 0 } parameterName) name = parameterName;
             var sections = new[] { "Sections", "AnimationSections", "ConstraintSections" }.SelectMany(list => Items(track[list])).Select(Follow).OfType<Node>()
                 .Where(s => s["bIsActive"]?.Value<bool>() != false).Select(s => Section(s, type, raw)).OrderBy(s => s.Start).ToList();
             return new SequenceTrack(Text(track.Value["Name"]) ?? raw, binding, type, raw, name, sections);
@@ -569,6 +572,7 @@ public sealed class SequenceReader(ISequenceSource source)
                     if (colour.Count == 3) result.Channels = colour;
                     break;
                 case "float":
+                case "niagara":
                     if (_curves.Keys(section["FloatCurve"] ?? section["DoubleCurve"], null) is { Count: > 0 } keys) result.Channels = new() { ["value"] = keys };
                     break;
                 case "geocache":
