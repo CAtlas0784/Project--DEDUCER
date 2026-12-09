@@ -14,6 +14,7 @@ export function useLoad<T>(load: ((signal: AbortSignal) => Promise<T>) | null, d
   const [state, set] = useState<{ data?: T; error?: string; loading: boolean }>({ loading: !!load })
   const [version, bump] = useState(0)
   const prevDepsRef = useRef<unknown[] | null>(null)
+  const retries = useRef(0)
   useEffect(() => {
     const depsChanged = !prevDepsRef.current ||
       prevDepsRef.current.length !== deps.length ||
@@ -21,12 +22,21 @@ export function useLoad<T>(load: ((signal: AbortSignal) => Promise<T>) | null, d
     prevDepsRef.current = deps
     if (!load) { set({ loading: false }); return }
     const abort = new AbortController()
+    let retry: ReturnType<typeof setTimeout> | undefined
     set((prev) => depsChanged ? { loading: true } : { data: prev.data, error: prev.error, loading: true })
     load(abort.signal).then(
-      (data) => { if (!abort.signal.aborted) set({ data, loading: false }) },
-      (error) => { if (!abort.signal.aborted) set((prev) => ({ data: depsChanged ? undefined : prev.data, error: errorText(error), loading: false })) },
+      (data) => { if (!abort.signal.aborted) { retries.current = 0; set({ data, loading: false }) } },
+      (error) => {
+        if (abort.signal.aborted) return
+        // 503 = the backend is still starting (pipeline not ready). A page opened that early used to stay empty for good.
+        if ((error as { status?: number })?.status === 503 && retries.current++ < 120) {
+          retry = setTimeout(() => bump((n) => n + 1), 1500)
+          return
+        }
+        set((prev) => ({ data: depsChanged ? undefined : prev.data, error: errorText(error), loading: false }))
+      },
     )
-    return () => abort.abort()
+    return () => { abort.abort(); clearTimeout(retry) }
   }, [...deps, version])
   return { ...state, reload: useCallback(() => bump((n) => n + 1), []) }
 }

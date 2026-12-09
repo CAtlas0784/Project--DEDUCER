@@ -70,7 +70,10 @@ public static class MaterialRules
         path.Contains("/Temp_Resource/Texture/BaseMap/T_BaseMap_White", StringComparison.OrdinalIgnoreCase) ||
         path.Contains("T_BaseMap_White_Linear", StringComparison.OrdinalIgnoreCase) ||
         path.Contains("/Temp_Resource/Texture/BaseMap/T_BaseMap_Black", StringComparison.OrdinalIgnoreCase) ||
-        path.Contains("Engine/EngineResources/DefaultTexture", StringComparison.OrdinalIgnoreCase);
+        path.Contains("Engine/EngineResources/DefaultTexture", StringComparison.OrdinalIgnoreCase) ||
+        // The studio's "deprecated asset" warning (magenta "[Dump] [废弃资产]" on black), a parent-material default
+        // that a finished material never meant to show.
+        path.Contains("/Temp_Resource/Texture/BaseMap/T_Dump", StringComparison.OrdinalIgnoreCase);
 
     private static string? Pick(MaterialParameters p, string[] names, string[] suffixes, Func<string, bool>? accept = null)
     {
