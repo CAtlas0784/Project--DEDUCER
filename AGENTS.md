@@ -2,6 +2,7 @@
 
 ## Versions
 
+- Work is sorted into 0.7.x and 0.8.x in `docs/ROADMAP.md`. Do the 0.7.x list first; 0.8.x work starts only when the user says so.
 - DEDUCER stays on **0.7.x** until the user says otherwise. The next version is the highest `## 0.7.N` heading in
   `docs/CHANGELOG.md` plus one. Do not move to 0.8, 1.0 or any other line on your own.
 - `1.0.63.6` (shown in the app's footer) is the Silver Palace client version, not DEDUCER's.
