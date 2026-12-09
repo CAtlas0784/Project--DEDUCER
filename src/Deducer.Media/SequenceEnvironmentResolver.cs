@@ -158,6 +158,7 @@ public sealed class SequenceEnvironmentResolver(
         foreach (var cand in candidates.ToList())
         {
             var name = cand.Name;
+            if (IsShotLocal(name)) continue;
             if (name.EndsWith("_P", StringComparison.OrdinalIgnoreCase)) continue;
             var parts = name.Split('_', StringSplitOptions.RemoveEmptyEntries);
             if (parts.Length >= 2)
@@ -185,11 +186,18 @@ public sealed class SequenceEnvironmentResolver(
                            fn.Equals(rootPrefix, StringComparison.OrdinalIgnoreCase) ||
                            fn.Equals($"{rootPrefix}_Art", StringComparison.OrdinalIgnoreCase) ||
                            fn.Equals($"{rootPrefix}_Assets", StringComparison.OrdinalIgnoreCase);
-                }) ?? (candDir != null ? allMaps.FirstOrDefault(mp =>
-                    (Path.GetDirectoryName(mp)?.Replace('\\', '/').Equals(candDir, StringComparison.OrdinalIgnoreCase) ?? false) &&
-                    !IsAuxSublevel(Path.GetFileNameWithoutExtension(mp))) : null);
+                });
                 if (envMap != null)
                     AddCandidate(envMap, "persistent_world", "persistent_world_parent", $"Promoted aux sublevel {name} -> {Path.GetFileNameWithoutExtension(envMap)}");
+                else if (candDir != null)
+                {
+                    // Only a neighbour in the same folder: a guess, reported as one.
+                    var neighbour = allMaps.FirstOrDefault(mp =>
+                        (Path.GetDirectoryName(mp)?.Replace('\\', '/').Equals(candDir, StringComparison.OrdinalIgnoreCase) ?? false) &&
+                        !IsAuxSublevel(Path.GetFileNameWithoutExtension(mp)) && !IsShotLocal(Path.GetFileNameWithoutExtension(mp)));
+                    if (neighbour != null)
+                        AddCandidate(neighbour, "persistent_world", "directory_guess", $"Guess: {name} has no *_P parent by name; took the map beside it, {Path.GetFileNameWithoutExtension(neighbour)}");
+                }
             }
         }
 
@@ -197,9 +205,17 @@ public sealed class SequenceEnvironmentResolver(
         var bounds = ComputeStageBounds(parsedSequence, readSequence);
 
         // Pick primary map (prefer non-auxiliary geometry maps: parent Persistent World -> BindingReferences -> AssetUserData -> sibling)
-        var primary = candidates.Where(c => !IsAuxSublevel(c.Name)).FirstOrDefault(c => c.Source == "persistent_world_parent")
-                   ?? candidates.Where(c => !IsAuxSublevel(c.Name)).FirstOrDefault(c => c.Source == "binding_references")
-                   ?? candidates.Where(c => !IsAuxSublevel(c.Name)).FirstOrDefault(c => c.Source == "asset_user_data")
+        // A map made for one shot (ANIMap/LGTMap/FXMap) is where its actors sit, never the place the scene is in.
+        static bool Real(SequenceEnvironmentCandidate c) => !IsAuxSublevel(c.Name) && !IsShotLocal(c.Name);
+        // A persistent map the sequence itself binds (SP_OW_Main, Dun_Airship_P) is evidence; the name-derived parent is only
+        // a guess at one. Plain sublevels (Dun_Airship_Assets04, LI_ instances) do not count: those are what the parent rule is for.
+        var primary = candidates.Where(Real).FirstOrDefault(c => c.Source == "binding_references" &&
+                          (c.Name.EndsWith("_P", StringComparison.OrdinalIgnoreCase) || c.Name.EndsWith("_Main", StringComparison.OrdinalIgnoreCase)))
+                   ?? candidates.Where(Real).FirstOrDefault(c => c.Source == "persistent_world_parent")
+                   ?? candidates.Where(Real).FirstOrDefault(c => c.Source == "binding_references")
+                   ?? candidates.Where(Real).FirstOrDefault(c => c.Source == "asset_user_data")
+                   ?? candidates.Where(Real).FirstOrDefault(c => c.Source == "directory_guess")
+                   ?? candidates.FirstOrDefault(Real)
                    ?? candidates.FirstOrDefault(c => !IsAuxSublevel(c.Name))
                    ?? candidates.FirstOrDefault(c => c.Source == "persistent_world_parent")
                    ?? candidates.FirstOrDefault(c => c.Source == "binding_references")
@@ -261,11 +277,16 @@ public sealed class SequenceEnvironmentResolver(
             }
         }
 
-        var status = primary == null
-            ? "none"
-            : candidates.Any(c => c.Source is "persistent_world_parent" or "binding_references" or "asset_user_data" or "sibling_shot_map" or "missing_persistent_level")
-                ? "auto"
-                : "partial";
+        // "auto" only when the primary map is backed by evidence; a guess or a shot-local map is "partial" and says why.
+        var proven = primary != null && Real(primary) &&
+                     primary.Source is "persistent_world_parent" or "binding_references" or "asset_user_data" or "sibling_shot_map" or "missing_persistent_level";
+        var status = primary == null ? "none" : proven ? "auto" : "partial";
+        if (primary != null && !proven)
+            provenance.Add(IsShotLocal(primary.Name)
+                ? $"Only a shot-local map ({primary.Name}) was found; the scene's own level is unknown."
+                : $"The primary map {primary.Name} is a guess ({primary.Source}), not read from the sequence.");
+        if (parsedSequence == null)
+            provenance.Add("The sequence could not be read, so only its package was inspected; sub-sequences were not checked.");
 
         var method = primary?.Source ?? "none";
         var confidence = status == "auto" ? "high" : status == "partial" ? "medium" : "none";
@@ -283,6 +304,13 @@ public sealed class SequenceEnvironmentResolver(
             selectedCells,
             cameraFocus);
     }
+
+    /// <summary>Maps built for a single shot: <c>..._Shot001a_ANIMap</c>, <c>_LGTMap</c>, <c>_FXMap</c>.</summary>
+    internal static bool IsShotLocal(string name) =>
+        name.EndsWith("_ANIMap", StringComparison.OrdinalIgnoreCase) ||
+        name.EndsWith("_LGTMap", StringComparison.OrdinalIgnoreCase) ||
+        name.EndsWith("_FXMap", StringComparison.OrdinalIgnoreCase) ||
+        System.Text.RegularExpressions.Regex.IsMatch(name, @"_Shot\d+[a-z]?_", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 
     private void InspectSequencePackage(
         string sequencePath,
