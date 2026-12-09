@@ -792,15 +792,21 @@ internal sealed class Backend : IDisposable
             case ("GET", "physics/preview"):
                 return Reply.Json(s.Media.PreviewPhysics(Need("path")));
             case ("GET", "vfx"):
-                return s.Media.ReadVfx(Need("path")) is { } vfxData
-                    ? Reply.Json(vfxData)
+            {
+                var vfxPath = Need("path");
+                return s.Media.CachedVfxJson("vfx-json", vfxPath, () => s.Media.ReadVfx(vfxPath), Reply.JsonOptions) is { } vfxJson
+                    ? Reply.Bytes(vfxJson, "application/json; charset=utf-8")
                     : Reply.Error(404, "Niagara VFX asset not found or unsupported");
+            }
             case ("GET", "vfx/field"):
                 return s.Media.VectorField(Need("path")) is { Length: > 0 } voxels ? Reply.Bytes(voxels) : Reply.Error(404, "Not a 32³ vector field");
             case ("GET", "vfx/vm"):
-                return s.Media.ReadVfxVm(Need("path")) is { } vmProgram
-                    ? Reply.Json(vmProgram)
+            {
+                var vmPath = Need("path");
+                return s.Media.CachedVfxJson("vfx-vm-json", vmPath, () => s.Media.ReadVfxVm(vmPath), Reply.JsonOptions) is { } vmJson
+                    ? Reply.Bytes(vmJson, "application/json; charset=utf-8")
                     : Reply.Error(404, "Not a Niagara system");
+            }
             case ("GET", "vfx/gpu-shader"):
                 return s.Media.ReadVfxGpuShader(Need("hash")) is { Length: > 0 } gpuJs
                     ? Reply.Bytes(gpuJs, "text/javascript; charset=utf-8")

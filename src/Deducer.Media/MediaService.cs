@@ -341,6 +341,23 @@ public sealed class MediaService
     public NiagaraVfxSystemData? ReadVfx(string path) => _vfx.Read(Canonical(path));
 
     /// <summary>
+    /// Serialised <c>vfx</c> and <c>vfx/vm</c> answers on disk. Reading a Niagara system takes about a second each and
+    /// a timeline asks for dozens, so a second open of the same scene no longer parses them again. The key holds the
+    /// build id of this assembly: when the reader changes, the old entries are not used.
+    /// </summary>
+    public byte[]? CachedVfxJson(string kind, string path, Func<object?> read, System.Text.Json.JsonSerializerOptions options)
+    {
+        var key = Canonical(path) + "|" + typeof(MediaService).Module.ModuleVersionId;
+        try
+        {
+            return _cache.GetOrAdd(kind, key, () =>
+                read() is { } value ? System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(value, options) : throw new FileNotFoundException(path));
+        }
+        // Nothing to cache: not a Niagara system, or an unsupported one.
+        catch (FileNotFoundException) { return null; }
+    }
+
+    /// <summary>
     /// <c>GET vfx/field</c>: the voxels of a 32³ <c>VectorFieldStatic</c> (half-float RGBA, x fastest), which sit in
     /// the package just before its closing tag.
     /// </summary>
