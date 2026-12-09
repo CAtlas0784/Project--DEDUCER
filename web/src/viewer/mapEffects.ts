@@ -11,6 +11,10 @@ const prewarm = 10
 const range = 60
 // While playing, one effect may spend this long per frame catching up with the clock (ms), shared out over frames.
 const catchUpBudgetMs = 4
+// An effect farther than this behind the camera is skipped while playing (m).
+const behindMeters = 15
+const forward = new THREE.Vector3()
+const toItem = new THREE.Vector3()
 
 /** Runs the effects placed in the map's levels, which no sequence drives. */
 export class MapEffects {
@@ -43,8 +47,13 @@ export class MapEffects {
     if (step > 0 && step < 0.5) this.clock += step
     const live = step > 0 && step < 0.5
     const eye = camera.getWorldPosition(new THREE.Vector3())
+    camera.getWorldDirection(forward)
     for (const item of this.items) {
-      item.place.visible = !levelsOff.has(item.level) && eye.distanceTo(item.place.position) < range
+      const away = toItem.copy(item.place.position).sub(eye)
+      item.place.visible = !levelsOff.has(item.level) && away.length() < range
+      // While playing, an effect well behind the camera is neither seen nor simulated (it catches up when the camera
+      // turns back, a few ms a frame). Cut020_H at 51 s had 11 of 14 effects behind the camera, 19 ms of a 76 ms frame.
+      if (live && item.place.visible && away.dot(forward) < -behindMeters) { item.place.visible = false; continue }
       if (item.place.visible) item.vfx.setTime(this.clock, camera, live ? catchUpBudgetMs : undefined)
     }
   }
