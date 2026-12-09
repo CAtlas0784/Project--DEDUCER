@@ -34,6 +34,7 @@ Each row says what is not done. A leftover that fits an existing version becomes
 | L11 | **Memory.** Loading Cut020_H peaked near 6.5 GB (app plus WebView2, may include other apps); there is no figure from before the wider gate to compare | Not measured |
 | L12 | **Release build.** Rebuild Release and `web/dist` so the user's own run shows everything above | Not done |
 | L13 | **Tags.** `v0.7.8` to `v0.7.12` are not created; the last tag is `v0.7.7`. Create them (annotated, against the previous tag) when the user asks | Waiting |
+| L14 | **Audit of 20 sampled cutscenes** (417 sequences, 31 s; rerun with `Deducer.exe --selftest <dir> --script scripts/selftest/audit_sequences.js`, raise `N` for more cuts). Results of 2026-12-09: *harmless*: the bool and byte tracks (`bConstrainAspectRatio`, `bOverrideAspectRatioAxisConstraint`, `AspectRatioAxisConstraint`, 88 of 183 and 88 of 88 in 12 cuts are camera aspect settings, the viewer uses its own), `SPLevelPrestreamingTrack` (13 cuts). *Real gaps*: `ComponentMaterialTrack` and `PrimitiveMaterialTrack` (material swaps over time: 7 and 5 cuts, 60 and 41 tracks), `MovieSceneParticleTrack` (legacy Cascade particles, 5 cuts), `MovieSceneLevelVisibilityTrack` (14 cuts, check it against the story-level states), 349 actor bindings with a missing file in 14 cuts and 931 actor bindings with no model and no parent in all 20 (probably placed level actors; not checked). The script's environment status column read the wrong field (`env.?`) | Found, not fixed |
 
 ## 0.8.x: later, after the user opens it
 
