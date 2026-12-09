@@ -15,8 +15,8 @@
   - [x] เพิ่ม `tests/Deducer.App.Tests/NiagaraGpuShaderTests.cs` (`2/2 passed`), `cd web && npm run build && npx tsx mock/check-vm.ts && npx tsx mock/check-vfx.ts` (ผ่าน), อัปเดต `docs/NIAGARA_VFX_STEP_BY_STEP.md` และ `docs/CHANGELOG.md`.
 - [~] **หมวด 3 — VectorVM + `M_FX_Ash` + `Cut014 Shot019a` Eye** *(อัปเดต 2026-12-09 โดย Claude)*
   - [x] VectorVM (`niagaraVmHost.ts`: Array stride, Int32 Get, `sysRng`, `PREV_*`, `MAX_CHECKPOINTS = 48`) commit แล้ว `8f10aa3`
-  - [ ] `M_FX_Ash` (`AirborneDust` `Empty001`/`Empty004`): ยังไม่ทำ (material graph ที่ cook แล้ว ถอดจาก shader)
-  - [ ] `Cut014 Shot019a` eye (3 Niagara systems ที่ spawn แต่ไม่ attach ช่วง t=25s): ยังไม่ทำ **ส่งให้ Gemini ได้ (ดู ROADMAP L8)**
+  - [ ] `M_FX_Ash` (`AirborneDust` `Empty001`/`Empty004`): ยังไม่ทำ (material graph ที่ cook แล้ว ถอดจาก shader) **ให้ Gemini ได้ พร้อม Mind Palace (หมวด 4)**
+  - [ ] `Cut014 Shot019a` eye (3 Niagara systems ที่ spawn แต่ไม่ attach ช่วง t=25s): ยังไม่ทำ **Claude ถือไว้เอง เพราะต้องแก้ attach/dedup ใน `sequence.ts`** (ดู ROADMAP L8)
 - [ ] **หมวด 4 — Mind Palace White Materials** (`MI_Scene_MindGhost*`, `MI_RMFMP_CombineTex*`): ยังไม่ทำ (ROADMAP L9)
 - [x] **หมวด 5 — Test failures + regression + push** *(Claude 2026-12-09)*: `Phase10UnrealReadinessTests` และ `MultiEngineAndPocTests` แก้แล้ว (`b67d69a`), resolver test ผ่านแล้ว (`ff83a07`), เทสต์ 73 ตัวผ่าน, push แล้ว
 

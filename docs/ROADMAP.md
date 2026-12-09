@@ -28,8 +28,8 @@ Each row says what is not done. A leftover that fits an existing version becomes
 | L5 | **Culling leftovers.** Skip the depth-of-field pass for effect groups with no particles; a frustum test for effects (instead of "behind the camera"); culling of shadows, skinned characters and geometry caches | Not done |
 | L6 | **Resolver follow-ups.** A panel with the provenance and reason, remember a manual map choice per scene, "Actor not in map" (147 for Cut020_H: stripped at cook or lost in the lookup) | Not done |
 | L7 | **Airship exterior, cheap part.** Stream `OB_Assets_Outside`, use the decoded sky cube as background. Needs a camera that looks out of a window to judge | Not done |
-| L8 | **`M_FX_Ash`** (two dust emitters, cooked material graph) and the **Cut014 Shot019a eye** (3 Niagara systems not attached at 25 s) | Not started |
-| L9 | **Mind Palace white materials**: 30+ `MI_Scene_MindGhost_*` in `ArtRes/MindPalace/Interaction/` and `MI_RMFMP_CombineTex*` in `RMFMP/Common/`. Open a scene that uses them and find why they are white | Not started |
+| L8 | **`M_FX_Ash`** (two dust emitters, cooked material graph; materials territory: `Materials.cs`, `material.ts`; **suits Gemini**) and the **Cut014 Shot019a eye** (3 Niagara systems not attached at 25 s; the attach and vfx-dedup code in `sequence.ts`, which Claude edited, so **Claude keeps it**) | Not started |
+| L9 | **Mind Palace white materials** (materials territory, **suits Gemini**): 30+ `MI_Scene_MindGhost_*` in `ArtRes/MindPalace/Interaction/` and `MI_RMFMP_CombineTex*` in `RMFMP/Common/`. Open a scene that uses them and find why they are white | Not started |
 | L10 | **Other users of the `T_Dump` placeholder**, and "what other placeholder textures does the game keep" | Not started |
 | L11 | **Memory.** Loading Cut020_H peaked near 6.5 GB (app plus WebView2, may include other apps); there is no figure from before the wider gate to compare | Not measured |
 | L12 | **Release build.** Rebuild Release and `web/dist` so the user's own run shows everything above | Not done |
