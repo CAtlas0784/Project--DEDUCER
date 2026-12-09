@@ -11,6 +11,7 @@ import { GpuShader, type GpuDataInterface, type GpuModule, type GpuParticleState
 
 export const VM_STEP = 1 / 60
 const CHECKPOINT_STEPS = 30
+const MAX_CHECKPOINTS = 48
 export const MAX_PARTICLES = 4000
 
 type Prepared = { script: VmScript; code: Instr[]; layout: Layout; params: Uint8Array; literals: Uint8Array }
@@ -21,11 +22,12 @@ function prepare(script: VmScript | null): Prepared | null {
 }
 
 type EmitterState = { particles: DataSet | null; totalSpawned: number; rng: Rng; nextId: { value: number }; age: number; gpu: GpuParticle[]; gpuState: GpuParticleState[] }
-type State = { step: number; system: DataSet | null; emitters: EmitterState[] }
+type State = { step: number; sysRng: Rng; system: DataSet | null; emitters: EmitterState[] }
 
 function cloneState(s: State): State {
   return {
     step: s.step,
+    sysRng: new Rng(s.sysRng.state),
     system: s.system?.clone() ?? null,
     emitters: s.emitters.map((e) => ({
       particles: e.particles?.clone() ?? null,
@@ -168,6 +170,7 @@ export class VmSystemSim {
   private initial(): State {
     return {
       step: 0,
+      sysRng: new Rng(1),
       system: null,
       emitters: this.emitters.map((e, i) => ({
         particles: null, totalSpawned: 0, age: 0, nextId: { value: 0 },
@@ -186,7 +189,16 @@ export class VmSystemSim {
     }
     while (this.current.step < target) {
       this.tick(this.current)
-      if (this.current.step % CHECKPOINT_STEPS === 0 && !this.checkpoints.has(this.current.step)) this.checkpoints.set(this.current.step, cloneState(this.current))
+      if (this.current.step % CHECKPOINT_STEPS === 0 && !this.checkpoints.has(this.current.step)) {
+        if (this.checkpoints.size >= MAX_CHECKPOINTS) {
+          // Thin older non-zero checkpoints (keep step 0 and the newest half).
+          const keys = [...this.checkpoints.keys()].filter((k) => k > 0).sort((a, b) => a - b)
+          const half = Math.floor(keys.length / 2)
+          for (let i = 0; i < half; i += 2) this.checkpoints.delete(keys[i])
+          if (this.checkpoints.size >= MAX_CHECKPOINTS && keys.length > 0) this.checkpoints.delete(keys[0])
+        }
+        this.checkpoints.set(this.current.step, cloneState(this.current))
+      }
     }
     const out = new Map<string, DataSet | null>()
     this.emitters.forEach((e, i) => out.set(e.data.name, this.current.emitters[i].particles))
@@ -197,7 +209,7 @@ export class VmSystemSim {
   private tick(s: State) {
     const dt = VM_STEP
     const time = s.step * dt
-    const rng = s.emitters[0]?.rng ?? new Rng(1)
+    const rng = s.sysRng
     const ctx: Context = { time, dt, systemAge: time, emitters: s.emitters }
 
     // System: spawn on the first tick, then update every tick (including the first, like Unreal).
@@ -340,13 +352,15 @@ export class VmSystemSim {
     const buf = new Uint8Array(s.engineBytes + p.params.byteLength + p.literals.byteLength)
     const dv = new DataView(buf.buffer)
     const frames = s.engineBytes / 640 >= 1 ? s.engineBytes / 640 : 0
+    const prevCtx: Context = frames >= 2 ? { ...ctx, time: Math.max(0, ctx.time - ctx.dt), systemAge: Math.max(0, ctx.systemAge - ctx.dt) } : ctx
     if (frames === 0) this.writeGlobal(dv, 0, ctx)
-    for (let f = 0; f < frames; f++) this.writeEngine(dv, f * 640, ctx)
+    for (let f = 0; f < frames; f++) this.writeEngine(dv, f * 640, f === 0 ? ctx : prevCtx)
     buf.set(p.params, s.engineBytes)
     for (const param of s.params) {
       if (!param.lanes) continue
-      const name = param.name.startsWith('PREV_') ? param.name.slice(5) : param.name
-      const v = this.valueOf(name, ctx)
+      const isPrev = param.name.startsWith('PREV_')
+      const name = isPrev ? param.name.slice(5) : param.name
+      const v = this.valueOf(name, isPrev ? prevCtx : ctx)
       if (!v) { this.unknownParams.add(name); continue }
       for (let k = 0; k < param.lanes.length; k++) {
         const at = s.engineBytes + param.offset + k * 4
@@ -456,14 +470,21 @@ export class VmSystemSim {
     }
     if (fn.values && fn.function === 'Get') {
       const per = Math.max(1, outs.length), len = Math.floor(fn.values.length / per)
+      const isInt = /Array(Int32|Bool)$/i.test(fn.dataInterface)
       for (let i = 0; i < count; i++) {
         const idx = Math.min(Math.max(insI[0]?.[i] ?? 0, 0), Math.max(0, len - 1))
-        for (let c = 0; c < outs.length; c++) outs[c].f[i] = fn.values[idx * per + c] ?? 0
+        for (let c = 0; c < outs.length; c++) {
+          const val = fn.values[idx * per + c] ?? 0
+          if (isInt) outs[c].i[i] = Math.trunc(val)
+          else outs[c].f[i] = val
+        }
       }
       return
     }
     if (fn.values && fn.function === 'Length') {
-      const per = 1
+      const per = /Array(Position|Float3|Vector)$/i.test(fn.dataInterface) ? 3
+        : /Array(Color|Float4|Quat|Vector4)$/i.test(fn.dataInterface) ? 4
+        : /Array(Float2|Vector2D)$/i.test(fn.dataInterface) ? 2 : 1
       for (let i = 0; i < count; i++) outs[0].i[i] = Math.floor(fn.values.length / per)
       return
     }

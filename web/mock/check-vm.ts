@@ -23,4 +23,18 @@ const fwd = [...a.values()].map((d) => d && d.read('Position', 0))
 sim.evaluate(3); const b = sim.evaluate(1.0)
 const back = [...b.values()].map((d) => d && d.read('Position', 0))
 console.log('scrub stable:', JSON.stringify(fwd) === JSON.stringify(back))
+
+// Verify Array::Length stride, Array::Get Int32 output, and bounded checkpoints.
+const extFn = (sim as unknown as { external: (fn: unknown, ins: Float32Array[], insI: Int32Array[], outs: { f: Float32Array; i: Int32Array }[], count: number) => void }).external.bind(sim)
+const lenOut = [{ f: new Float32Array(1), i: new Int32Array(1) }]
+extFn({ function: 'Length', owner: 'A', dataInterface: 'NiagaraDataInterfaceArrayPosition', inputs: 0, outputs: 1, values: [1, 2, 3, 4, 5, 6] }, [], [], lenOut, 1)
+if (lenOut[0].i[0] !== 2) throw new Error(`Expected ArrayPosition Length 2, got ${lenOut[0].i[0]}`)
+const intOut = [{ f: new Float32Array(1), i: new Int32Array(1) }]
+extFn({ function: 'Get', owner: 'B', dataInterface: 'NiagaraDataInterfaceArrayInt32', inputs: 1, outputs: 1, values: [7, 42, 99] }, [], [Int32Array.of(1)], intOut, 1)
+if (intOut[0].i[0] !== 42) throw new Error(`Expected ArrayInt32 Get 42, got ${intOut[0].i[0]}`)
+
+sim.evaluate(60)
+const cpSize = (sim as unknown as { checkpoints: Map<number, unknown> }).checkpoints.size
+if (cpSize > 48) throw new Error(`Expected checkpoints <= 48, got ${cpSize}`)
+console.log('array/checkpoint checks passed, checkpoints:', cpSize)
 void sys
