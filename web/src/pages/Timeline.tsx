@@ -443,11 +443,8 @@ export default function Timeline({ params }: PageProps) {
           // Distance and screen-size culling of the map from the camera in use, a few times a second. A finer ratio than
           // the World page's: a cutscene looks at small props, so only what is a few pixels wide drops out.
           const streamer = envStreamerRef.current
-          if (streamer && !warmingRef.current && cullFrame++ % 8 === 0) {
-            const cam = v.activeCamera ?? v.camera
-            cam.getWorldPosition(cullPos)
-            window.deducerCull = streamer.updateCulling(cullPos, 1400, 0.002)
-          }
+          // A seek or cut changes the camera at once: cull from the new one, not the pose of the last pass.
+          const jumped = evalDirty.current || Math.abs(c.time - lastTime) > 0.25
           if (c.playing) {
             c.time += delta * c.speed
             if (c.time >= sequence.end) {
@@ -466,6 +463,11 @@ export default function Timeline({ params }: PageProps) {
           }
           audio.current?.update(c.time, c.playing, c.speed)
           v.activeCamera = c.gameCamera ? p.camera : null
+          if (streamer && !warmingRef.current && (jumped || cullFrame++ % 8 === 0)) {
+            const cam = v.activeCamera ?? v.camera
+            cam.getWorldPosition(cullPos)
+            window.deducerCull = streamer.updateCulling(cullPos, 1400, 0.002, cam)
+          }
           const hasCam = Boolean(p.camera)
           if (stopped || (c.gameCamera && hasCam !== lastCam)) {
             lastCam = hasCam

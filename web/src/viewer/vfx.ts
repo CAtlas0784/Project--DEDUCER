@@ -530,6 +530,7 @@ export class NiagaraVfxGroup {
       if (!em.mesh) continue
       const activeCount = Math.min(em.capacity, sim.activeCount)
       em.mesh.count = activeCount
+      em.mesh.visible = activeCount > 0
 
       const align = em.data.alignment.toLowerCase()
       const facing = em.data.facingMode.toLowerCase()

@@ -30,6 +30,8 @@ export type StreamedNodeRecord = {
   isHlod: boolean
   /** World-space bounding sphere, used for distance / screen-size culling. */
   sphere?: THREE.Sphere
+  /** Hidden by distance / size culling at the last pass; a hidden record needs to come a little closer to show again. */
+  culled?: boolean
 }
 
 export type WorldStreamStats = {
@@ -411,19 +413,26 @@ export class WorldSceneStreamer {
    * sphere covers at least MIN_SCREEN_RATIO of the view (radius / distance), and never past maxDistanceMeters.
    * Small props drop out first, buildings and ground stay — this is what keeps tens of thousands of meshes fast.
    */
-  updateCulling(cameraPos: THREE.Vector3, maxDistanceMeters = 1400, minScreenRatio = MIN_SCREEN_RATIO) {
+  updateCulling(cameraPos: THREE.Vector3, maxDistanceMeters = 1400, minScreenRatio = MIN_SCREEN_RATIO, camera?: THREE.Camera) {
+    // A narrow lens makes the same object cover more of the picture: scale the size test by the zoom relative to a
+    // 40 degree camera, never below 1 so a wide lens hides no more than before.
+    const proj = camera && (camera as THREE.PerspectiveCamera).isPerspectiveCamera ? camera.projectionMatrix.elements : null
+    const zoom = proj ? Math.max(1, Math.max(Math.abs(proj[0]), Math.abs(proj[5])) / 2.747) : 1
     let shown = 0, hidden = 0
     for (const [, rec] of this.nodeRecords) {
       if (rec.isHlod) continue
       const sp = rec.sphere
       let visible: boolean
+      // Hysteresis: a record that is shown stays up to 10% past the limits, one that is hidden returns 10% inside them.
+      const slack = rec.culled ? 0.9 : 1.1
       if (sp) {
         const d = Math.max(0, sp.center.distanceTo(cameraPos) - sp.radius)
-        visible = rec.layer === 'terrain' ? d <= maxDistanceMeters * 2 : d <= maxDistanceMeters && sp.radius >= d * minScreenRatio
+        visible = rec.layer === 'terrain' ? d <= maxDistanceMeters * 2 * slack : d <= maxDistanceMeters * slack && sp.radius * zoom * slack >= d * minScreenRatio
       } else {
         const p = rec.node.position
-        visible = Math.hypot(p[0] - cameraPos.x, p[1] - cameraPos.y, p[2] - cameraPos.z) <= maxDistanceMeters
+        visible = Math.hypot(p[0] - cameraPos.x, p[1] - cameraPos.y, p[2] - cameraPos.z) <= maxDistanceMeters * slack
       }
+      rec.culled = !visible
       const on = rec.object.userData.userHidden !== true && rec.object.userData.levelOff !== true && visible
       rec.object.visible = on
       if (visible) shown++

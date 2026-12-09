@@ -281,7 +281,7 @@ export class Viewport {
       this.bloomPass.strength = this.bloomEnabled ? this.bloomStrength : shotBloom * shotBloomScale
       this.bloomPass.radius = this.bloomEnabled ? this.bloomRadius : 0.45
       this.bloomPass.threshold = this.bloomEnabled ? this.bloomThreshold : 1.5 / this.renderer.toneMappingExposure
-      this.gradePass.enabled = Boolean(post)
+      this.gradePass.enabled = Boolean(post) && post!.vignette > 0 // the pass is an identity at vignette 0
       // A graded map's picture goes to the screen Unreal's way instead of three.js's.
       const grade = camera.userData.grade as Grade | null | undefined
       this.outputPass!.enabled = !grade
