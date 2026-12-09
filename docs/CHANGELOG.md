@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.14 (2026-12-10) — Open-world cutscene placement
+
+_Where an open-world cutscene is played (stage centre), and which cells and terrain are streamed around it._
+- **Stage anchored on the actors' world positions (`SequenceEnvironmentResolver.cs`, `sequence.ts`, `Timeline.tsx`)**: the centre was the middle of the box around every transform key of 491 samples, so actors keyed near 0 (relative to an anchor actor) and one far outlier put it in the air and streamed the terrain above the characters (Chapter800 Cut002_H on `SP_OW_Main`). Each actor's keys are now composed with its attach chain (a shot's MoveActor attaches to a main-sequence anchor holding the real position), the centre is the anchor/actor median with far outliers dropped, an all-origin result is ignored (map focus is used), and the viewer looks attach targets up in the parent sequences. `cameraFocus` (stage incl. height) drives cell streaming. Resolver cache `seqenv-v4`.
+- Not verified against the game: no screenshot was taken. Stage centres now (m): Chapter800 Cut002_H 883,346,282 (was 442,176,144); Chapter001 Cut011 1662,321,364; Chapter000 Cut020_H (Dun_Airship_P) 0,0,0 so the map's own focus is used.
+
 ## 0.7.13 (2026-12-09) — Particle ash and Mind Palace ghost shaders
 
 _Cooked SM6 shader fixes for `M_FX_Ash` airborne dust, Mind Palace `M_Scene_MindGhost` / `MI_RMFMP_CombineTex` surfaces, and investigation notes on the Cut014 Shot019a eye effects._

@@ -123,7 +123,13 @@ type Actor = {
 }
 type ActorSpec = { actor: Actor; key: string; modelPath: string; assemble: boolean; interval: [number, number] }
 type PoolEntry = { all: Character[]; free: Character[] }
-export type Level = { sequence: Sequence; actors: Map<string, Actor>; cuts: Section[]; shots: { section: Section; level: Level | null }[]; group: THREE.Group }
+export type Level = { sequence: Sequence; actors: Map<string, Actor>; cuts: Section[]; shots: { section: Section; level: Level | null }[]; group: THREE.Group; up: Level | null }
+
+/** An attach target is looked up in the sequence itself, then in the sequences above it: a shot's `MoveActor` attaches to the main sequence's anchor actor. */
+function findActor(level: Level, id: string): Actor | undefined {
+  for (let l: Level | null = level; l; l = l.up) { const a = l.actors.get(id); if (a) return a }
+  return undefined
+}
 export type Missing = { path: string; reason: string; status?: string | null; container?: string | null; detail?: string | null }
 
 function createLimiter(limit: number, signal?: AbortSignal) {
@@ -251,9 +257,9 @@ export class SequencePlayer {
     const clipPaths = new Set<string>()
     const shotJobs: Promise<void>[] = []
 
-    const walk = (seq: Sequence, parent: THREE.Group, open: Set<string>, range: [number, number], scaleA: number, offsetB: number): Level => {
+    const walk = (seq: Sequence, parent: THREE.Group, up: Level | null, open: Set<string>, range: [number, number], scaleA: number, offsetB: number): Level => {
       for (const m of seq.missing ?? []) this.miss(m.path, m.reason, m.status, m.container, m.detail)
-      const level: Level = { sequence: seq, actors: new Map(), cuts: [], shots: [], group: new THREE.Group() }
+      const level: Level = { sequence: seq, actors: new Map(), cuts: [], shots: [], group: new THREE.Group(), up }
       parent.add(level.group)
       for (const binding of seq.bindings) {
         const actor: Actor = {
@@ -313,7 +319,7 @@ export class SequencePlayer {
                   const childSeq = await get<Sequence>('sequence', { path: section.sequence }, this.signal)
                   const childA = scaleA / rate
                   const childB = scaleA * (section.start - (childSeq.start + (section.startOffset ?? 0)) / rate) + offsetB
-                  shot.level = walk(childSeq, level.group, new Set([...open, section.sequence!]), [cs, ce], childA, childB)
+                  shot.level = walk(childSeq, level.group, level, new Set([...open, section.sequence!]), [cs, ce], childA, childB)
                 } catch (error) {
                   if (!this.signal.aborted) this.miss(section.sequence!, error instanceof Error ? error.message : 'notFound')
                 }
@@ -365,7 +371,7 @@ export class SequencePlayer {
       return level
     }
 
-    this.root = walk(sequence, this.group, new Set([sequence.path]), [-Infinity, Infinity], 1, 0)
+    this.root = walk(sequence, this.group, null, new Set([sequence.path]), [-Infinity, Infinity], 1, 0)
     for (let i = 0; i < shotJobs.length; i++) await shotJobs[i]
     this.signal.throwIfAborted()
 
@@ -733,7 +739,7 @@ export class SequencePlayer {
       return
     }
     const attach = at(actor.attach, time)
-    const attachTarget = attach?.binding ? level.actors.get(attach.binding) : undefined
+    const attachTarget = attach?.binding ? findActor(level, attach.binding) : undefined
     const parentTarget = attachTarget ?? (actor.binding.parent ? level.actors.get(actor.binding.parent) : undefined)
     const parent = parentTarget?.object || level.group
     if (object.parent !== parent && parent !== object) parent.add(object)

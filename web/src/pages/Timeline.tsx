@@ -252,7 +252,8 @@ export default function Timeline({ params }: PageProps) {
     streamer.layers.other.visible = envLayers.other
     if (envLoadedMapRef.current !== effectiveEnvMap) {
       envLoadedMapRef.current = effectiveEnvMap
-      const center = envInfo?.stageBounds?.center ?? envInfo?.cameraFocus
+      // cameraFocus is the stage (the shots' anchor, or the median of the actors), or the map's own focus when the stage is unknown.
+      const center = envInfo?.cameraFocus ?? envInfo?.stageBounds?.center
       const stageCenter: [number, number, number] | null = center && center.length >= 3 ? [center[0], center[1], center[2]] : null
       void streamer.loadMap(effectiveEnvMap, {
         stageCenter,

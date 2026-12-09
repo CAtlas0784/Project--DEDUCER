@@ -1,3 +1,4 @@
+using System.Numerics;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using static Deducer.Media.SequenceJson;
@@ -223,7 +224,11 @@ public sealed class SequenceEnvironmentResolver(
                    ?? candidates.FirstOrDefault();
 
         var selectedCells = new List<string>();
-        double[]? cameraFocus = bounds?.Center;
+        // A centre at the origin says nothing (actors keyed in a frame nothing places): the map's own focus is used then.
+        var stage = bounds is { } sb && Math.Abs(sb.Center[0]) + Math.Abs(sb.Center[1]) + Math.Abs(sb.Center[2]) > 1.0 ? bounds : null;
+        double[]? cameraFocus = stage?.Center;
+        if (stage != null) provenance.Add($"Stage at ({stage.Center[0]:0}, {stage.Center[1]:0}, {stage.Center[2]:0}) m from {stage.SampleCount} samples, radius {stage.Radius:0} m.");
+        else if (bounds != null) provenance.Add("Stage position unknown: the sequence's actors are keyed at the origin of frames it does not place.");
 
         if (primary != null)
         {
@@ -234,10 +239,10 @@ public sealed class SequenceEnvironmentResolver(
                 {
                     var readableCells = overview.Cells.Where(c => !c.IsHlod && !string.IsNullOrEmpty(c.PackagePath));
                     IEnumerable<WorldStreamingCellInfo> ranked = readableCells;
-                    if (bounds != null)
+                    if (stage != null)
                     {
-                        var cx = bounds.Center[0];
-                        var cz = bounds.Center[2];
+                        var cx = stage.Center[0];
+                        var cz = stage.Center[2];
                         ranked = readableCells.OrderBy(c =>
                         {
                             var dx = (c.Center.Length > 0 ? c.Center[0] : 0) - cx;
@@ -398,78 +403,166 @@ public sealed class SequenceEnvironmentResolver(
         }
     }
 
+    /// <summary>A sequence and the ones above it: an attach target is looked up here, then upwards (a shot's MoveActor attaches to the main sequence's anchor).</summary>
+    private sealed class StageScope(SequenceInfo seq, StageScope? up)
+    {
+        public readonly SequenceInfo Seq = seq;
+        public readonly StageScope? Up = up;
+        public readonly Dictionary<string, SequenceBinding> Bindings = seq.Bindings.GroupBy(b => b.Id).ToDictionary(g => g.Key, g => g.First());
+    }
+
+    /// <summary>Where an actor is in the world, in viewer space (metres, y up).</summary>
+    private readonly record struct StagePose(Vector3 Position, Quaternion Rotation)
+    {
+        public static readonly StagePose Identity = new(Vector3.Zero, Quaternion.Identity);
+        public StagePose Then(StagePose local) => new(Position + Vector3.Transform(local.Position, Rotation), Quaternion.Multiply(Rotation, local.Rotation));
+    }
+
+    /// <summary>The poses a binding's transform tracks key, relative to what it is attached to.</summary>
+    private static IEnumerable<StagePose> LocalPoses(SequenceInfo seq, string id)
+    {
+        foreach (var track in seq.Tracks.Where(t => t.Type == "transform" && t.Binding == id))
+            foreach (var sec in track.Sections)
+            {
+                if (sec.Channels == null) continue;
+                var hasQuat = sec.Channels.ContainsKey("qw");
+                var tx = sec.Channels.GetValueOrDefault("tx");
+                var ty = sec.Channels.GetValueOrDefault("ty");
+                var tz = sec.Channels.GetValueOrDefault("tz");
+                if (tx == null && ty == null && tz == null) continue;
+                static double Val(List<SequenceKey>? k, int i) => k is { Count: > 0 } ? k[Math.Min(i, k.Count - 1)].V : 0;
+                var len = Math.Max(tx?.Count ?? 0, Math.Max(ty?.Count ?? 0, tz?.Count ?? 0));
+                for (var i = 0; i < len; i++)
+                {
+                    var vx = Val(tx, i); var vy = Val(ty, i); var vz = Val(tz, i);
+                    // Baked tracks are already metres in viewer space; raw ones are Unreal centimetres.
+                    var p = hasQuat ? new Vector3((float)vx, (float)vy, (float)vz) : new Vector3((float)(vx / 100.0), (float)(vz / 100.0), (float)(vy / 100.0));
+                    var q = hasQuat
+                        ? new Quaternion((float)Val(sec.Channels.GetValueOrDefault("qx"), i), (float)Val(sec.Channels.GetValueOrDefault("qy"), i), (float)Val(sec.Channels.GetValueOrDefault("qz"), i), (float)Val(sec.Channels.GetValueOrDefault("qw"), i))
+                        : Quaternion.Identity;
+                    if (!float.IsFinite(p.X + p.Y + p.Z) || Math.Abs(p.X) > 100_000 || Math.Abs(p.Y) > 100_000 || Math.Abs(p.Z) > 100_000) continue;
+                    var len2 = q.Length();
+                    yield return new StagePose(p, len2 > 1e-6f && float.IsFinite(len2) ? Quaternion.Normalize(q) : Quaternion.Identity);
+                }
+            }
+    }
+
+    /// <summary>
+    /// What a binding is attached to, as a pose: its attach track's target, else the actor owning the component. The target is
+    /// taken at its first key. Looked up in the binding's own sequence and then the ones above it. Null when the target is not
+    /// among the bindings (a revolver attached to a hand component): then the actor's place is unknown.
+    /// </summary>
+    private static StagePose? ParentPose(StageScope scope, string id, int depth = 0)
+    {
+        if (depth > 8) return null;
+        var owner = scope;
+        while (owner != null && !owner.Bindings.ContainsKey(id)) owner = owner.Up;
+        if (owner == null) return null;
+        var target = owner.Seq.Tracks.Where(t => t.Type == "attach" && t.Binding == id).SelectMany(t => t.Sections).Select(s => s.Binding).FirstOrDefault(b => !string.IsNullOrEmpty(b))
+            ?? owner.Bindings[id].Parent;
+        if (string.IsNullOrEmpty(target)) return StagePose.Identity;
+        if (target == id) return null;
+        var holder = owner;
+        while (holder != null && !holder.Bindings.ContainsKey(target)) holder = holder.Up;
+        if (holder == null || ParentPose(holder, target, depth + 1) is not { } above) return null;
+        var local = LocalPoses(holder.Seq, target).Cast<StagePose?>().FirstOrDefault() ?? StagePose.Identity;
+        return above.Then(local);
+    }
+
+    /// <summary>
+    /// Where the cutscene is played, in the world's coordinates. A sequence's transforms are relative to what the actor
+    /// is attached to: in the open-world cutscenes every shot's MoveActor attaches to a spawnable anchor actor of the main
+    /// sequence that holds the stage's real world position, so raw keys (a few metres) say nothing about where the stage is.
+    /// Every actor's keys are composed with its attach chain, then the centre is the median of the actors' positions with
+    /// the far ones dropped (a map-local light or an effect left at the origin), not the middle of the box around every key.
+    /// </summary>
     private static SequenceStageBounds? ComputeStageBounds(SequenceInfo? seq, Func<string, SequenceInfo?>? readSequence)
     {
         if (seq == null) return null;
-        double minX = double.PositiveInfinity, minY = double.PositiveInfinity, minZ = double.PositiveInfinity;
-        double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity, maxZ = double.NegativeInfinity;
-        var count = 0;
+        // Per actor: the median of its world positions (what it stands for) and all of them.
+        var actors = new List<(Vector3 Rep, List<Vector3> Samples)>();
+        // Actors of a sequence above that a shot attaches to: the stage anchors.
+        var anchors = new Dictionary<(StageScope Holder, string Id), Vector3>();
 
-        void CollectFrom(SequenceInfo s)
+        void Collect(StageScope scope)
         {
-            foreach (var track in s.Tracks.Where(t => t.Type == "transform"))
+            foreach (var target in scope.Seq.Tracks.Where(t => t.Type == "attach").SelectMany(t => t.Sections).Select(s => s.Binding).Where(b => !string.IsNullOrEmpty(b)).Distinct())
             {
-                foreach (var sec in track.Sections)
-                {
-                    if (sec.Channels == null) continue;
-                    var hasQuat = sec.Channels.ContainsKey("qw");
-                    var tx = sec.Channels.GetValueOrDefault("tx");
-                    var ty = sec.Channels.GetValueOrDefault("ty");
-                    var tz = sec.Channels.GetValueOrDefault("tz");
-                    if (tx == null && ty == null && tz == null) continue;
-
-                    var len = Math.Max(tx?.Count ?? 0, Math.Max(ty?.Count ?? 0, tz?.Count ?? 0));
-                    for (var i = 0; i < len; i++)
-                    {
-                        var vx = tx != null && tx.Count > 0 ? tx[Math.Min(i, tx.Count - 1)].V : 0;
-                        var vy = ty != null && ty.Count > 0 ? ty[Math.Min(i, ty.Count - 1)].V : 0;
-                        var vz = tz != null && tz.Count > 0 ? tz[Math.Min(i, tz.Count - 1)].V : 0;
-                        var x = hasQuat ? vx : vx / 100.0;
-                        var y = hasQuat ? vy : vz / 100.0;
-                        var z = hasQuat ? vz : vy / 100.0;
-                        if (!double.IsFinite(x) || !double.IsFinite(y) || !double.IsFinite(z)) continue;
-                        if (Math.Abs(x) > 100_000 || Math.Abs(y) > 100_000 || Math.Abs(z) > 100_000) continue;
-                        minX = Math.Min(minX, x); maxX = Math.Max(maxX, x);
-                        minY = Math.Min(minY, y); maxY = Math.Max(maxY, y);
-                        minZ = Math.Min(minZ, z); maxZ = Math.Max(maxZ, z);
-                        count++;
-                    }
-                }
+                var holder = scope.Up;
+                while (holder != null && !holder.Bindings.ContainsKey(target!)) holder = holder.Up;
+                if (holder == null || anchors.ContainsKey((holder, target!)) || ParentPose(holder, target!) is not { } above) continue;
+                var local = LocalPoses(holder.Seq, target!).Cast<StagePose?>().FirstOrDefault() ?? StagePose.Identity;
+                anchors[(holder, target!)] = above.Then(local).Position;
+            }
+            foreach (var b in scope.Seq.Bindings)
+            {
+                if (!string.IsNullOrEmpty(b.Parent)) continue;
+                if (ParentPose(scope, b.Id) is not { } parent) continue;
+                var world = LocalPoses(scope.Seq, b.Id).Select(l => parent.Then(l).Position).ToList();
+                if (world.Count == 0) continue;
+                actors.Add((new Vector3(Median(world.Select(w => w.X)), Median(world.Select(w => w.Y)), Median(world.Select(w => w.Z))), world));
             }
         }
 
-        void WalkBounds(SequenceInfo cur, int depth)
+        void Walk(StageScope scope, int depth)
         {
-            CollectFrom(cur);
+            Collect(scope);
             if (depth >= 2 || readSequence == null) return;
-            var shotPaths = cur.Tracks
+            var shotPaths = scope.Seq.Tracks
                 .Where(t => t.Type == "shot")
                 .SelectMany(t => t.Sections)
                 .Select(s => s.Sequence)
                 .Where(s => !string.IsNullOrWhiteSpace(s))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
-                .Take(6);
+                .ToList();
+            // Spread over the whole cutscene, not its first shots.
+            if (shotPaths.Count > 8) shotPaths = Enumerable.Range(0, 8).Select(i => shotPaths[i * (shotPaths.Count - 1) / 7]).Distinct().ToList();
             foreach (var sp in shotPaths)
             {
                 try
                 {
-                    var child = readSequence(sp!);
-                    if (child != null) WalkBounds(child, depth + 1);
+                    if (readSequence(sp!) is { } child) Walk(new StageScope(child, scope), depth + 1);
                 }
                 catch { }
             }
         }
 
-        WalkBounds(seq, 0);
+        Walk(new StageScope(seq, null), 0);
+        if (actors.Count == 0 && anchors.Count == 0) return null;
+        // An actor keyed at the origin of its frame with nothing to say where that frame is (a placeholder the level places)
+        // is no evidence of the stage; the real stage is hardly the world origin when others stand elsewhere.
+        var placed = actors.Where(a => a.Rep.Length() > 1f).ToList();
+        if (placed.Count > 0) actors = placed;
 
-        if (count == 0) return null;
-        var cx = (minX + maxX) * 0.5;
-        var cy = (minY + maxY) * 0.5;
-        var cz = (minZ + maxZ) * 0.5;
-        var dx = maxX - minX;
-        var dy = maxY - minY;
-        var dz = maxZ - minZ;
-        var radius = Math.Sqrt(dx * dx + dy * dy + dz * dz) * 0.5;
-        return new SequenceStageBounds([minX, minY, minZ], [maxX, maxY, maxZ], [cx, cy, cz], radius, count);
+        Vector3 center;
+        float limit;
+        List<(Vector3 Rep, List<Vector3> Samples)> kept;
+        if (anchors.Count > 0)
+        {
+            // The shots' frames start at the anchor; what stands within a few dozen metres of it is the stage.
+            var points = anchors.Values.ToList();
+            center = new Vector3(Median(points.Select(a => a.X)), Median(points.Select(a => a.Y)), Median(points.Select(a => a.Z)));
+            limit = 150f;
+            kept = actors;
+        }
+        else
+        {
+            var mid = new Vector3(Median(actors.Select(a => a.Rep.X)), Median(actors.Select(a => a.Rep.Y)), Median(actors.Select(a => a.Rep.Z)));
+            var spread = Median(actors.Select(a => Vector3.Distance(a.Rep, mid)));
+            limit = Math.Max(4 * spread, 150f);
+            kept = actors.Where(a => Vector3.Distance(a.Rep, mid) <= limit).ToList();
+            center = new Vector3(Median(kept.Select(a => a.Rep.X)), Median(kept.Select(a => a.Rep.Y)), Median(kept.Select(a => a.Rep.Z)));
+        }
+        var samples = kept.SelectMany(a => a.Samples).Where(p => Vector3.Distance(p, center) <= limit).ToList();
+        if (samples.Count == 0) samples = [center];
+        var min = new Vector3(samples.Min(p => p.X), samples.Min(p => p.Y), samples.Min(p => p.Z));
+        var max = new Vector3(samples.Max(p => p.X), samples.Max(p => p.Y), samples.Max(p => p.Z));
+        return new SequenceStageBounds([min.X, min.Y, min.Z], [max.X, max.Y, max.Z], [center.X, center.Y, center.Z], Vector3.Distance(min, max) * 0.5, samples.Count);
+    }
+
+    private static float Median(IEnumerable<float> values)
+    {
+        var v = values.Order().ToArray();
+        return v.Length == 0 ? 0 : v.Length % 2 == 1 ? v[v.Length / 2] : (v[v.Length / 2 - 1] + v[v.Length / 2]) * 0.5f;
     }
 }

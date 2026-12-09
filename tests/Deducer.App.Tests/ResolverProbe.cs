@@ -35,13 +35,13 @@ public class ResolverProbe
         var reader = new SequenceReader(new Src(pkgs));
         var resolver = new SequenceEnvironmentResolver(pkgs, new WorldSceneReader(pkgs, new MaterialReader(pkgs)), () => maps, p => { try { return reader.Read(p); } catch { return null; } });
         var sb = new StringBuilder();
-        foreach (var seq in lib.Files.Keys.Where(k => k.EndsWith(".uasset", StringComparison.OrdinalIgnoreCase) && new[] { "Chapter800_Act032_Sec001_Cut006_MAINSEQ", "Chapter001_Act001_Sec002_Cut019_MAINSEQ", "Chapter001_Act001_Sec002_Cut030_MAINSEQ", "Chapter000_Act001_Sec001_Cut020_H_MAINSEQ" }.Any(n => k.Contains(n, StringComparison.OrdinalIgnoreCase))).Order())
+        foreach (var seq in lib.Files.Keys.Where(k => k.EndsWith(".uasset", StringComparison.OrdinalIgnoreCase) && new[] { "Chapter800_Act032_Sec001_Cut002_H_MAINSEQ", "Chapter001_Act001_Sec001_Cut011_MAINSEQ", "Chapter000_Act001_Sec001_Cut020_H_MAINSEQ" }.Any(n => k.Contains(n, StringComparison.OrdinalIgnoreCase))).Order())
         {
             var t0 = Environment.TickCount64;
             try
             {
                 var info = resolver.Resolve(seq, reader.Read(seq));
-                sb.AppendLine($"{Path.GetFileNameWithoutExtension(seq)} | {info.ResolutionStatus} | {info.PrimaryMapName} via {info.Method} | {Environment.TickCount64 - t0}ms | cands: {string.Join(", ", info.CandidateMaps.Select(c => c.Name + ":" + c.Source))}");
+                sb.AppendLine($"{Path.GetFileNameWithoutExtension(seq)} | {info.ResolutionStatus} | {info.PrimaryMapName} via {info.Method} | {Environment.TickCount64 - t0}ms | stage {(info.StageBounds is { } stage ? string.Join(",", stage.Center.Select(v => Math.Round(v))) + " n=" + stage.SampleCount : "none")} | cands: {string.Join(", ", info.CandidateMaps.Select(c => c.Name + ":" + c.Source))}");
             }
             catch (Exception e) { sb.AppendLine($"{Path.GetFileNameWithoutExtension(seq)} | ERROR {e.Message}"); }
             File.WriteAllText(outFile, sb.ToString());

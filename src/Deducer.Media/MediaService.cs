@@ -397,7 +397,7 @@ public sealed class MediaService
         // Walking the child sequences takes 10-60 s, so the answer is kept on disk (keyed to the game build like the rest).
         // A run that could not read the sequence is not kept: a later call may succeed.
         if (seq == null) return WithGate(_envGate, () => SeqEnvResolver.Resolve(canon, seq));
-        return System.Text.Json.JsonSerializer.Deserialize<SequenceEnvironmentInfo>(_cache.GetOrAdd("seqenv-v1", canon,
+        return System.Text.Json.JsonSerializer.Deserialize<SequenceEnvironmentInfo>(_cache.GetOrAdd("seqenv-v4", canon,
             () => WithGate(_envGate, () => System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(SeqEnvResolver.Resolve(canon, seq), Container.Json))), Container.Json)!;
     }
 
