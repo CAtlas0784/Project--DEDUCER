@@ -52,6 +52,9 @@ public sealed record CharacterShaderParams(
 /// </summary>
 public sealed record SheenParams(string? Matcap, float MatcapLight, float MatcapShade, float[]? RimColor, float RimStrength, float RimWidth, float RimSmooth, bool Metal = false);
 
+/// <summary>M_FX_Ash particles: R is smoke thickness, G is dissolve ramp, ColorBright/ColorDark interpolate via R.</summary>
+public sealed record AshParams(float[] ColorDark, float[] ColorBright, string[]? DynamicParameterNames = null);
+
 public sealed record MaterialInfo(string Name, string? BaseColor, string? Normal, string? Orm, string? OrmLayout, string? Emissive,
     string? Opacity, float[] Color, float Metallic, float Roughness, string Blend, float AlphaCutoff, bool DoubleSided,
     string ShadingModel = "defaultLit",
@@ -68,7 +71,8 @@ public sealed record MaterialInfo(string Name, string? BaseColor, string? Normal
     CharacterShaderParams? CharacterShader = null,
     /// <summary>Fake cloud / light cards (MIT_Fake_Cloud…): fully faded out when the camera is this close, in metres.</summary>
     float? CameraFadeDistance = null,
-    SheenParams? Sheen = null);
+    SheenParams? Sheen = null,
+    AshParams? Ash = null);
 
 public sealed record MeshSection(int Material, int First, int Count);
 

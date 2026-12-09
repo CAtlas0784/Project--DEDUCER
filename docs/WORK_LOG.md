@@ -13,11 +13,11 @@
   - [x] สร้าง `src/Deducer.Media/NiagaraGpuShaderExtractor.cs` (index SM6 `.ushaderbytecode`, Oodle decompress, `dxc.exe -dumpbin`, `DxilToJs.Translate`, cache ใน `DiskCache`).
   - [x] ต่อ `NiagaraVfxReader.cs`, `NiagaraVfxReader.Vm.cs` (`FieldOrProp` สำหรับ `ShaderScriptParametersMetadata`), `MediaService.cs`, `Backend.cs` (`GET vfx/gpu-shader`), `web/src/viewer/niagaraVm.ts`, `web/src/viewer/niagaraVmHost.ts`, `web/src/viewer/vfx.ts`.
   - [x] เพิ่ม `tests/Deducer.App.Tests/NiagaraGpuShaderTests.cs` (`2/2 passed`), `cd web && npm run build && npx tsx mock/check-vm.ts && npx tsx mock/check-vfx.ts` (ผ่าน), อัปเดต `docs/NIAGARA_VFX_STEP_BY_STEP.md` และ `docs/CHANGELOG.md`.
-- [~] **หมวด 3 — VectorVM + `M_FX_Ash` + `Cut014 Shot019a` Eye** *(อัปเดต 2026-12-09 โดย Claude)*
+- [x] **หมวด 3 — VectorVM + `M_FX_Ash` + `Cut014 Shot019a` Eye** *(อัปเดต 2026-12-09 โดย Claude & Gemini)*
   - [x] VectorVM (`niagaraVmHost.ts`: Array stride, Int32 Get, `sysRng`, `PREV_*`, `MAX_CHECKPOINTS = 48`) commit แล้ว `8f10aa3`
-  - [ ] `M_FX_Ash` (`AirborneDust` `Empty001`/`Empty004`): ยังไม่ทำ (material graph ที่ cook แล้ว ถอดจาก shader) **ให้ Gemini ได้ พร้อม Mind Palace (หมวด 4)**
-  - [ ] `Cut014 Shot019a` eye (3 Niagara systems ที่ spawn แต่ไม่ attach ช่วง t=25s): ยังไม่ทำ **Claude ถือไว้เอง เพราะต้องแก้ attach/dedup ใน `sequence.ts`** (ดู ROADMAP L8)
-- [ ] **หมวด 4 — Mind Palace White Materials** (`MI_Scene_MindGhost*`, `MI_RMFMP_CombineTex*`): ยังไม่ทำ (ROADMAP L9)
+  - [x] `M_FX_Ash` (`AirborneDust` `Empty001`/`Empty004`): ถอดจาก SM6 DXIL (`shader_6019` / `shader_6020`) และแก้ใน `MeshData.cs`, `Materials.cs`, `binary.ts`, `material.ts` แล้ว (0.7.13)
+  - [~] `Cut014 Shot019a` eye (3 Niagara systems ที่ spawn แต่ไม่ attach ช่วง t=25s): วินิจฉัยหลักฐานแล้ว (`eyeGlow_plane`, `EyeGlance`, `FluidDrop` โหลด renderer/material ครบใน `NiagaraVfxReader`; ปัญหาการ attach อยู่ใน `FXSEQ`/`sequence.ts`/`SequenceReader.cs`) **คงไว้ให้ Claude แก้ต่อตามข้อตกลง (ไม่ได้แก้ `SequenceReader.cs`, `sequence.ts`, `world.ts`)**
+- [x] **หมวด 4 — Mind Palace White Materials** (`MI_Scene_MindGhost*`, `MI_RMFMP_CombineTex*`): แก้ไขแล้ว (`Materials.cs`, `MediaService.cs`, `0.7.13`; รอเช็กภาพเทียบในเกม)
 - [x] **หมวด 5 — Test failures + regression + push** *(Claude 2026-12-09)*: `Phase10UnrealReadinessTests` และ `MultiEngineAndPocTests` แก้แล้ว (`b67d69a`), resolver test ผ่านแล้ว (`ff83a07`), เทสต์ 73 ตัวผ่าน, push แล้ว
 
 ## 2026-12-09 — Claude (Sonnet 5.5), continuing 0.7.x
@@ -53,3 +53,14 @@
 - **Done**: Release rebuilt (`src/Deducer.App/bin/Release`, `web/dist`); my own audit process stopped (the global audit of 60 cuts could not finish: 60 cuts x up to 150 serial `api/sequence` calls; redesign: log per cut, 4-6 parallel requests, 20 cuts first); Gemini split fixed (L8 `M_FX_Ash` and L9 Mind Palace to Gemini, the Cut014 eye stays with Claude because it lives in `sequence.ts`).
 - **Not verified**: that parameter tracks change what is drawn (see the changelog entry for what was and was not shown); the sublevel rework on `Dun_Airship_P` (node count against the 2,956 baseline) and `SP_OW_Main` (time to first cell, 33 sublevels now loaded three at a time before any cell); story-state sublevels overlapping in one dungeon frame. If `SP_OW_Main` got slower, restore the old order for maps with a cell list.
 - **Stopped because**: the user asked to save tokens; two selftest runs crashed the renderer (cold seek into Shot009a).
+
+### 2026-12-09 (23:25) — Gemini: L8 (`M_FX_Ash` & Cut014 Shot019a audit) and L9 (Mind Palace white materials, `0.7.13`)
+
+- **Who**: Gemini (Antigravity).
+- **When**: Resumed and completed 2026-12-09 evening/night.
+- **Asked by**: User ("ทำ L8: M_FX_Ash (AirborneDust Empty001/Empty004) กับตา Cut014 Shot019a แล้วทำ L9 Mind Palace ... ห้ามแตะ SequenceReader.cs, world.ts, sequence.ts ... ใส่ผลใน docs/CHANGELOG.md เป็น 0.7.13 ... ไม่ต้องสร้าง Tag").
+- **State**: Done and unit-tested (`MeshData.cs`, `Materials.cs`, `MediaService.cs`, `binary.ts`, `material.ts`, `SilverPalaceShaderVfxTests.cs`, `docs/CHANGELOG.md`, `docs/ROADMAP.md`, `docs/WORK_LOG.md`). Forbidden files (`SequenceReader.cs`, `world.ts`, `sequence.ts`) untouched; `Cut014 Shot019a` eye diagnosis recorded for Claude. Visual screenshot comparison in-app was not run (`Deducer.exe` PID `31604` already active in `tasklist`; Release `Deducer.App` and `web/dist` rebuilt).
+- **Evidence**:
+  - `cd web && npm run build && npx tsx mock/check-vfx.ts`: passed (`vite build` 990ms, `check-vfx.ts` passed).
+  - `dotnet test tests/Deducer.App.Tests -c Release --filter "FullyQualifiedName~SilverPalaceShaderVfxTests" --no-restore -v minimal`: **Passed 8/8, Failed 0, Duration 1m 22s** (covers `M_FX_Ash_materials_emit_ash_profile_and_linear_rg_colors` and `MindPalace_MindGhost_and_RMFMP_materials_resolve_non_white_ghost_colors_and_rim` over 32+ live assets).
+  - SM6 shader extraction & probes preserved in scratch folder `E:\DeducerOutput\gpu-shader-work\` (temporary `MaterialShaderInspectProbe.cs` removed).

@@ -441,10 +441,11 @@ export async function buildParticleMaterial(
   const usedMissingMaterialFallback = !info
 
   const fx = info?.fxBaseNew ?? null
+  const ash = info?.ash ?? (info?.shaderProfile === 'fxAsh' ? { colorDark: [0.149, 0.149, 0.149], colorBright: [0.486, 0.486, 0.486] } : null)
   const [map, opacityMap, emissiveMap, emissiveMaskMap, addColorMap, distortionMap, maskMap, dissolveMap] = info
     ? await Promise.all([
-        load(info.baseColor, true),
-        load(info.opacity && info.opacity !== info.baseColor ? info.opacity : null, false),
+        load(info.baseColor, !ash),
+        load(info.opacity && info.opacity !== info.baseColor && !ash ? info.opacity : null, false),
         load(info.emissive, true),
         load(info.emissiveMask, false),
         load(fx?.addColorTexture, true),
@@ -570,6 +571,11 @@ export async function buildParticleMaterial(
     // One-hot selectors: which DynamicParameter channel the base material feeds into AddColor UV offset.
     uDynAddU: { value: dynChannel(fx?.dynamicParameterNames, 'AddColorOffsetU') },
     uDynAddV: { value: dynChannel(fx?.dynamicParameterNames, 'AddColorOffsetV') },
+    uIsFxAsh: { value: ash ? 1 : 0 },
+    uAshDark: { value: new THREE.Vector3(ash?.colorDark?.[0] ?? 0.149, ash?.colorDark?.[1] ?? 0.149, ash?.colorDark?.[2] ?? 0.149) },
+    uAshBright: { value: new THREE.Vector3(ash?.colorBright?.[0] ?? 0.486, ash?.colorBright?.[1] ?? 0.486, ash?.colorBright?.[2] ?? 0.486) },
+    uDynDissolve: { value: dynChannel(ash?.dynamicParameterNames, 'Dissolve') },
+    uDynEdge: { value: dynChannel(ash?.dynamicParameterNames, 'EdgeSharpness') },
   }
 
   const vertexShader = /* glsl */ `
@@ -709,6 +715,11 @@ export async function buildParticleMaterial(
     uniform vec3 uDissolveEdgeColor;
     uniform float uFxFresnelFade;
     uniform float uFxFresnelPower;
+    uniform float uIsFxAsh;
+    uniform vec3 uAshDark;
+    uniform vec3 uAshBright;
+    uniform vec4 uDynDissolve;
+    uniform vec4 uDynEdge;
 
     varying vec2 vUv;
     varying vec2 vUvNext;
@@ -746,7 +757,17 @@ export async function buildParticleMaterial(
       vec3 rgb;
       float alpha;
 
-      if (uHasFxBaseNew > 0.5) {
+      if (uIsFxAsh > 0.5) {
+        // M_FX_Ash (DXIL shader_6019 / shader_6020): BaseTexture is linear RG packed (R=thickness, G=dissolve ramp).
+        vec4 tex = uHasMap > 0.5 ? sampleCrossfade(uMap, vUv, vUvNext, vSubBlend) : vec4(1.0);
+        bool hasDyn = dot(abs(vDyn), vec4(1.0)) > 0.001;
+        float dynDiss = hasDyn && (uDynDissolve.x + uDynDissolve.y + uDynDissolve.z + uDynDissolve.w) > 0.5 ? dot(vDyn, uDynDissolve) : 0.5;
+        float rawSharp = hasDyn && (uDynEdge.x + uDynEdge.y + uDynEdge.z + uDynEdge.w) > 0.5 ? dot(vDyn, uDynEdge) : 5.0;
+        float sharp = rawSharp > 0.001 ? rawSharp : 5.0;
+        float edgeRamp = clamp(tex.g * sharp + (1.0 + sharp) * dynDiss - sharp, 0.0, 1.0);
+        rgb = clamp(mix(uAshBright, uAshDark, tex.r), 0.0, 1.0) * vColor.rgb;
+        alpha = clamp(tex.r * 4.0 * edgeRamp, 0.0, 1.0) * vColor.a;
+      } else if (uHasFxBaseNew > 0.5) {
         vec2 distOffset = vec2(0.0);
         if (uHasDistortionMap > 0.5) {
           vec2 dUv = fxUv(vUv, uDistCtrl, vec2(0.0), uDistRadial, vec2(0.0));

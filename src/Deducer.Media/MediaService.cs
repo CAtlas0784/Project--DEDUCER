@@ -101,7 +101,7 @@ public sealed class MediaService
     }
 
     /// <summary><c>GET model</c>: DMDL.</summary>
-    public byte[] Model(string path) => _cache.GetOrAdd("model-v13", Canonical(path), () => WithGate(_convertGate, () => ReadModel(path).ToDmdl()));
+    public byte[] Model(string path) => _cache.GetOrAdd("model-v14", Canonical(path), () => WithGate(_convertGate, () => ReadModel(path).ToDmdl()));
 
     public MeshData ReadModel(string path) => IsSkeletal(path) ? _skeletal.Convert(path) : _static.Convert(path);
 
@@ -458,7 +458,7 @@ public sealed class MediaService
     public byte[]? ReadEmbeddedWorldMeshDmdl(string umapPath, int exportIndex)
     {
         var canon = Canonical(umapPath);
-        return _cache.GetOrAdd("wmesh-v9", $"{canon}|{exportIndex}", () =>
+        return _cache.GetOrAdd("wmesh-v10", $"{canon}|{exportIndex}", () =>
             WorldScene.ReadEmbeddedStaticMeshDmdl(canon, exportIndex) ?? []);
     }
 

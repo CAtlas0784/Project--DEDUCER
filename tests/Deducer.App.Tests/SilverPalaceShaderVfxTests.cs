@@ -245,4 +245,82 @@ public class SilverPalaceShaderVfxTests
         Assert.True(cov.TotalEmitters >= 30);
         Assert.NotEmpty(cov.TopModules);
     }
+
+    [Fact]
+    public void M_FX_Ash_materials_emit_ash_profile_and_linear_rg_colors()
+    {
+        var live = TryOpenLive();
+        if (live == null) return;
+
+        using var lib = live.Value.Lib;
+        var pkgs = live.Value.Pkgs;
+        var mats = live.Value.Mats;
+
+        var ashPath = "SilverPalace/Content/ArtRes/EffectRes/Assets/Materials/Ash/MI_FX_Ash_301.uasset";
+        var mi = pkgs.Load(ashPath).GetExports().OfType<CUE4Parse.UE4.Assets.Exports.Material.UMaterialInterface>().FirstOrDefault();
+        Assert.NotNull(mi);
+
+        var info = mats.Read(mi!);
+        Assert.Equal("fxAsh", info.ShaderProfile);
+        Assert.Null(info.FxBaseNew);
+        Assert.Null(info.Opacity);
+        Assert.NotNull(info.Ash);
+        Assert.True(info.Ash!.ColorBright[0] > info.Ash.ColorDark[0]);
+        Assert.Contains("T_Smoke_Subuv_010_D", info.BaseColor ?? "", StringComparison.OrdinalIgnoreCase);
+
+        var dustPath = lib.Files.Keys.FirstOrDefault(k => k.EndsWith("NS_OPW_AirborneDust_002.uasset", StringComparison.OrdinalIgnoreCase));
+        Assert.NotNull(dustPath);
+        var vfx = new NiagaraVfxReader(pkgs, mats).Read(dustPath!);
+        Assert.NotNull(vfx);
+        var empty001 = vfx!.Renderers.FirstOrDefault(r => r.EmitterName == "Empty001");
+        var empty004 = vfx.Renderers.FirstOrDefault(r => r.EmitterName == "Empty004");
+        Assert.NotNull(empty001?.Material?.Ash);
+        Assert.NotNull(empty004?.Material?.Ash);
+        Assert.Equal("fxAsh", empty001!.Material!.ShaderProfile);
+        Assert.Equal("fxAsh", empty004!.Material!.ShaderProfile);
+        Assert.NotNull(empty001.Material.Ash!.DynamicParameterNames);
+    }
+
+    [Fact]
+    public void MindPalace_MindGhost_and_RMFMP_materials_resolve_non_white_ghost_colors_and_rim()
+    {
+        var live = TryOpenLive();
+        if (live == null) return;
+
+        using var lib = live.Value.Lib;
+        var pkgs = live.Value.Pkgs;
+        var mats = live.Value.Mats;
+
+        var ghostPaths = lib.Provider.Files.Values
+            .Where(f => f.Extension == "uasset" && (
+                (f.Path.Contains("/ArtRes/MindPalace/Interaction/", StringComparison.OrdinalIgnoreCase) && f.NameWithoutExtension.StartsWith("MI_Scene_MindGhost_", StringComparison.OrdinalIgnoreCase)) ||
+                (f.Path.Contains("/ArtRes/MindPalace/RMFMP/Common/", StringComparison.OrdinalIgnoreCase) && f.NameWithoutExtension.StartsWith("MI_RMFMP_CombineTex", StringComparison.OrdinalIgnoreCase))))
+            .Select(f => f.PathWithoutExtension)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        Assert.True(ghostPaths.Length >= 30, $"Expected 30+ MindGhost/RMFMP materials, found {ghostPaths.Length}");
+
+        foreach (var path in ghostPaths)
+        {
+            var mi = pkgs.Load(path).GetExports().OfType<CUE4Parse.UE4.Assets.Exports.Material.UMaterialInterface>().FirstOrDefault();
+            Assert.NotNull(mi);
+            var info = mats.Read(mi!);
+            Assert.Equal("mindGhost", info.ShaderProfile);
+            Assert.Null(info.BaseColor);
+            // Must not clip to plain white [1, 1, 1] when BaseMap is T_BaseMap_White placeholder.
+            Assert.True(info.Color[0] < 0.5f && info.Color[1] < 0.5f && info.Color[2] < 0.5f,
+                $"{path} resolved overly bright color [{info.Color[0]:0.##}, {info.Color[1]:0.##}, {info.Color[2]:0.##}]");
+            Assert.NotNull(info.Sheen?.RimColor);
+            Assert.True(info.Sheen!.RimStrength > 0f);
+        }
+
+        // Textured Mind Palace props inheriting M_Scene_MindGhost must keep their real BaseMap intact.
+        var footprint = lib.Files.Keys.FirstOrDefault(k => k.EndsWith("MI_Int_MP_FootPrint_A_Stone_01.uasset", StringComparison.OrdinalIgnoreCase));
+        Assert.NotNull(footprint);
+        var fpMi = pkgs.Load(footprint!).GetExports().OfType<CUE4Parse.UE4.Assets.Exports.Material.UMaterialInterface>().FirstOrDefault();
+        Assert.NotNull(fpMi);
+        var fpInfo = mats.Read(fpMi!);
+        Assert.NotNull(fpInfo.BaseColor);
+        Assert.NotEqual("mindGhost", fpInfo.ShaderProfile);
+    }
 }

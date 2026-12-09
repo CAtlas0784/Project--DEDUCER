@@ -100,7 +100,7 @@ public static class MaterialRules
     }
 
     /// <param name="linear">Whether a texture is stored without sRGB; such emissive textures are masks, not colours.</param>
-    private static SheenParams? Sheen(MaterialParameters p, Func<string, string?> file)
+    private static SheenParams? Sheen(MaterialParameters p, Func<string, string?> file, bool hasBaseColor)
     {
         bool Parent(string name) => p.ParentNames.Any(n => n.Contains(name, StringComparison.OrdinalIgnoreCase));
         if (Parent("PearllikeSkin"))
@@ -114,6 +114,14 @@ public static class MaterialRules
             return file(Pick(p, ["matcapmap"], []) ?? "") is { } env
                 ? new SheenParams(env, ScalarOf(p, ["matcapintensitylight"], 1f), ScalarOf(p, ["matcapintensityshade"], 1f), null, 0f, 0f, 0f, Metal: true)
                 : null;
+        // Mind Palace ghost/memory shaders (M_Scene_MindGhost): soft lavender-blue Fresnel rim when no BaseMap is present.
+        if (!hasBaseColor && (Parent("M_Scene_MindGhost") || Parent("MIT_Scene_MindGhost"))
+            && TryVectorOf(p, ["colorfresnel", "diffusecolorfresnel"]) is { } ghostRim)
+        {
+            var rimInt = Math.Clamp(ScalarOf(p, ["outfresnelintensity"], 0.3f), 0.05f, 0.6f);
+            var rimPow = Math.Clamp(ScalarOf(p, ["outfresnel"], 1.8f), 0.5f, 6f);
+            return new SheenParams(null, 0f, 0f, [ghostRim[0], ghostRim[1], ghostRim[2]], rimInt, Math.Clamp(1f / rimPow, 0.15f, 0.75f), 0.4f);
+        }
         return null;
     }
 
@@ -223,6 +231,29 @@ public static class MaterialRules
             (p.ParentPath != null && p.ParentPath.Contains(token, StringComparison.OrdinalIgnoreCase))
             || p.ParentNames.Any(n => n.Contains(token, StringComparison.OrdinalIgnoreCase));
 
+        var isFxAsh = HasParent("M_FX_Ash");
+        var isMindGhost = HasParent("M_Scene_MindGhost") || HasParent("MIT_Scene_MindGhost");
+        if (isMindGhost && baseColor == null)
+        {
+            // Mind Palace ghost surfaces keep T_BaseMap_White as a placeholder BaseMap and BaseColorTint=1,
+            // while driving surface tone via Diffuse BaseColorA/B & BaseColorA/B plus ColorFresnel rim.
+            var diffA = TryVectorOf(p, ["diffusebasecolora"]);
+            var diffB = TryVectorOf(p, ["diffusebasecolorb"]);
+            var baseA = TryVectorOf(p, ["basecolora"]);
+            var baseB = TryVectorOf(p, ["basecolorb"]);
+            var pickA = diffA ?? baseA ?? [0.04f, 0.04f, 0.07f];
+            var pickB = diffB ?? baseB ?? [0.10f, 0.11f, 0.20f];
+            var str = diffA != null
+                ? Math.Clamp(ScalarOf(p, ["diffusecolorbstrength"], 1f), 0f, 1f) * 0.65f
+                : Math.Max(0.45f, Math.Clamp(ScalarOf(p, ["colorbstrength"], 0.5f), 0f, 1f));
+            color = [
+                Math.Clamp((pickA[0] + (pickB[0] - pickA[0]) * str) * color[0], 0f, 1f),
+                Math.Clamp((pickA[1] + (pickB[1] - pickA[1]) * str) * color[1], 0f, 1f),
+                Math.Clamp((pickA[2] + (pickB[2] - pickA[2]) * str) * color[2], 0f, 1f),
+                1f,
+            ];
+        }
+
         var shaderProfile = blend == "modulate" || HasParent("MIT_Eye_FakeShadow") ? "eyeModulate"
             : HasParent("MIT_EyeTrans") || HasParent("M_IrisRing") ? "eyeAdditive"
             : HasParent("MIT_EyeLenses") || HasParent("M_EyeMatcap") ? "eyeCornea"
@@ -232,6 +263,8 @@ public static class MaterialRules
             : isFire ? "emissiveFire"
             : isFrontHair ? "frontHair"
             : isHair ? "hair"
+            : isFxAsh ? "fxAsh"
+            : isMindGhost && baseColor == null ? "mindGhost"
             : HasParent("MIT_Pantyhose") || HasParent("M_Pantyhose") ? "characterPantyhose"
             : HasParent("MIT_GeneralReactor") || HasParent("M_NewReactor") ? "characterReactor"
             : HasParent("MIT_CharacterPBR") || HasParent("M_CharacterPBR") ? "characterToon"
@@ -315,10 +348,22 @@ public static class MaterialRules
             }
         }
 
+        // Silver Palace Ash shader (M_FX_Ash): linear RG packed smoke (R=thickness/lerp, G=dissolve ramp).
+        AshParams? ash = null;
+        if (isFxAsh)
+        {
+            var dark = TryVectorOf(p, ["colordark"]) ?? [0.149f, 0.149f, 0.149f];
+            var bright = TryVectorOf(p, ["colorbright"]) ?? [0.486f, 0.486f, 0.486f];
+            ash = new AshParams(
+                [Math.Clamp(dark[0], 0f, 4f), Math.Clamp(dark[1], 0f, 4f), Math.Clamp(dark[2], 0f, 4f)],
+                [Math.Clamp(bright[0], 0f, 4f), Math.Clamp(bright[1], 0f, 4f), Math.Clamp(bright[2], 0f, 4f)],
+                p.DynamicParameterNames.Length > 0 ? p.DynamicParameterNames : null);
+        }
+
         // Silver Palace VFX Uber-Shader (M_FX_BaseNew)
         FxBaseNewParams? fxBaseNew = null;
-        var hasFxBase = HasParent("M_FX_BaseNew") || HasParent("M_FX_") ||
-            p.Textures.Any(t => Normalize(t.Name) is "distortiontexture" or "dissolvetexture" or "addcolortexture");
+        var hasFxBase = !isFxAsh && (HasParent("M_FX_BaseNew") || HasParent("M_FX_") ||
+            p.Textures.Any(t => Normalize(t.Name) is "distortiontexture" or "dissolvetexture" or "addcolortexture"));
         if (hasFxBase)
         {
             var addTex = file(Pick(p, ["addcolortexture"], []) ?? "");
@@ -370,11 +415,11 @@ public static class MaterialRules
                 DynamicParameterNames: p.DynamicParameterNames.Length > 0 ? p.DynamicParameterNames : null);
         }
 
-        var opacityOut = dedicatedOpacity ?? (blend is "masked" or "translucent" or "modulate" ? baseColor : null);
+        var opacityOut = isFxAsh ? null : dedicatedOpacity ?? (blend is "masked" or "translucent" or "modulate" ? baseColor : null);
         return new MaterialInfo(p.Name, baseColor, normal, orm, layout, emissive, opacityOut, color,
             orm == null ? 0 : 1, orm == null ? 0.8f : 1, blend, p.Clip ?? 0.3333f, (p.TwoSided ?? false) || isHair,
             shadingNorm, shaderProfile, p.ParentPath, emissiveMask, emissiveColor, frontHairOpacity,
-            uvTransform, flipbook, fresnel, warnings.Count > 0 ? warnings : null, fxBaseNew, characterShader, cameraFade, Sheen(p, file));
+            uvTransform, flipbook, fresnel, warnings.Count > 0 ? warnings : null, fxBaseNew, characterShader, cameraFade, Sheen(p, file, baseColor != null), ash);
     }
 
     private static float? TryScalarOf(MaterialParameters p, string[] names)
