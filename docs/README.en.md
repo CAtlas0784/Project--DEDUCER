@@ -25,6 +25,22 @@ A Windows app for browsing the files of your own detective game install: tables,
 | Sound | Listen to sound effects, music and voice lines in 4 languages |
 | Diagnostics | Inspect container metadata, Key GUID mappings, pipeline history, redacted logs, and export diagnostic reports |
 
+## System Requirements
+
+Figures marked as measured were measured; the rest are estimates from use, not tested on other machines.
+
+| Item | Minimum (data and file pages) | Recommended (Timeline and World Scene) |
+|---|---|---|
+| OS | Windows 10 64-bit + WebView2 Runtime | Windows 11 64-bit |
+| CPU | 4 cores | 8 cores or more (conversions run on several threads) |
+| RAM | 8 GB | 16 GB or more (measured when opening the Cut020_H timeline: the app plus WebView2 peaked near 6.5 GB) |
+| GPU | WebGL2 capable | Discrete GPU with 6 GB VRAM or more (tested on an RTX 5060) |
+| Disk | About 5 GB free, not counting the game | SSD with 10 GB or more free, not counting the game: the converted-file cache trims itself to 3 GB (`DEDUCER_CACHE_MAX_MB` changes it) |
+| Game | Silver Palace installed (packs total about 39 GB) and your own key | Same |
+| Display | 1280x720 | 1920x1080 or larger |
+
+Note: the first open of a Timeline scene waits for loading and shader preparation (tens of seconds up to about two minutes on the test machine); later opens are faster because of the cache. Blender and Unreal are not required (see Rendering Backends).
+
 ## Setup
 
 ### Quick Summary: What You Need
