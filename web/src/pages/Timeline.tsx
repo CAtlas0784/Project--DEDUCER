@@ -474,7 +474,7 @@ export default function Timeline({ params }: PageProps) {
         }
         setState({})
         setPlayer(p)
-        window.deducer = { player: p, viewport: v, clock: c, audio: audio.current, apply: applyTime, record, get world() { return envStreamerRef.current }, get lights() { return mapLightsRef.current }, get warming() { return warmingRef.current }, warmUpStats }
+        window.deducer = { player: p, viewport: v, clock: c, audio: audio.current, apply: applyTime, record, get world() { return envStreamerRef.current }, get lights() { return mapLightsRef.current }, get warming() { return warmingRef.current }, get mapEffectStats() { return mapEffectsRef.current?.stats() }, warmUpStats }
       } catch (error) {
         if (!abort.signal.aborted) setState({ error: errorText(error) })
       }

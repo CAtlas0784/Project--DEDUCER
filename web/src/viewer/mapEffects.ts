@@ -46,6 +46,19 @@ export class MapEffects {
     }
   }
 
+  /** For debugging: how many effects were placed and what their emitters simulate on. */
+  stats() {
+    const targets: Record<string, number> = {}
+    for (const item of this.items) for (const e of item.vfx.vm?.program.emitters ?? []) {
+      const k = e.simTarget + (e.gpuShader?.hash ? '+shader' : '') + ((e.gpuShader?.dataInterfaces ?? []).some((d) => d.kind === 'unsupported') ? '+unsupportedDI' : '')
+      targets[k] = (targets[k] ?? 0) + 1
+    }
+    let drawn = 0, runnable = 0
+    const names: string[] = []
+    for (const item of this.items) { const sim = item.vfx.vm; if (!sim) continue; runnable++; const d = new Set([...sim.gpuParticles().keys(), ...sim.gpuShaderData().keys()]); drawn += d.size; for (const n of d) names.push(n) }
+    return { effects: this.items.length, runnable, gpuDrawn: drawn, names, targets }
+  }
+
   private clear() {
     for (const item of this.items) { item.place.removeFromParent(); item.vfx.dispose() }
     this.items = []
