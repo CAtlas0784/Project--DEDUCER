@@ -13,7 +13,7 @@ const range = 60
 /** Runs the effects placed in the map's levels, which no sequence drives. */
 export class MapEffects {
   readonly group = new THREE.Group()
-  private items: { level: string; place: THREE.Group; vfx: NiagaraVfxGroup }[] = []
+  private items: { level: string; system: string; place: THREE.Group; vfx: NiagaraVfxGroup }[] = []
   private token = 0
   /** The effects' own clock. A system is simulated step by step, so it only ever runs forward. */
   private clock = prewarm
@@ -30,7 +30,7 @@ export class MapEffects {
       effect.matrix.decompose(place.position, place.quaternion, place.scale)
       place.add(vfx.group)
       this.group.add(place)
-      this.items.push({ level: effect.level, place, vfx })
+      this.items.push({ level: effect.level, system: effect.system, place, vfx })
     }))
   }
 
@@ -56,7 +56,8 @@ export class MapEffects {
     let drawn = 0, runnable = 0
     const names: string[] = []
     for (const item of this.items) { const sim = item.vfx.vm; if (!sim) continue; runnable++; const d = new Set([...sim.gpuParticles().keys(), ...sim.gpuShaderData().keys()]); drawn += d.size; for (const n of d) names.push(n) }
-    return { effects: this.items.length, runnable, gpuDrawn: drawn, names, targets }
+    const noVm = this.items.filter((i) => !i.vfx.vm).map((i) => i.system.split('/').pop())
+    return { effects: this.items.length, runnable, gpuDrawn: drawn, names, targets, noVm }
   }
 
   private clear() {
