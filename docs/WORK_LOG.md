@@ -13,15 +13,12 @@
   - [x] สร้าง `src/Deducer.Media/NiagaraGpuShaderExtractor.cs` (index SM6 `.ushaderbytecode`, Oodle decompress, `dxc.exe -dumpbin`, `DxilToJs.Translate`, cache ใน `DiskCache`).
   - [x] ต่อ `NiagaraVfxReader.cs`, `NiagaraVfxReader.Vm.cs` (`FieldOrProp` สำหรับ `ShaderScriptParametersMetadata`), `MediaService.cs`, `Backend.cs` (`GET vfx/gpu-shader`), `web/src/viewer/niagaraVm.ts`, `web/src/viewer/niagaraVmHost.ts`, `web/src/viewer/vfx.ts`.
   - [x] เพิ่ม `tests/Deducer.App.Tests/NiagaraGpuShaderTests.cs` (`2/2 passed`), `cd web && npm run build && npx tsx mock/check-vm.ts && npx tsx mock/check-vfx.ts` (ผ่าน), อัปเดต `docs/NIAGARA_VFX_STEP_BY_STEP.md` และ `docs/CHANGELOG.md`.
-- [ ] **หมวด 3 — แก้บั๊ก VectorVM + `M_FX_Ash` + `Cut014 Shot019a` Eye** *(กำลังจะเริ่ม)*
-  - [ ] `web/src/viewer/niagaraVmHost.ts`: `Array::Length` stride, `Array::Get` int32, แยก `sysRng`, `PREV_*` (`prevCtx`), cap `checkpoints` (`MAX_CHECKPOINTS = 48`) + tests ใน `web/mock/check-vm.ts`.
-  - [ ] ตรวจและแก้ `M_FX_Ash` (`AirborneDust` `Empty001`/`Empty004`).
-  - [ ] ตรวจและแก้ `Cut014 Shot019a` eye (3 Niagara systems ที่ยังไม่ attach ช่วง t=25s).
-- [ ] **หมวด 4 — Mind Palace White Materials** (`MI_Scene_MindGhost*`, `MI_RMFMP_CombineTex*`)
-- [ ] **หมวด 5 — แก้ Pre-existing Test Failures 3 ตัว + Regression เต็มชุด + Push**
-  - [ ] `Phase10UnrealReadinessTests` (`scripts/test_ue54_importer_offline.py` mock `unreal.Paths.project_content_dir()`)
-  - [ ] `SilverPalaceTimelineTests.SequenceEnvironmentResolver_resolves_SP_OW_Main_and_shot_ANIMap`
-  - [ ] `MultiEngineAndPocTests.NativeRenderingPoc_renders_all_8_real_silver_palace_assets`
+- [~] **หมวด 3 — VectorVM + `M_FX_Ash` + `Cut014 Shot019a` Eye** *(อัปเดต 2026-12-09 โดย Claude)*
+  - [x] VectorVM (`niagaraVmHost.ts`: Array stride, Int32 Get, `sysRng`, `PREV_*`, `MAX_CHECKPOINTS = 48`) commit แล้ว `8f10aa3`
+  - [ ] `M_FX_Ash` (`AirborneDust` `Empty001`/`Empty004`): ยังไม่ทำ (material graph ที่ cook แล้ว ถอดจาก shader)
+  - [ ] `Cut014 Shot019a` eye (3 Niagara systems ที่ spawn แต่ไม่ attach ช่วง t=25s): ยังไม่ทำ **ส่งให้ Gemini ได้ (ดู ROADMAP L8)**
+- [ ] **หมวด 4 — Mind Palace White Materials** (`MI_Scene_MindGhost*`, `MI_RMFMP_CombineTex*`): ยังไม่ทำ (ROADMAP L9)
+- [x] **หมวด 5 — Test failures + regression + push** *(Claude 2026-12-09)*: `Phase10UnrealReadinessTests` และ `MultiEngineAndPocTests` แก้แล้ว (`b67d69a`), resolver test ผ่านแล้ว (`ff83a07`), เทสต์ 73 ตัวผ่าน, push แล้ว
 
 ## 2026-12-09 — Claude (Sonnet 5.5), continuing 0.7.x
 
