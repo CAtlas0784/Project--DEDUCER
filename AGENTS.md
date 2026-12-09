@@ -42,3 +42,17 @@ or one with only a title (`git tag -a v0.7.N -m "fix"`).
    Leave out a section with nothing in it. Each bullet says what changed, not only a file or commit name.
 3. Check it with `git tag -n30 v0.7.N` before telling the user it is done.
 4. Do not push tags or move an existing tag unless the user asks.
+
+## Work log
+
+`docs/WORK_LOG.md` is how the next agent (and the user) learns what happened. Keep it short but exact: each entry
+says who, when and why, not only what.
+
+- **Who**: which agent did it (Claude, Gemini, other) and the model if known.
+- **When**: the date (and time of day for work spread over a day) it was asked for and when it was done or stopped.
+- **Asked by**: the user's request in a few words, or "own initiative" with the reason.
+- **State**: done and checked / done but not checked / partly done / not started. Name what is uncommitted and
+  which files, and what was not verified. Never mark an item done that was not run.
+- **Evidence**: the commit hash, test or command that was run and its result, and the proof file in `docs/proof/`.
+- **Stopped because**: if work ended early (quota, token limit, blocked), say where and what is next.
+- Write one entry per category of work, update it when the state changes, and do not rewrite other agents' entries.
