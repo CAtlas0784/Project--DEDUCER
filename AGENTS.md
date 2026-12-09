@@ -69,6 +69,14 @@ git diff --stat <previous>..HEAD             # files that changed
 3. Check it with `git tag -n30 v0.7.N` before telling the user it is done.
 4. Do not push tags or move an existing tag unless the user asks.
 
+## Disk
+
+The tests write several GB: `output/reports/*` folders (not the PS handoff files `PS_HANDOFF.md`, `LOCKED_DATA_REPORT.md`,
+`locked_known_names.tsv`, `aes_final_key_audit.json`), and the Unreal importer's bundles in
+`unreal_poc/DeducerUe54Poc/Content/DeducerImport`. After running tests, run `scripts/clean-test-output.ps1`. Do not leave
+selftest screenshot folders in the scratchpad. The media cache (`output/CacheMedia`) trims itself to 3 GB
+(`DEDUCER_CACHE_MAX_MB` changes it). The user's drive is small: check free space before a long test run.
+
 ## Work log
 
 `docs/WORK_LOG.md` is how the next agent (and the user) learns what happened. Keep it short but exact: each entry
