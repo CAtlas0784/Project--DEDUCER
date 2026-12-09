@@ -24,7 +24,7 @@ How the numbers work (decided with the user on 2026-12-09):
 
 - One commit per **category of work** (for example lighting, characters, performance), not per fix. Small
   corrections, changelog wording and test tweaks go into the commit of the work they belong to.
-- Keep the work uncommitted until the category is done and checked. Pushing often is fine.
+- Keep the work uncommitted until the category is done and checked. Push when a block of work is done or the user asks, not after every step; the user works alone on one machine. Keep `CHANGELOG.md`, `WORK_LOG.md` and `ROADMAP.md` short: one entry per category, written once, not rewritten at every step.
 - The working tree is shared by several agents: read the diff of each file before staging it and stage only your
   own changes.
 
