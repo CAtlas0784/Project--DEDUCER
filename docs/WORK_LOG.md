@@ -44,3 +44,9 @@
 - **Pushed**: `feat/world-streaming-and-vfx-0.7` is on the remote up to this commit (the earlier push failures were an authentication error that went away). No tags were created or pushed.
 - **Not done**: see `docs/ROADMAP.md` "0.7.x leftovers" L1-L13. Not verified: anything against the game; Release build not rebuilt.
 - **Stopped because**: not stopped; this entry closes the session's pushed state.
+
+### 2026-12-09, late night — Claude (Sonnet 5.5): tidy-up before the user left
+
+- **Done**: changelog order repaired (0.7.12 above 0.7.11, `721d182`), 20.7 GB of generated test output deleted (`output/reports/*` folders and `DeducerImport`; PS handoff files kept), `PS_HANDOFF.md` updated for the 414/415 container status, media cache capped at 3 GB, `scripts/clean-test-output.ps1`, disk rules in `AGENTS.md`. All pushed.
+- **In progress, not finished**: a global audit over 60 sampled main sequences (of 192) through `api/sequence` and `api/sequence/environment` (script `audit_all.js` in the session scratchpad, output in `evA/selftest.log`, line with `"seqs"`). It tallies missing files, unsupported track types, geometry caches without models and unresolved environments per cut, so fixes can be chosen by class and not per scene. No result yet when the user left.
+- **Next**: read the audit table, fix the classes that hit the most cutscenes (new `0.7.N` or `0.7.N.K` per `AGENTS.md`), then roadmap leftovers L1-L13 in `docs/ROADMAP.md`. Release build still not rebuilt. No tags created.
