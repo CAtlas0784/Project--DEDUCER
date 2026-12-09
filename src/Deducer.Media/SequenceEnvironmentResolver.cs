@@ -137,7 +137,7 @@ public sealed class SequenceEnvironmentResolver(
                             var child = readSequence(sub!);
                             if (child != null) WalkSubSequences(child, Path.GetFileNameWithoutExtension(sub!), depth + 1);
                         }
-                        catch { }
+                        catch (Exception ex) { provenance.Add($"[{scopeName}] sub-sequence {Path.GetFileNameWithoutExtension(sub!)} could not be read: {ex.Message}"); }
                     }
                 }
             }

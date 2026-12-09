@@ -304,6 +304,24 @@ public class NiagaraVmProbe
             File.WriteAllLines(outFile, pkgs.Provider.Files.Keys.Where(k => k.Contains(path[5..], StringComparison.OrdinalIgnoreCase)).Take(200));
             return;
         }
+        if (path.StartsWith("findany:"))
+        {
+            var needles = path[8..].Split('|');
+            foreach (var k in lib.Files.Keys.Where(k => k.EndsWith(".uasset", StringComparison.OrdinalIgnoreCase) && needles.Any(n => Path.GetFileName(k).Contains(n, StringComparison.OrdinalIgnoreCase))).Order())
+                sb.AppendLine(k);
+            File.WriteAllText(outFile, sb.ToString());
+            return;
+        }
+        if (path.StartsWith("names:"))
+        {
+            foreach (var m in path[6..].Split('|'))
+            {
+                sb.AppendLine($"##### {m}");
+                foreach (var e in pkgs.Load(m).GetExports()) sb.AppendLine($"{e.ExportType}	{e.Name}");
+            }
+            File.WriteAllText(outFile, sb.ToString());
+            return;
+        }
         if (path.StartsWith("dumpexp:"))
         {
             var parts = path[8..].Split('|');
