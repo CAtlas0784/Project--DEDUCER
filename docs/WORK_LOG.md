@@ -22,3 +22,11 @@
   - [ ] `Phase10UnrealReadinessTests` (`scripts/test_ue54_importer_offline.py` mock `unreal.Paths.project_content_dir()`)
   - [ ] `SilverPalaceTimelineTests.SequenceEnvironmentResolver_resolves_SP_OW_Main_and_shot_ANIMap`
   - [ ] `MultiEngineAndPocTests.NativeRenderingPoc_renders_all_8_real_silver_palace_assets`
+
+## 2026-12-09 — Claude (Sonnet 5.5), continuing 0.7.x
+
+- **Asked by**: user, "ทำงานค้างทั้งหมด", then "ทำ 0.7.xx ให้หมดก่อน; ถ้ามีข้อสงสัยให้ทำอย่างอื่นก่อนแล้วรวมถามทีเดียว".
+- **Done and checked**: loading gates, vector-field fix, resolver (evidence first, honest status, cached), sub-sequence provenance, timeline culling, 503 retry in `useLoad`, `T_Dump` texture rejected (`f2f0a04`), GPU-vs-hand-kernel switch and comparison (`9b6a5b1`: Cut020_H identical at 0:46/0:56, ~0.3% differ at 1:12/1:20), the two failing tests (`b67d69a`; both pass, PoC test takes 6 min).
+- **Not verified**: the `T_Dump` fix on the original Cut006 building frame (the scene now resolves to `SP_OW_Main`); RAM at the wider gate; culling frame time.
+- **Not started**: roadmap 0.7.x items 2 (leftovers), 5, 6, 7, 8, 10, 11, 12 and the full regression run and push (13). Item 8 groundwork: 30+ `MI_Scene_MindGhost_*` instances in `ArtRes/MindPalace/Interaction/` and `MI_RMFMP_CombineTex*` in `RMFMP/Common/` (found with the `findany:` probe); the scene that shows the white result is not chosen yet.
+- **Stopped because**: the session was long; each remaining item needs a scene opened in the app and compared with the game.
