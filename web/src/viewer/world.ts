@@ -632,7 +632,11 @@ export class WorldSceneStreamer {
         const cell = cells[idx++]
         if (!cell.packagePath || this.streamedCellPaths.has(cell.packagePath)) continue
         this.streamedCellPaths.add(cell.packagePath)
-        await this.streamAllPages(cell.packagePath, new THREE.Matrix4(), isHlod, signal).catch(() => {})
+        await this.streamAllPages(cell.packagePath, new THREE.Matrix4(), isHlod, signal).catch((error) => {
+          // A cell that cannot load is shown in the warnings instead of leaving a silent hole in the map.
+          if (signal.aborted || this.disposed) return
+          if (this.warnings.length < 200) this.warnings.push(`Cell ${(cell.packagePath ?? "").split('/').pop()} failed: ${error instanceof Error ? error.message : String(error)}`)
+        })
         this.emitStats()
       }
     }
