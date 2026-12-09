@@ -1,6 +1,6 @@
 declare global {
   /** Live viewer objects, read by the app's self test. */
-  interface Window { deducer?: Record<string, unknown> }
+  interface Window { deducer?: Record<string, unknown>; deducerCull?: { shown: number; hidden: number } }
 }
 
 export const cn = (...parts: (string | false | null | undefined)[]) => parts.filter(Boolean).join(' ')

@@ -131,6 +131,7 @@ export default function Timeline({ params }: PageProps) {
   /** Shader warm-up before playing; null when done or not started. */
   const [warming, setWarming] = useState<WarmUpProgress | null>(null)
   const warmingRef = useRef(false)
+  const cullPos = useMemo(() => new Vector3(), [])
   /** Per level (`levelKey`), the first time the sequence shows one of its possessed actors there. */
   const possessedLevelsRef = useRef<Map<string, number>>(new Map())
   const envTexturesRef = useRef<TextureStore | null>(null)
@@ -436,8 +437,17 @@ export default function Timeline({ params }: PageProps) {
           return camera
         }
         applyTimeRef.current = applyTime
+        let cullFrame = 0
         v.onFrame = (delta) => {
           let stopped = false
+          // Distance and screen-size culling of the map from the camera in use, a few times a second. A finer ratio than
+          // the World page's: a cutscene looks at small props, so only what is a few pixels wide drops out.
+          const streamer = envStreamerRef.current
+          if (streamer && !warmingRef.current && cullFrame++ % 8 === 0) {
+            const cam = v.activeCamera ?? v.camera
+            cam.getWorldPosition(cullPos)
+            window.deducerCull = streamer.updateCulling(cullPos, 1400, 0.002)
+          }
           if (c.playing) {
             c.time += delta * c.speed
             if (c.time >= sequence.end) {

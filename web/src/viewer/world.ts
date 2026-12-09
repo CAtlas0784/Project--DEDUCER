@@ -411,20 +411,25 @@ export class WorldSceneStreamer {
    * sphere covers at least MIN_SCREEN_RATIO of the view (radius / distance), and never past maxDistanceMeters.
    * Small props drop out first, buildings and ground stay — this is what keeps tens of thousands of meshes fast.
    */
-  updateCulling(cameraPos: THREE.Vector3, maxDistanceMeters = 1400) {
+  updateCulling(cameraPos: THREE.Vector3, maxDistanceMeters = 1400, minScreenRatio = MIN_SCREEN_RATIO) {
+    let shown = 0, hidden = 0
     for (const [, rec] of this.nodeRecords) {
       if (rec.isHlod) continue
       const sp = rec.sphere
       let visible: boolean
       if (sp) {
         const d = Math.max(0, sp.center.distanceTo(cameraPos) - sp.radius)
-        visible = rec.layer === 'terrain' ? d <= maxDistanceMeters * 2 : d <= maxDistanceMeters && sp.radius >= d * MIN_SCREEN_RATIO
+        visible = rec.layer === 'terrain' ? d <= maxDistanceMeters * 2 : d <= maxDistanceMeters && sp.radius >= d * minScreenRatio
       } else {
         const p = rec.node.position
         visible = Math.hypot(p[0] - cameraPos.x, p[1] - cameraPos.y, p[2] - cameraPos.z) <= maxDistanceMeters
       }
-      rec.object.visible = rec.object.userData.userHidden !== true && rec.object.userData.levelOff !== true && visible
+      const on = rec.object.userData.userHidden !== true && rec.object.userData.levelOff !== true && visible
+      rec.object.visible = on
+      if (visible) shown++
+      else hidden++
     }
+    return { shown, hidden }
   }
 
   /**
