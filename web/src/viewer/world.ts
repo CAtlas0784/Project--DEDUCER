@@ -569,8 +569,11 @@ export class WorldSceneStreamer {
     const subs = ov.streamingLevels.filter((s) => s.state === 'readable' && s.packagePath && isPresentationSublevel(s.packagePath))
     const name = (s: { packagePath?: string | null }) => (s.packagePath ?? '').split('/').pop()?.replace(/\.umap$/i, '').toLowerCase() ?? ''
     const own = (s: { packagePath?: string | null }) => (mapBase && name(s).startsWith(mapBase) ? 0 : 1)
-    const ordered = subs.map((s, i) => ({ s, i })).sort((a, b) => own(a.s) - own(b.s) || a.i - b.i).map((x) => x.s).slice(0, maxSublevels)
-    if (subs.length > ordered.length && this.warnings.length < 200) this.warnings.push(`Sublevels: ${subs.length - ordered.length} of ${subs.length} not loaded (limit ${maxSublevels})`)
+    // An open world (it has a cell list) holds separate areas as sublevels: only the ones named after the map belong to it,
+    // the rest is other places and would load the whole world. A map without cells (a dungeon) keeps every sublevel.
+    const ownOnly = ov.cells.length > 0 && subs.some((s) => own(s) === 0)
+    const ordered = subs.filter((s) => !ownOnly || own(s) === 0).map((s, i) => ({ s, i })).sort((a, b) => own(a.s) - own(b.s) || a.i - b.i).map((x) => x.s).slice(0, maxSublevels)
+    if (subs.length > ordered.length && !ownOnly && this.warnings.length < 200) this.warnings.push(`Sublevels: ${subs.length - ordered.length} of ${subs.length} not loaded (limit ${maxSublevels})`)
     let next = 0
     const worker = async () => {
       while (next < ordered.length && !ac.signal.aborted && !this.disposed) {
