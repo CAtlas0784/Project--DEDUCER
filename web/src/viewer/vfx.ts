@@ -101,7 +101,8 @@ export class NiagaraVfxGroup {
             .filter((e) => e.simTarget !== 'CPUSim' && e.gpuShader?.hash && !e.gpuShader.dataInterfaces.some((d) => d.kind === 'unsupported'))
             .map((e) => e.gpuShader!.hash),
         )]
-        if (hashes.length > 0 && typeof document !== 'undefined') {
+        // `window.deducerNoGpuShaders` (a debugging switch) keeps the hand-written kernels, to compare them with the translated shaders.
+        if (hashes.length > 0 && typeof document !== 'undefined' && !(window as { deducerNoGpuShaders?: boolean }).deducerNoGpuShaders) {
           const loaded = await Promise.all(hashes.map(async (h) => [h, await loadGpuModule(h)] as const))
           for (const [h, mod] of loaded) if (mod) gpuModules.set(h, mod)
         }
