@@ -128,6 +128,9 @@ public sealed class MediaService
     public byte[] Texture(string path, int maxSize = 0) =>
         _cache.GetOrAdd("texture-v2", $"{Canonical(path)}|{maxSize}", () => WithGate(_convertGate, () => TextureConverter.ToDtex(ReadTexture(path), maxSize)));
 
+    /// <summary>A texture already converted on disk, or null. Never converts, never waits for a gate.</summary>
+    public byte[]? TryCachedTexture(string path, int maxSize = 0) => _cache.TryGet("texture-v2", $"{Canonical(path)}|{maxSize}");
+
     /// <summary><c>GET texture.png</c>.</summary>
     public byte[] TexturePng(string path, int maxSize = 0) =>
         _cache.GetOrAdd("png", $"{Canonical(path)}|{maxSize}", () => WithGate(_convertGate, () => TextureConverter.ToPng(ReadTexture(path), maxSize)));

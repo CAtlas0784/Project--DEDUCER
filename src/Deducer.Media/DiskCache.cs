@@ -26,6 +26,16 @@ public sealed class DiskCache
             if (!old.Equals(_current, StringComparison.OrdinalIgnoreCase)) TryDelete(old);
     }
 
+    /// <summary>The stored entry, or null when there is none (never makes one).</summary>
+    public byte[]? TryGet(string kind, string key)
+    {
+        var safeKind = kind.Replace(':', '-').Replace('/', '-').Replace(Convert.ToChar(92), '-');
+        var name = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key.ToLowerInvariant())))[..32].ToLowerInvariant();
+        try { return File.ReadAllBytes(Path.Combine(_current, safeKind, name[..2], name)); }
+        catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
+    }
+
     public byte[] GetOrAdd(string kind, string key, Func<byte[]> make)
     {
         var safeKind = kind.Replace(':', '-').Replace('/', '-').Replace('\\', '-');

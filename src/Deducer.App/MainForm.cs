@@ -164,17 +164,22 @@ internal sealed class MainForm : Form
         var request = Read(e.Request, uri);
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
         Reply reply;
+        long began = 0;
         try
         {
             var isFast = !request.Path.StartsWith("api/") ||
                 request.Path is "api/pipeline/status" or "api/status" or "api/timelines" or "api/system/memory"
                     or "api/pipeline/logs" or "api/pipeline/pause" or "api/pipeline/resume" or "api/pipeline/cancel";
-            reply = isFast
+            // A cached texture is a file read: it must not queue behind conversions that hold every pool thread.
+            var hit = request.Path == "api/texture"
+                ? await Task.Factory.StartNew(() => _backend.TryCachedTexture(request), CancellationToken.None, TaskCreationOptions.DenyChildAttach, _fastHttp)
+                : null;
+            reply = hit ?? (isFast
                 ? await Task.Factory.StartNew(() => Answer(request), CancellationToken.None, TaskCreationOptions.DenyChildAttach, _fastHttp).Unwrap()
-                : await Task.Run(() => Answer(request));
+                : await Task.Run(() => { began = System.Diagnostics.Stopwatch.GetTimestamp(); return Answer(request); }));
         }
         catch (Exception x) { reply = Reply.Error(500, x.Message); }
-        _selfTest?.Served(request, reply, started);
+        _selfTest?.Served(request, reply, started, began);
         var headers = $"Content-Type: {reply.ContentType}\r\nContent-Length: {reply.Body.Length}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff";
         if (reply.ContentType.StartsWith("text/html")) headers += "\r\nContent-Security-Policy: " +
             "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; media-src 'self' blob:; connect-src 'self' data: blob:; worker-src 'self' blob:; frame-src 'none'; object-src 'none'; base-uri 'none'";

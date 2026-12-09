@@ -115,6 +115,18 @@ internal sealed class Backend : IDisposable
         _pickFile = pickFile;
     }
 
+    /// <summary>
+    /// A texture that is already on disk, answered without the worker pool: those workers are often all blocked behind
+    /// conversions, and a cached texture then waited 1.4 s in the queue for a 10 ms read. Null when it is not cached.
+    /// </summary>
+    public Reply? TryCachedTexture(Request request)
+    {
+        if (request.Method != "GET" || request.Path != "api/texture" || CurrentServices() is not { } services) return null;
+        if (!request.Query.TryGetValue("path", out var path) || string.IsNullOrEmpty(path)) return null;
+        var max = request.Query.TryGetValue("maxSize", out var m) && int.TryParse(m, out var n) && n >= 0 ? n : 0;
+        return services.Media.TryCachedTexture(path, max) is { } bytes ? Reply.Bytes(bytes) : null;
+    }
+
     public async Task<Reply> Handle(Request request, string route)
     {
         if (route is not ("status" or "pipeline/status" or "system/memory"))
