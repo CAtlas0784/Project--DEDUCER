@@ -64,3 +64,9 @@
   - `cd web && npm run build && npx tsx mock/check-vfx.ts`: passed (`vite build` 990ms, `check-vfx.ts` passed).
   - `dotnet test tests/Deducer.App.Tests -c Release --filter "FullyQualifiedName~SilverPalaceShaderVfxTests" --no-restore -v minimal`: **Passed 8/8, Failed 0, Duration 1m 22s** (covers `M_FX_Ash_materials_emit_ash_profile_and_linear_rg_colors` and `MindPalace_MindGhost_and_RMFMP_materials_resolve_non_white_ghost_colors_and_rim` over 32+ live assets).
   - SM6 shader extraction & probes preserved in scratch folder `E:\DeducerOutput\gpu-shader-work\` (temporary `MaterialShaderInspectProbe.cs` removed).
+
+### 2026-12-10 00:30 — Claude (Sonnet 5.5): stopped, tokens nearly used up
+
+- **Stopped because**: the user's Claude Pro quota was at 5% (5 h) and 10% (weekly). The workflow agent for "open-world cutscene placement" (characters under the terrain in Chapter800 Cut002_H; stage centre taken from the bounds of all samples) was stopped after about 75 minutes with no report.
+- **Uncommitted and UNVERIFIED** (that agent's edits, do not trust until checked): `SequenceEnvironmentResolver.cs`, `MediaService.cs`, `ResolverProbe.cs`, `Timeline.tsx`, `sequence.ts`. Read `git diff` first; if it does not build or Cut020_H (Dun_Airship_P) changes, `git checkout` those files.
+- **Next**: (1) review that diff or redo: stage anchor from the median of character and camera positions, cells and terrain height around it; check on 4 `SP_OW_Main` cutscenes. Use version 0.7.14 (Gemini took 0.7.13 in `92b2ec8`). (2) Run `SilverPalaceShaderVfxTests` once and look at the Mind Palace and `M_FX_Ash` frames (Gemini's work, only read, not run). (3) Cut014 Shot019a eye: the cooked data has no head attachment, so any fix is a guess; say so. (4) Roadmap L1-L14 in `docs/ROADMAP.md`. Nothing pushed since `269d672`; Release was rebuilt before Gemini's commit and the agent's edits, so rebuild it.
