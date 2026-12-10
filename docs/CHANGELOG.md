@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.15 (2026-12-10) — Play waits for the map
+
+_What Play does while a cutscene's map is still streaming, and the loading figure shown meanwhile (roadmap L16)._
+- **Play pressed before the map is in is held, then starts by itself (`Timeline.tsx`)**: a cutscene opened and played at once ran over an empty set (Cut020_H). Play now waits for the scene's environment info, the map's first streaming pass, its lights and the shader warm-up, shows "Loading map x% · plays when ready", and starts on its own; a second press plays at once (a map that never finishes cannot lock Play). The first pass is latched per cutscene and map, so later cell streaming around the camera no longer drops the lights and restarts the shader warm-up mid-play (that restart also lost Play on open-world maps: the warm-up was aborted and did not give the clock back). A failed environment request now counts as "no map" instead of holding Play. Checked (selftest, Release): Ch001 Act001 Sec001 Cut011 (`SP_OW_Main`), Play pressed at once: held while the map loaded (57 s) and the shaders warmed (about 15 s), then playing from 0.2 s; Ch800 A032 Cut006 held, then played to its end; Cut020_H held then played (checked on the first version of the change, not re-run after the latch).
+- **Loading percentage counts what will load (`world.ts`)**: it counted every cell of the world (17,418 on `SP_OW_Main`), so it stayed at 0-1 % for a minute. It now counts the sublevels kept and the cells picked for the cutscene. Not re-measured on screen.
+
 ## 0.7.14 (2026-12-10) — Open-world cutscene placement
 
 _Where an open-world cutscene is played (stage centre), and which cells and terrain are streamed around it._

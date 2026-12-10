@@ -336,6 +336,9 @@ export class WorldSceneStreamer {
   private overview: WorldOverview | null = null
   private streamedCellPaths = new Set<string>()
   private streamedSublevels = 0
+  /** What the first pass will load (sublevels kept, cells picked): the progress counts against these, not the whole world. */
+  private plannedSublevels = 0
+  private plannedCells = 0
   private actorSet = new Set<string>()
   private loadedNodeCount = 0
   private renderableCount = 0
@@ -363,8 +366,10 @@ export class WorldSceneStreamer {
   getStats(): WorldStreamStats {
     const totalCells = this.overview?.cells.filter((c) => !c.isHlod && c.state === 'readable').length ?? 0
     const totalSub = this.overview?.streamingLevels.filter((s) => s.state === 'readable').length ?? 0
-    const denom = Math.max(1, totalCells + totalSub + 1)
-    const done = (this.overview ? 1 : 0) + this.streamedCellPaths.size + this.streamedSublevels
+    const plannedSub = this.plannedSublevels || totalSub
+    const plannedCells = this.plannedCells || (this.overview?.cells.length ? 0 : totalCells)
+    const denom = Math.max(1, plannedCells + plannedSub + 1)
+    const done = (this.overview ? 1 : 0) + Math.min(plannedCells, this.streamedCellPaths.size) + Math.min(plannedSub, this.streamedSublevels)
     return {
       overview: this.overview,
       totalActors: Math.max(this.actorSet.size, this.overview?.persistentActorCount ?? 0),
@@ -506,6 +511,8 @@ export class WorldSceneStreamer {
     const ac = new AbortController()
     this.activeAbort = ac
     this.loading = true
+    // Until the cells are picked, expect the cutscene's own cells (so the percentage does not jump back).
+    this.plannedCells = opts?.recommendedCells?.length ?? 0
     this.emitStats()
 
     try {
@@ -542,6 +549,7 @@ export class WorldSceneStreamer {
         const detailCells = [...recommended, ...inRange]
           .filter((c) => !seen.has(c.packagePath!) && !!seen.add(c.packagePath!))
           .slice(0, opts?.maxInitialDetailCells ?? 800)
+        this.plannedCells = detailCells.length
 
         await this.streamCellBatch(detailCells, false, ac.signal)
 
@@ -573,6 +581,8 @@ export class WorldSceneStreamer {
     // the rest is other places and would load the whole world. A map without cells (a dungeon) keeps every sublevel.
     const ownOnly = ov.cells.length > 0 && subs.some((s) => own(s) === 0)
     const ordered = subs.filter((s) => !ownOnly || own(s) === 0).map((s, i) => ({ s, i })).sort((a, b) => own(a.s) - own(b.s) || a.i - b.i).map((x) => x.s).slice(0, maxSublevels)
+    this.plannedSublevels = ordered.length
+    this.emitStats()
     if (subs.length > ordered.length && !ownOnly && this.warnings.length < 200) this.warnings.push(`Sublevels: ${subs.length - ordered.length} of ${subs.length} not loaded (limit ${maxSublevels})`)
     let next = 0
     const worker = async () => {
@@ -949,6 +959,8 @@ export class WorldSceneStreamer {
     this.actorSet.clear()
     this.overview = null
     this.streamedSublevels = 0
+    this.plannedSublevels = 0
+    this.plannedCells = 0
     this.loadedNodeCount = 0
     this.renderableCount = 0
     this.instancedCount = 0

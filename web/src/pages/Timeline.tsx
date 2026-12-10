@@ -131,6 +131,8 @@ export default function Timeline({ params }: PageProps) {
   /** Shader warm-up before playing; null when done or not started. */
   const [warming, setWarming] = useState<WarmUpProgress | null>(null)
   const warmingRef = useRef(false)
+  /** Play was pressed while the map was still streaming or shaders warming; starts once both are done (L16). */
+  const [pendingPlay, setPendingPlay] = useState(false)
   const cullPos = useMemo(() => new Vector3(), [])
   /** Per level (`levelKey`), the first time the sequence shows one of its possessed actors there. */
   const possessedLevelsRef = useRef<Map<string, number>>(new Map())
@@ -210,7 +212,8 @@ export default function Timeline({ params }: PageProps) {
           if (info.primaryMapPath) setShowEnv(true)
         }
       })
-      .catch(() => {})
+      // No environment info: play without a map rather than hold Play forever (L16).
+      .catch(() => { if (!abort.signal.aborted) setEnvInfo({} as SequenceEnvironmentInfo) })
     return () => abort.abort()
   }, [path])
 
@@ -268,11 +271,17 @@ export default function Timeline({ params }: PageProps) {
   // Level actors the sequence possesses: like the game, bind them only when their level is loaded, and let the
   // sequence's copy replace the map's (a door it opens, a lamp it hides).
   const envLoading = envStats?.loading ?? true
+  // The map's first streaming pass is done (L16): latched, so later cell streaming neither holds Play nor
+  // restarts the shader warm-up. Reset when the cutscene or the map changes.
+  const [envFirstPass, setEnvFirstPass] = useState('')
+  const envKey = `${path}|${effectiveEnvMap}`
+  if (envStats && !envStats.loading && envFirstPass !== envKey) setEnvFirstPass(envKey)
+  const envReady = envFirstPass === envKey
   // The map's own lights, read once the map and its sublevels are known.
   useEffect(() => {
     const streamer = envStreamerRef.current
     const overview = streamer?.mapOverview
-    if (!showEnv || !effectiveEnvMap || !overview || envLoading) return
+    if (!showEnv || !effectiveEnvMap || !overview || !envReady) return
     const abort = new AbortController()
     const rig = (mapLightsRef.current ??= new MapLightRig())
     setLightsReady(false)
@@ -288,7 +297,7 @@ export default function Timeline({ params }: PageProps) {
       void effects.load(rig.effects, textures, abort.signal).finally(() => { evalDirty.current = true })
     })
     return () => abort.abort()
-  }, [showEnv, effectiveEnvMap, envLoading])
+  }, [showEnv, effectiveEnvMap, envReady])
 
   // Each shot's own lights (its LGTMap). They only fill the fixed light pool, so shaders do not change and the
   // warm-up need not wait for them.
@@ -302,7 +311,8 @@ export default function Timeline({ params }: PageProps) {
 
   // Shader warm-up: once the sequence, the map and its lights are in, visit every shot off screen.
   // Wait for the final light set: a program compiled under other lights is a different program.
-  const warmReady = !!player && (!showEnv || (!envLoading && lightsReady))
+  // Also wait for the scene's environment info, which may turn the map on (showEnv) a moment after opening.
+  const warmReady = !!player && !!envInfo && (!showEnv || !effectiveEnvMap || (envReady && lightsReady))
   const warmKey = warmReady ? `${path}|${showEnv ? effectiveEnvMap : ''}|${mapLit}|${shadows}` : ''
   useEffect(() => {
     const v = viewport.current
@@ -339,6 +349,20 @@ export default function Timeline({ params }: PageProps) {
     return () => abort.abort()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [warmKey])
+
+  // A held Play starts once the map has streamed and the warm-up is over (declared after the warm-up so a warm-up
+  // starting in the same commit is seen through warmingRef).
+  useEffect(() => {
+    if (!pendingPlay || !warmReady || warming || warmingRef.current) return
+    setPendingPlay(false)
+    const c = clockRef.current, root = player?.root
+    if (root && c.time >= root.sequence.end) c.time = root.sequence.start
+    c.playing = true
+    evalDirty.current = true
+    refresh()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingPlay, warmReady, warming])
+  useEffect(() => setPendingPlay(false), [path])
 
 
   useEffect(() => {
@@ -630,8 +654,13 @@ export default function Timeline({ params }: PageProps) {
     }
   }
   const play = () => {
-    if (warmingRef.current) return
     audio.current?.resume()
+    // The map is still streaming or shaders warming: hold the press instead of playing over an empty set.
+    // A second press while held plays at once (a map that never finishes must not lock Play).
+    // The warm-up is short and restores the clock itself, so a press during it is only held.
+    if (warmingRef.current) { setPendingPlay(true); return }
+    if (!pendingPlay && !c.playing && !warmReady) { setPendingPlay(true); return }
+    setPendingPlay(false)
     if (root && !c.playing && c.time >= root.sequence.end) c.time = root.sequence.start
     c.playing = !c.playing
     refresh()
@@ -646,6 +675,12 @@ export default function Timeline({ params }: PageProps) {
           {warming && (
             <div className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-md bg-black/70 px-3 py-1.5 text-xs text-neutral-200">
               {t('กำลังเตรียมเชดเดอร์', 'Preparing shaders')} {Math.round((warming.done / Math.max(1, warming.total)) * 100)}%
+            </div>
+          )}
+          {!warming && showEnv && !!effectiveEnvMap && !envReady && player && (
+            <div className="pointer-events-none absolute left-1/2 top-3 -translate-x-1/2 rounded-md bg-black/70 px-3 py-1.5 text-xs text-neutral-200">
+              {t('กำลังโหลดแผนที่', 'Loading map')} {Math.round((envStats?.progress ?? 0) * 100)}%
+              {pendingPlay && t(' · จะเล่นเมื่อพร้อม (กดอีกครั้งเพื่อเล่นเลย)', ' · plays when ready (press again to play now)')}
             </div>
           )}
           {player && viewport.current && <CameraBar nav={viewport.current.nav} lock={lock} options={options} onLock={lockTo} onFocus={focus} first={first} />}
