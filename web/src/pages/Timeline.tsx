@@ -37,6 +37,9 @@ const colors: Record<string, string> = {
   levelVisibility: 'bg-cyan-500/40',
   // Played too (they were drawn grey): geometry caches, Niagara parameters, blueprint states, colours, fades, dialogue events.
   geocache: 'bg-lime-600/40', niagara: 'bg-amber-300/40', state: 'bg-fuchsia-500/40', color: 'bg-yellow-500/40', fade: 'bg-slate-400/50', event: 'bg-pink-400/40',
+  // Event keys whose Director blueprint calls are understood (they drive the actor's state).
+  call: 'bg-rose-400/40',
+  slots: 'bg-rose-300/40',
 }
 const played = new Set(Object.keys(colors))
 

@@ -7,7 +7,7 @@ namespace Deducer.Media;
 
 /// <summary>
 /// The sections a character blueprint hides per <c>Status</c> (weapons put away, a swapped collar). Its
-/// <c>StatSwitch</c> function compares <c>Status</c> with a number, sets a list of material slot names and passes it,
+/// <c>StatSwitch</c> function (some blueprints spell it <c>StatSwich</c>) compares <c>Status</c> with a number, sets a list of material slot names and passes it,
 /// with one mesh component, to the game's "Hidden Mat Logic".
 /// </summary>
 /// <param name="Default">The class's own <c>Status</c>.</param>
@@ -54,7 +54,7 @@ internal sealed class BlueprintStates(Packages packages)
 
         var defaults = exports.FirstOrDefault(e => e.Name.StartsWith("Default__", StringComparison.Ordinal));
         var status = defaults?.Properties.FirstOrDefault(p => p.Name.Text == "Status")?.Tag?.GenericValue is int s ? s : (int?)null;
-        var function = exports.FirstOrDefault(e => e.ExportType == "Function" && e.Name == "StatSwitch");
+        var function = exports.FirstOrDefault(e => e.ExportType == "Function" && e.Name is "StatSwitch" or "StatSwich");
         if (function == null)
         {
             // A child blueprint without its own switch uses its parent's.

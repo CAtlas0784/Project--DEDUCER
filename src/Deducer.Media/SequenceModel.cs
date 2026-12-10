@@ -42,7 +42,11 @@ public sealed class SequenceSection
     /// <summary>Level visibility: the sublevels the section shows or hides (<c>Shown</c>) while it runs.</summary>
     public string[]? Levels { get; set; }
     public bool? Shown { get; set; }
+    /// <summary>Event keys: what each calls on its bound actor (<c>Bound</c> is the Director's property name for it).</summary>
+    public List<SequenceEventCall>? Calls { get; set; }
 }
+
+public sealed record SequenceEventCall(double T, string? Bound, string Function, IReadOnlyList<string> Args);
 
 public sealed record SequenceTrack(string Id, string? Binding, string Type, string RawType, string Name, List<SequenceSection> Sections);
 
@@ -72,6 +76,8 @@ public interface ISequenceSource
     PackageDiagnostic? Diagnose(string objectPath) => null;
     /// <summary>The sections a blueprint hides on one of its mesh components per state, or null.</summary>
     MeshStates? States(string blueprint, string component, string mesh) => null;
+    /// <summary>What an event key's Director blueprint entry point calls on its bound actor; null when unknown.</summary>
+    IReadOnlyList<DirectorCall>? DirectorCalls(string package, string entry) => null;
 }
 
 /// <summary>A place in a scene: the scene's file and seconds on its clock.</summary>

@@ -78,6 +78,7 @@ public sealed class SequenceReader(ISequenceSource source)
             foreach (var track in tracks.Where(t => t is { Type: "transform", RawType: not "LevelTransform" }))
                 FillTransform(track, fromLevel.FirstOrDefault(t => t.Type == "transform" && t.Binding == track.Binding));
             AddCameraAngles(tracks, bindings);
+            EventCallsToStates(tracks, bindings);
             AddShotFxMap(bindings, tracks);
             return new SequenceInfo(path, System.IO.Path.GetFileNameWithoutExtension(path), _fps, _start, _end, bindings, tracks, _missing);
         }
@@ -484,6 +485,47 @@ public sealed class SequenceReader(ISequenceSource source)
             }
         }
 
+        /// <summary>
+        /// Event keys that switch a blueprint's state (<c>StatSwitch(n)</c>, spelled <c>StatSwich</c> in some blueprints)
+        /// become state keys on the bound actor, which the player already applies. An event track plays only when every
+        /// call is understood; otherwise it stays grey ("other") with its calls in its name.
+        /// </summary>
+        private static void EventCallsToStates(List<SequenceTrack> tracks, List<SequenceBinding> bindings)
+        {
+            for (var i = 0; i < tracks.Count; i++)
+            {
+                var track = tracks[i];
+                if (track.Type != "call") continue;
+                var calls = track.Sections.SelectMany(s => (s.Calls ?? []).Select(c => (s, c))).ToList();
+                var understood = true;
+                foreach (var group in calls.GroupBy(x => x.c.Bound ?? ""))
+                {
+                    var binding = bindings.FirstOrDefault(b => b.Name.Equals(group.Key, StringComparison.OrdinalIgnoreCase))?.Id ?? track.Binding;
+                    var keys = new List<SequenceKey>();
+                    var slots = new Dictionary<string, List<SequenceKey>>();
+                    foreach (var (_, c) in group)
+                    {
+                        if (c.Function is "StatSwitch" or "StatSwich" && c.Args.Count == 1 && int.TryParse(c.Args[0], out var n) && binding != null)
+                            keys.Add(new SequenceKey(c.T, n, "constant"));
+                        // USkinnedMeshComponent::ShowMaterialSection(MaterialID, SectionIndex, bShow, LODIndex): one material slot on or off.
+                        else if (c.Function == "ShowMaterialSection" && c.Args.Count >= 3 && int.TryParse(c.Args[0], out var slot) && c.Args[2] is "true" or "false" && binding != null)
+                            (slots.TryGetValue($"slot{slot}", out var list) ? list : slots[$"slot{slot}"] = []).Add(new SequenceKey(c.T, c.Args[2] == "true" ? 1 : 0, "constant"));
+                        else understood = false;
+                    }
+                    if (slots.Count > 0)
+                        tracks.Add(new SequenceTrack($"{track.Id}-slots-{binding}", binding, "slots", track.RawType, "ShowMaterialSection",
+                            [new SequenceSection { Start = slots.Values.SelectMany(k => k).Min(k => k.T), End = group.Max(x => x.s.End),
+                                Channels = slots.ToDictionary(kv => kv.Key, kv => kv.Value.OrderBy(k => k.T).ToList()) }]));
+                    if (keys.Count == 0) continue;
+                    var end = group.Max(x => x.s.End);
+                    tracks.Add(new SequenceTrack($"{track.Id}-state-{binding}", binding, "state", track.RawType, "Status",
+                        [new SequenceSection { Start = keys.Min(k => k.T), End = end, Channels = new() { ["value"] = keys.OrderBy(k => k.T).ToList() } }]));
+                }
+                var label = string.Join(", ", calls.Select(x => $"{x.c.Function}({string.Join(",", x.c.Args)})").Distinct().Take(6));
+                tracks[i] = track with { Type = understood && calls.Count > 0 ? "call" : "other", Name = calls.Count > 0 ? label : track.Name };
+            }
+        }
+
         private static string TrackType(string raw) => raw switch
         {
             "MovieScene3DTransformTrack" => "transform",
@@ -504,6 +546,8 @@ public sealed class SequenceReader(ISequenceSource source)
             "MovieSceneLevelVisibilityTrack" => "levelVisibility",
             // A full-screen fade to FadeColor by a 0-1 curve.
             "MovieSceneFadeTrack" => "fade",
+            // Calls functions of the Director blueprint on a bound actor at its keys (see DirectorCalls).
+            "MovieSceneEventTrack" => "call",
             _ => "other",
         };
 
@@ -591,6 +635,22 @@ public sealed class SequenceReader(ISequenceSource source)
                         result.Channels = new() { ["value"] = fade };
                         foreach (var (c, name) in new[] { ("r", "R"), ("g", "G"), ("b", "B") })
                             result.Channels[c] = [new SequenceKey(start, Number(tint?[name], 0), "constant")];
+                    }
+                    break;
+                case "call":
+                    var callTimes = Items(section["EventChannel"]?["KeyTimes"]).Select(k => Number(k["Value"] ?? k, 0) / _tick).ToArray();
+                    var callValues = Items(section["EventChannel"]?["KeyValues"]).ToArray();
+                    result.Calls = [];
+                    for (var i = 0; i < Math.Min(callTimes.Length, callValues.Length); i++)
+                    {
+                        var ptrs = callValues[i]["Ptrs"];
+                        var bound = Text(ptrs?["BoundObjectProperty"]) ?? Text(ptrs?["BoundObjectProperty"]?["Path"]?.FirstOrDefault());
+                        var name = Text(ptrs?["Function"]?["ObjectName"]);
+                        var entry = name?.Split(':').LastOrDefault()?.TrimEnd((char)39);
+                        var package = Reference(ptrs?["Function"]) is { } fn ? source.FilePath(fn.Package) : null;
+                        var calls = package != null && entry != null ? source.DirectorCalls(package, entry) : null;
+                        if (calls is not { Count: > 0 }) result.Calls.Add(new SequenceEventCall(callTimes[i], bound, entry ?? "?", []));
+                        else foreach (var c in calls) result.Calls.Add(new SequenceEventCall(callTimes[i], bound, c.Function, c.Args));
                     }
                     break;
                 case "levelVisibility":

@@ -162,7 +162,7 @@ public sealed class MediaService
         MediaPage<SequenceItem>.Of(_index.Sequences.Where(s => Matches(s.Path, q)), offset, limit);
 
     /// <summary><c>GET sequence</c>: JSON bytes.</summary>
-    public byte[] Sequence(string path) => _cache.GetOrAdd("sequence-v20", Canonical(path),
+    public byte[] Sequence(string path) => _cache.GetOrAdd("sequence-v22", Canonical(path),
         () => WithGate(_seqGate, () => System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(ReadSequence(path), Container.Json)));
 
     private SequenceInfo SequenceMetadata(string path) =>
@@ -622,6 +622,12 @@ public sealed class MediaService
     }
 
     private BlueprintStates? _states;
+    private DirectorCalls? _directorCalls;
+    private IReadOnlyList<DirectorCall>? Calls(string package, string entry)
+    {
+        try { return (_directorCalls ??= new DirectorCalls(_packages)).Of(package, entry); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return null; }
+    }
 
     private MeshStates? States(string blueprint, string component, string mesh)
     {
@@ -652,6 +658,7 @@ public sealed class MediaService
         public string? ModelByName(string name) => media._modelNames.Value.GetValueOrDefault(name);
         public PackageDiagnostic? Diagnose(string objectPath) => media._diagnose?.Invoke(objectOrPath(objectPath));
         public MeshStates? States(string blueprint, string component, string mesh) => media.States(blueprint, component, mesh);
+        public IReadOnlyList<DirectorCall>? DirectorCalls(string package, string entry) => media.Calls(package, entry);
         private static string objectOrPath(string p) => p;
     }
 
@@ -674,6 +681,7 @@ public sealed class MediaService
         }
 
         public MeshStates? States(string blueprint, string component, string mesh) => media.States(blueprint, component, mesh);
+        public IReadOnlyList<DirectorCall>? DirectorCalls(string package, string entry) => media.Calls(package, entry);
         public PackageState State(string objectPath) => media._packages.State(objectPath);
         public string? FilePath(string objectPath) => media._packages.FilePath(objectPath);
         public string? ModelByName(string name) => media._modelNames.IsValueCreated ? media._modelNames.Value.GetValueOrDefault(name) : null;

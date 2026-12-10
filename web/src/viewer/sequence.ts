@@ -119,6 +119,8 @@ type Actor = {
   niagaraParams: { name: string; sections: Section[] }[]
   /** The blueprint's `Status` over time, and the value last applied to the mesh. */
   states: Section[]; shownState?: number; owner?: Actor
+  /** Material slots switched on or off by event keys (`ShowMaterialSection`): channels `slotN`, 1 shown, 0 hidden. */
+  slots: Section[]
   keyed: { key: keyof ShotKeys; sections: Section[] }[]
 }
 type ActorSpec = { actor: Actor; key: string; modelPath: string; assemble: boolean; interval: [number, number] }
@@ -285,6 +287,7 @@ export class SequencePlayer {
           geocache: [],
           niagaraParams: [],
           states: [],
+          slots: [],
           keyed: [],
         }
         level.actors.set(binding.id, actor)
@@ -349,6 +352,7 @@ export class SequencePlayer {
           }
         }
         else if (actor && t.type === 'state') actor.states.push(...t.sections)
+        else if (actor && t.type === 'slots') actor.slots.push(...t.sections)
         else if (actor && t.type === 'niagara') actor.niagaraParams.push({ name: t.name, sections: t.sections })
         else if (actor && t.type === 'color') {
           if (/lightcolor$/i.test(t.name)) actor.keyed.push({ key: 'color', sections: t.sections })
@@ -726,12 +730,21 @@ export class SequencePlayer {
   /** Hides what the blueprint hides in the actor's `Status` now, such as a weapon that is put away. */
   private applyState(actor: Actor, character: Character, time: number) {
     const { hidden, state, model } = actor.binding
-    if (!hidden && !this.stated.has(character)) return
+    if (!hidden && !actor.slots.length && !this.stated.has(character)) return
     const sections = actor.states.length ? actor.states : actor.owner?.states ?? []
     const section = at(sections, time) ?? lastEnded(sections, time)
     const value = Math.round((section && this.firstSampler(section)?.sample(time)) ?? state ?? 0)
     // -1 is the blueprint's `else` branch.
     const off = new Set(hidden?.[String(value)] ?? hidden?.['-1'] ?? [])
+    // Event keys that switch single slots act from their first key on, over the state's choice.
+    for (const s of actor.slots) {
+      for (const [name, keys] of Object.entries(s.channels ?? {})) {
+        if (!keys.length || time < keys[0].t) continue
+        const index = Number(name.slice(4)), shown = (sampleKeys(keys, time) ?? 1) >= 0.5
+        if (shown) off.delete(index)
+        else off.add(index)
+      }
+    }
     const part = character.parts.find((p) => p.path === model) ?? character.parts[0]
     for (const slot of part.slots) {
       const material = part.materials[slot.index]
