@@ -96,5 +96,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          notes="Windows x64. The MSI installs for the current user; the zip runs from any folder you can write to. See README.txt inside."
-          gh release create "$GITHUB_REF_NAME" out/* --title "DEDUCER $VERSION" --notes "$notes"
+          # The notes are the annotated tag's message (AGENTS.md "Tags"), below the install line. Checkout leaves the
+          # tag object out, so fetch it first.
+          git fetch --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+          {
+            echo "Windows x64. The MSI installs for the current user; the zip runs from any folder you can write to. See README.txt inside."
+            echo
+            git tag -l --format='%(contents)' "$GITHUB_REF_NAME" | sed '/-----BEGIN PGP SIGNATURE-----/,$d'
+          } > notes.md
+          gh release create "$GITHUB_REF_NAME" out/* --title "DEDUCER $VERSION" --notes-file notes.md

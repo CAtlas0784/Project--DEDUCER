@@ -30,6 +30,9 @@ _Grey timeline tracks, as a class (roadmap L17): which types exist, which now pl
 - **The release build failed at its tests since v0.7.7 (`SequenceTests.cs`, `RuleTests.cs`, `NiagaraGpuShaderTests.cs`, `.github/workflows`)**: two unit tests still described rules that were changed on purpose (visibility curves store "shown", 01a4984; layered scenery without a base map draws its `DetailColorMap`, fe61768) and now test the current rules (plus a test that a detail map never wins over a real base map). A live-game test threw on CI, where there is no game, instead of skipping. The workflow's actions move to their current majors (checkout v7, setup-node v7, setup-dotnet v6, upload-artifact v7), which run on Node 24.
 - Checked locally (Release): Media 58/58, Core 90/90, App 61/61 (PoC and Phase tests left out). CI not seen passing yet.
 
+### 0.7.17.6 (2026-12-10)
+- **GitHub releases did not show the tag's message (`.github/workflows/package.yml`)**: the Release step wrote one fixed line. It now fetches the annotated tag and puts its message under the install line. The v0.7.17.5 release on GitHub was edited by hand to match its Gitea tag. Checked: the v0.7.17.5 CI run passed (tests, MSI, zip). The new step runs at the next tag.
+
 ## 0.7.16 (2026-12-10) — Time of day of open-world maps
 
 _Which sun, sky light and exposure a map with the game's sky manager uses (roadmap L15)._
