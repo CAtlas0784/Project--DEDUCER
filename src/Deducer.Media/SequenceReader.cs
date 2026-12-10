@@ -556,6 +556,8 @@ public sealed class SequenceReader(ISequenceSource source)
             "MovieSceneFadeTrack" => "fade",
             // Calls functions of the Director blueprint on a bound actor at its keys (see DirectorCalls).
             "MovieSceneEventTrack" => "call",
+            // The game's own track: which shot maps (LGT/FX/ANIMap) are loaded over which time range.
+            "SPLevelPrestreamingTrack" => "prestream",
             _ => "other",
         };
 
@@ -572,9 +574,20 @@ public sealed class SequenceReader(ISequenceSource source)
                 || raw == "MovieSceneByteTrack" && name == "AspectRatioAxisConstraint") type = "aspect";
             if (type == "niagara" && Text(track["Parameter"]?["Name"]) is { Length: > 0 } parameterName) name = parameterName;
             var sections = new[] { "Sections", "AnimationSections", "ConstraintSections" }.SelectMany(list => Items(track[list])).Select(Follow).OfType<Node>()
-                .Where(s => s["bIsActive"]?.Value<bool>() != false).Select(s => Section(s, type, raw)).OrderBy(s => s.Start).ToList();
+                .Where(s => s["bIsActive"]?.Value<bool>() != false)
+                .SelectMany(s => type == "prestream" ? Prestream(s) : [Section(s, type, raw)]).OrderBy(s => s.Start).ToList();
             return new SequenceTrack(Text(track.Value["Name"]) ?? raw, binding, type, raw, name, sections);
         }
+
+        /// <summary>One section per <c>LevelKeyframes</c> entry: the levels it names, loaded (Shown) or released.</summary>
+        private IEnumerable<SequenceSection> Prestream(Node section) =>
+            Items(section["LevelKeyframes"]).Select(k => new SequenceSection
+            {
+                Start = Number(k["StartFrameNumber"]?["Value"], 0) / _tick,
+                End = Number(k["EndFrameNumber"]?["Value"], 0) / _tick,
+                Shown = k["bIsRelease"]?.Type != JTokenType.Boolean || !(bool)k["bIsRelease"]!,
+                Levels = Items(k["Entries"]).Select(e => Text(e["LevelName"])).OfType<string>().Where(n => n.Length > 0 && n != "None").ToArray(),
+            });
 
         private SequenceSection Section(Node section, string type, string raw)
         {

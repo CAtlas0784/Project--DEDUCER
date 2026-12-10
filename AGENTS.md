@@ -71,6 +71,11 @@ git diff --stat <previous>..HEAD             # files that changed
 
    Leave out a section with nothing in it. Each bullet says what changed, not only a file or commit name. For a
    `v0.7.N.K` tag the message is short: the bug, its cause, the fix, how it was checked.
+
+   **Long gaps** (user rule 2026-12-10): when the previous tag is several versions back and the full list would be
+   too long, do not copy the changelog into the tag. Write only the main **Key changes** (one bullet per version or
+   category, what it does for the user), then point to the changelog: `Full list: docs/CHANGELOG.md, 0.7.A to 0.7.B.`
+   Keep "Known gaps" and "Verified" for the version being tagged.
 3. Check it with `git tag -n30 v0.7.N` before telling the user it is done.
 4. Do not push tags or move an existing tag unless the user asks.
 

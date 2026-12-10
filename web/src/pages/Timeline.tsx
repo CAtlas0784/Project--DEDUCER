@@ -41,6 +41,7 @@ const colors: Record<string, string> = {
   call: 'bg-rose-400/40',
   slots: 'bg-rose-300/40',
   aspect: 'bg-sky-300/40',
+  prestream: 'bg-zinc-300/40',
 }
 const played = new Set(Object.keys(colors))
 
@@ -319,7 +320,13 @@ export default function Timeline({ params }: PageProps) {
     if (!player?.root || !showEnv) return
     const abort = new AbortController()
     const rig = (mapLightsRef.current ??= new MapLightRig())
-    void rig.loadShots(player.root.shots.map((s) => s.section), abort.signal).finally(() => { evalDirty.current = true })
+    // SPLevelPrestreamingTrack: the shot maps the game loads over each time range. Its LGTMaps are the shots' lights;
+    // cuts without the track fall back to the shot-name rule.
+    const loads = player.root.sequence.tracks.filter((t) => t.type === 'prestream').flatMap((t) => t.sections).filter((k) => k.shown !== false)
+    const shotMaps = loads.length
+      ? loads.flatMap((k) => (k.levels ?? []).filter((l) => /_LGTMap$/i.test(l)).map((map) => ({ start: k.start, end: k.end, map })))
+      : player.root.shots.map((s) => s.section)
+    void rig.loadShots(shotMaps, abort.signal).finally(() => { evalDirty.current = true })
     return () => abort.abort()
   }, [player, showEnv])
 

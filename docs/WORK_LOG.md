@@ -102,6 +102,8 @@
 
 - **Later**: `0.7.17.3` camera aspect tracks (letterbox bars, kept FOV axis). Next: SPLevelPrestreaming, then group 2 (CastShadows, light bools, slomo, Niagara vector/bool/colour, vector tracks).
 
+- **Later**: `0.7.17.4` prestreaming (LGTMaps per range from the game's track), checks owed by .2/.3 run, full audit 98.5 % of 237,337 tracks. L17 group 1 done; tag `v0.7.17.4` (asked by the user). Next: group 2.
+
 ## START HERE (next session) — 0.7.x order, written 2026-12-10 by Claude (Sonnet 5.5)
 
 The previous chat was too long to continue cheaply; a new chat should read `AGENTS.md`, `docs/ROADMAP.md` (L1-L17) and this list, and work it top to bottom without asking before each item. Save state here after each item (2-3 lines), one commit per category, push at the end of a block.

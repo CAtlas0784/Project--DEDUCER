@@ -235,11 +235,12 @@ export class MapLightRig {
    * Each shot's LGTMap: the lights the lighting artist placed for that shot alone, loaded by the shot's sequence
    * while it plays (`MovieSceneLevelVisibilityTrack`). Placed at the level origin, like the game streams it.
    */
-  async loadShots(sections: { start: number; end: number; sequence?: string | null }[], signal?: AbortSignal) {
+  /** `map` names the LGTMap outright (the cut's prestreaming track); otherwise it is guessed from the shot's name. */
+  async loadShots(sections: { start: number; end: number; sequence?: string | null; map?: string }[], signal?: AbortSignal) {
     const token = ++this.shotToken
     this.shots = []
-    const found = await Promise.all(sections.filter((s) => s.sequence).map(async (s) => {
-      const path = shotLightMap(s.sequence!)
+    const found = await Promise.all(sections.filter((s) => s.map || s.sequence).map(async (s) => {
+      const path = s.map ?? shotLightMap(s.sequence!)
       const data = await get<MapLightingJson>('world/lights', { path }, signal).catch(() => null)
       const level = levelKey(path)
       const lights = (data?.lights ?? []).filter((l) => l.kind !== 'directional' && l.affects !== 'none')
