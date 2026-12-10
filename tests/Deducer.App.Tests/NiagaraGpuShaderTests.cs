@@ -51,7 +51,10 @@ public class NiagaraGpuShaderTests
     private static (GameLibrary Lib, Packages Pkgs, MaterialReader Mats, NiagaraGpuShaderExtractor Extractor)? TryOpenLive()
     {
         var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
-        var settings = DeducerSettings.Load(root);
+        // CI has no game: the settings loader throws when it cannot find Silver Palace, which means "skip" here.
+        DeducerSettings settings;
+        try { settings = DeducerSettings.Load(root); }
+        catch (Deducer.Core.Config.ConfigException) { return null; }
         if (string.IsNullOrWhiteSpace(settings.GameDir) || !Directory.Exists(settings.GameDir)) return null;
         var store = new SecureKeyStore();
         var disc = KeyDiscoveryService.DiscoverAll(root, settings, store);

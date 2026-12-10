@@ -106,8 +106,9 @@ public class SequenceTests
         Assert.Equal([(1.5, 7.0), (2.5, 3.0)], keys.Select(k => (k.T, k.V)));
     }
 
-    [Fact] public void VisibilityIsTheOppositeOfHidden() =>
-        Assert.Equal([0, 1], Track(Read(), "visibility", "C-1").Sections[0].Channels!["visible"].Select(k => k.V));
+    // The curve stores "shown" (UE applies SetActorHiddenInGame(!value)); Cut022 hides its hall doors this way (01a4984).
+    [Fact] public void VisibilityCurveStoresShown() =>
+        Assert.Equal([1, 0], Track(Read(), "visibility", "C-1").Sections[0].Channels!["visible"].Select(k => k.V));
 
     [Fact] public void TransformIsConvertedAndBaked()
     {

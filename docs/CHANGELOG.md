@@ -26,6 +26,10 @@ _Grey timeline tracks, as a class (roadmap L17): which types exist, which now pl
 - **Checks owed from 0.7.17.2 and 0.7.17.3**: letterbox bars measured on a 710x478 canvas: 40 px top and bottom (8.27 %), right for 16:9. Paraffin_QTE_H sword: at the key the visible slots match the keys (slots 0 and 1 hidden, 2 shown); only one of the 7 sword bindings had its mesh loaded during the sample, so this is one case.
 - **Audit of every cutscene, group 1 of L17 done**: 192 main sequences and every nested sequence (6,882): 237,337 tracks, 233,758 play (98.5 %), 3,579 grey. This counts nested sequences, unlike the 147,843 of 0.7.17.2. Still grey from group 1: Event calls `ResetLiquidSpring()` (5 cuts, needs a liquid spring), `SetVariableBool(Activate,true)` (2), `SetForcedLOD(1)` (1), and 5 event entries in `Chapter778A_Act017a/b` and `9015` whose Director bytecode is not followed yet. Next: group 2 (CastShadows, light bools, slomo, Niagara vector/bool/colour, vector tracks). Sequence cache `sequence-v24`.
 
+### 0.7.17.5 (2026-12-10)
+- **The release build failed at its tests since v0.7.7 (`SequenceTests.cs`, `RuleTests.cs`, `NiagaraGpuShaderTests.cs`, `.github/workflows`)**: two unit tests still described rules that were changed on purpose (visibility curves store "shown", 01a4984; layered scenery without a base map draws its `DetailColorMap`, fe61768) and now test the current rules (plus a test that a detail map never wins over a real base map). A live-game test threw on CI, where there is no game, instead of skipping. The workflow's actions move to their current majors (checkout v7, setup-node v7, setup-dotnet v6, upload-artifact v7), which run on Node 24.
+- Checked locally (Release): Media 58/58, Core 90/90, App 61/61 (PoC and Phase tests left out). CI not seen passing yet.
+
 ## 0.7.16 (2026-12-10) — Time of day of open-world maps
 
 _Which sun, sky light and exposure a map with the game's sky manager uses (roadmap L15)._
