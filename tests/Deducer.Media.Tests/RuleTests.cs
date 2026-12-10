@@ -26,7 +26,13 @@ public class RuleTests
         Assert.Equal(("/x/T_A_NRM", "/x/T_A_NRM", "nrm"), (m.Normal, m.Orm, m.OrmLayout));
     }
 
-    [Fact] public void SecondaryMapsAreNotTheMainMap() => Assert.Null(Pbr(("DetailColorMap", "/x/T_Rust_D")).BaseColor);
+    // A detail map never wins over the material's own base map...
+    [Fact] public void SecondaryMapsAreNotTheMainMap() =>
+        Assert.Equal("/x/T_A_D", Pbr(("DetailColorMap", "/x/T_Rust_D"), ("BaseMap", "/x/T_A_D")).BaseColor);
+
+    // ...but layered scenery without one draws its tiled DetailColorMap, not plain white (fe61768).
+    [Fact] public void LayeredSurfaceWithoutBaseMapUsesItsDetailMap() =>
+        Assert.Equal("/x/T_Rust_D", Pbr(("DetailColorMap", "/x/T_Rust_D")).BaseColor);
 
     [Fact] public void TintComesFromTheVector()
     {
