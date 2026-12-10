@@ -101,7 +101,7 @@ public sealed class MediaService
     }
 
     /// <summary><c>GET model</c>: DMDL.</summary>
-    public byte[] Model(string path) => _cache.GetOrAdd("model-v14", Canonical(path), () => WithGate(_convertGate, () => ReadModel(path).ToDmdl()));
+    public byte[] Model(string path) => _cache.GetOrAdd("model-v15", Canonical(path), () => WithGate(_convertGate, () => ReadModel(path).ToDmdl()));
 
     public MeshData ReadModel(string path) => IsSkeletal(path) ? _skeletal.Convert(path) : _static.Convert(path);
 
@@ -435,8 +435,12 @@ public sealed class MediaService
         };
     }
 
-    public WorldOverview ReadWorldOverview(string path) =>
-        WorldScene.ReadOverview(Canonical(path));
+    /// <summary>Kept on disk: SP_OW_Main's overview (17,418 cells) takes about 20 s to build, at every cutscene that opens it.</summary>
+    public WorldOverview ReadWorldOverview(string path)
+    {
+        var canonical = Canonical(path);
+        return CachedIndexJson($"world-overview-v1|{canonical}", () => WorldScene.ReadOverview(canonical));
+    }
 
     private MapLightReader? _lights;
     /// <summary>Point, spot and rect lights placed in a level.</summary>

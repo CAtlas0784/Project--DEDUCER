@@ -162,7 +162,11 @@ public static class MaterialRules
             _ => "opaque",
         };
         float[] color = [1, 1, 1, 1];
-        foreach (var name in cameraFade != null ? ["color", .. TintNames] : layered ? ["detailmapcolor", .. TintNames] : TintNames)
+        // River and sea water (M_RiverWater_Opaque…) has no base map: its body colour is "Color Deep". Without it the
+        // river came out as a white sheet across open-world cutscenes (Cut011_H).
+        string[] tintNames = cameraFade != null ? ["color", .. TintNames] : layered ? ["detailmapcolor", .. TintNames]
+            : baseColor == null ? ["colordeep", .. TintNames] : TintNames;
+        foreach (var name in tintNames)
         {
             var hit = p.Vectors.FirstOrDefault(v => Normalize(v.Key) == name);
             if (hit.Key == null) continue;

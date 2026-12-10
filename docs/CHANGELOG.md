@@ -33,6 +33,13 @@ _Grey timeline tracks, as a class (roadmap L17): which types exist, which now pl
 ### 0.7.17.6 (2026-12-10)
 - **GitHub releases did not show the tag's message (`.github/workflows/package.yml`)**: the Release step wrote one fixed line. It now fetches the annotated tag and puts its message under the install line. The v0.7.17.5 release on GitHub was edited by hand to match its Gitea tag. Checked: the v0.7.17.5 CI run passed (tests, MSI, zip). The new step runs at the next tag.
 
+### 0.7.17.7 (2026-12-10)
+- **Open-world cutscenes sat at "Loading map 2%" for about a minute (`MediaService.cs`, `Backend.cs`)**: SP_OW_Main's overview (17,418 cells) was rebuilt at every open and every reload (20.5 s), and the cutscene's sound cues likewise (18.6 s), both at once. Both are kept on disk now: 0.99 s and 0.88 s when asked again (Cut011_H).
+- **The loading percentage went backwards (`world.ts`)**: it counted against the cutscene's 16 cells, then 160 once the sublevels were in (49 % fell to 23 %). The cells are picked as soon as the overview arrives; Cut011_H now rises from 0 to 100 % without a step back.
+- **Rivers were a white sheet (`Materials.cs`)**: `MI_RiverWater_Opaque` has no base map; its body colour is the vector "Color Deep", now read when a material has no base map (dark blue 152a45 in Cut011_H). Unit test added. Model cache kind `model-v15`, so all models are converted once more.
+- **Why the view reloads is now written down (`MainForm.cs`)**: every WebView2 failure that reloads the page (and with it the map and the shaders) is appended to `%LOCALAPPDATA%\DEDUCERiew-failures.log` with its kind (GPU process gone, renderer unresponsive or out of memory). The cause of the freezes is not found yet.
+- Measured, not fixed yet: 202 exact duplicate meshes of 69,688 in Cut011_H (141 the same mesh in two cells), too few to be all of the flicker; 160 cells loaded where the cutscene names 16. Checked: Debug selftest on Cut011_H; Release not rebuilt (DEDUCER was open).
+
 ## 0.7.16 (2026-12-10) — Time of day of open-world maps
 
 _Which sun, sky light and exposure a map with the game's sky manager uses (roadmap L15)._

@@ -1124,9 +1124,13 @@ internal sealed class Backend : IDisposable
                 return Reply.Json(s.Audio.VideoCues(video, Text("voice"), Text("text") ?? s.Settings.Language));
             case ("GET", "audio/cues"):
                 var sequence = s.Library.Get(Need("path")).Path;
-                var (start, fps, events) = s.Media.SequenceEvents(sequence);
-                return Reply.Json(s.Audio.SequenceCues(sequence, events.Select(e => new SequenceEvent(e.Time, e.Id)).ToArray(), start, fps,
-                    Text("voice"), Text("text") ?? s.Settings.Language));
+                var (voice, textLang) = (Text("voice"), Text("text") ?? s.Settings.Language);
+                // Kept on disk (about 20 s for an open-world cut, at every open and every reload).
+                return Reply.Json(s.Media.CachedIndexJson($"cues-v1|{sequence}|{voice}|{textLang}", () =>
+                {
+                    var (start, fps, events) = s.Media.SequenceEvents(sequence);
+                    return s.Audio.SequenceCues(sequence, events.Select(e => new SequenceEvent(e.Time, e.Id)).ToArray(), start, fps, voice, textLang);
+                }));
 
             case ("GET", "story/levels"):
                 var levelSequence = s.Library.Get(Need("path")).Path;

@@ -519,6 +519,22 @@ export class WorldSceneStreamer {
       const ov = await get<WorldOverview>('world/overview', { path: mapPath }, ac.signal)
       if (ac.signal.aborted || this.disposed) return
       this.overview = ov
+      // Pick the cells now, so the progress counts against the final number from the start (it used to expect the
+      // cutscene's 16, then 160 after the sublevels: 49 % fell to 23 %).
+      const focus = ov.cells.length > 0
+        ? (opts?.stageCenter ? new THREE.Vector3(opts.stageCenter[0], opts.stageCenter[1], opts.stageCenter[2]) : this.pickInitialFocus(ov))
+        : null
+      this.rangeScale = opts?.rangeScale ?? 1
+      this.includeHlod = !!opts?.includeHlod
+      const recSet = new Set((opts?.recommendedCells ?? []).map((x) => x.toLowerCase()))
+      const seen = new Set<string>()
+      const detailCells = focus
+        ? [...ov.cells.filter((c) => !c.isHlod && c.state === 'readable' && c.packagePath && recSet.has(c.packagePath.toLowerCase())),
+          ...selectStreamingCells(ov.cells, focus, { hlod: false, rangeScale: this.rangeScale })]
+          .filter((c) => !seen.has(c.packagePath!) && !!seen.add(c.packagePath!))
+          .slice(0, opts?.maxInitialDetailCells ?? 800)
+        : []
+      this.plannedCells = detailCells.length
       this.emitStats()
 
       // 1. Stream all pages of the root map
@@ -535,22 +551,7 @@ export class WorldSceneStreamer {
       if (ac.signal.aborted || this.disposed) return
 
       // 2. Stream nearby World Partition _Generated_ cells first so Open World cities appear promptly
-      if (ov.cells.length > 0) {
-        const focus = opts?.stageCenter
-          ? new THREE.Vector3(opts.stageCenter[0], opts.stageCenter[1], opts.stageCenter[2])
-          : this.pickInitialFocus(ov)
-
-        this.rangeScale = opts?.rangeScale ?? 1
-        this.includeHlod = !!opts?.includeHlod
-        const recSet = new Set((opts?.recommendedCells ?? []).map((x) => x.toLowerCase()))
-        const recommended = ov.cells.filter((c) => !c.isHlod && c.state === 'readable' && c.packagePath && recSet.has(c.packagePath.toLowerCase()))
-        const inRange = selectStreamingCells(ov.cells, focus, { hlod: false, rangeScale: this.rangeScale })
-        const seen = new Set<string>()
-        const detailCells = [...recommended, ...inRange]
-          .filter((c) => !seen.has(c.packagePath!) && !!seen.add(c.packagePath!))
-          .slice(0, opts?.maxInitialDetailCells ?? 800)
-        this.plannedCells = detailCells.length
-
+      if (focus) {
         await this.streamCellBatch(detailCells, false, ac.signal)
 
         if (opts?.includeHlod) {
