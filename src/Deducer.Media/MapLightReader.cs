@@ -178,7 +178,56 @@ public sealed class MapLightReader(Packages packages)
                     _ => "both",
                 }, unit, warmth));
         }
+        if (exports.FirstOrDefault(e => e.ExportType == "SkyManager") is { } manager && TimeOfDay(manager, templates) is { } tod)
+        {
+            sky = tod.Sky ?? sky;
+            exposure = tod.Exposure ?? exposure;
+            // The manager's own sun; other directional lights (the weather's lightning flash) are not the sun.
+            var sunActor = (manager.Properties.FirstOrDefault(p => p.Name.Text == "DirectionalLight")?.Tag?.GenericValue as FPackageIndex)?.Name;
+            var sunAt = sunActor == null ? -1 : lights.FindIndex(l => l.Kind == "directional" && l.Actor.Equals(sunActor, StringComparison.OrdinalIgnoreCase));
+            if (sunAt >= 0)
+            {
+                lights.RemoveAll(l => l.Kind == "directional" && l != lights[sunAt]);
+                var sun = lights.First(l => l.Kind == "directional");
+                lights[lights.IndexOf(sun)] = sun with { Intensity = tod.SunIntensity ?? sun.Intensity, Color = tod.SunColor ?? sun.Color };
+            }
+        }
         return new MapLighting(lights, sky, exposure, main, manual, reflections, post?.Post, effects, manualActor, mainActor, grades, fog);
+    }
+
+    /// <summary>
+    /// The level's time of day: a <c>SkyManager</c> names its preset (<c>SettingsName</c>, e.g. <c>Sky_World_Sunny_Noon</c>,
+    /// asset <c>DA_Sky_Sky_World_Sunny_Noon</c>), a <c>SkyManagerDataAsset</c> holding the sun, the sky light and the
+    /// post-process the game applies over the level's own placeholders (<c>SP_OW_Main</c>'s sky light is a red boss-stage
+    /// capture). A preset may leave a setting to its <c>ParentConfig</c>. Not read: fog, the sun's direction (the preset
+    /// has none of its own here), the toon light settings (<c>ToonIntensityScale</c>, <c>ToonTemperature</c>).
+    /// </summary>
+    private (MapSky? Sky, float? Exposure, float? SunIntensity, float[]? SunColor)? TimeOfDay(UObject manager, Dictionary<string, UObject?> templates)
+    {
+        if (manager.Properties.FirstOrDefault(p => p.Name.Text == "SettingsName")?.Tag?.GenericValue?.ToString() is not { Length: > 0 } name || name == "None") return null;
+        var file = packages.Provider.Files.Values.FirstOrDefault(f => f.Extension == "uasset"
+            && f.NameWithoutExtension.Equals("DA_Sky_" + name, StringComparison.OrdinalIgnoreCase) && !f.Path.Contains("_Mobile", StringComparison.OrdinalIgnoreCase));
+        if (file == null) return null;
+        try
+        {
+            var chain = new List<UObject>();
+            for (UObject? preset = packages.Load(file.Path).GetExports().FirstOrDefault(x => x.ExportType == "SkyManagerDataAsset"); preset != null && chain.Count < 4;
+                 preset = (preset.Properties.FirstOrDefault(p => p.Name.Text == "ParentConfig")?.Tag?.GenericValue as FPackageIndex)?.Load<UObject>())
+                chain.Add(preset);
+            object? Setting(string key) => chain.Select(c => c.Properties.FirstOrDefault(p => p.Name.Text == key)?.Tag?.GenericValue).FirstOrDefault(v => v != null);
+            var skyLight = (Setting("SkyLightSettings") as FPackageIndex)?.Load<UObject>();
+            var sun = (Setting("DirectionalLightSettings") as FPackageIndex)?.Load<UObject>();
+            var exposure = Setting("PostProcessSettings") is FScriptStruct { StructType: FStructFallback settings } ? Exposure(settings) : null;
+            float[]? color = null;
+            if (sun != null)
+            {
+                color = LinearColor(sun, templates);
+                if (Bool(sun, "bUseTemperature", templates) == true && Tint([1, 1, 1], Float(sun, "Temperature", templates) ?? 6500f) is { } warm)
+                    color = [color[0] * warm[0], color[1] * warm[1], color[2] * warm[2]];
+            }
+            return (skyLight == null ? null : Sky(skyLight, templates), exposure, sun == null ? null : Float(sun, "Intensity", templates), color);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return null; }
     }
 
     // The defaults are the component's own (HeightFogComponent.cpp).
@@ -339,6 +388,12 @@ public sealed class MapLightReader(Packages packages)
         if (volume.Properties.FirstOrDefault(p => p.Name.Text == "bUnbound")?.Tag?.GenericValue is not true) return null;
         if (volume.Properties.FirstOrDefault(p => p.Name.Text == "bEnabled")?.Tag?.GenericValue is false) return null;
         if (volume.Properties.FirstOrDefault(p => p.Name.Text == "Settings")?.Tag?.GenericValue is not FScriptStruct { StructType: FStructFallback settings }) return null;
+        return Exposure(settings);
+    }
+
+    /// <summary>Post-process settings' fixed exposure: the middle of the auto-exposure range plus bias.</summary>
+    private static float? Exposure(FStructFallback settings)
+    {
         float? Get(string name) => settings.Properties.FirstOrDefault(p => p.Name.Text == name)?.Tag?.GenericValue switch { float f => f, double d => (float)d, _ => null };
         if (Get("AutoExposureMinBrightness") is not { } min) return null;
         var max = Get("AutoExposureMaxBrightness") ?? min;
