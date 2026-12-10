@@ -74,3 +74,17 @@
 ### 2026-12-10 — Claude agent: open-world placement (in progress)
 - Read the previous agent's diff: resolver now composes each actor's transform keys with its attach chain (shot MoveActor -> main-sequence anchor), stage = anchor median / median of actors with outliers dropped; `cameraFocus` = stage; `Timeline.tsx` prefers `cameraFocus`; `sequence.ts` looks attach targets up in parent levels (`findActor`); `seqenv` kind bumped to v4. Looks coherent. Next: check how `stageCenter` y is used in the streamer, build, probe 2-3 cuts.
 - Checked: Debug app builds (0 errors; killed the old agent's leftover `--selftest` Deducer that locked the dll), `vite build` ok. `ResolverProbe` on 3 cuts: Ch800 Cut002_H stage 883,346,282 (n=638, was 442,176,144), Ch001 Cut011 1662,321,364, Cut020_H 0,0,0 -> ignored, map focus used. NOT verified: any screenshot (characters on terrain), that the anchor-composed height matches the terrain, Cut020_H render identity. Changelog 0.7.14 written; committing now.
+
+## START HERE (next session) — 0.7.x order, written 2026-12-10 by Claude (Sonnet 5.5)
+
+The previous chat was too long to continue cheaply; a new chat should read `AGENTS.md`, `docs/ROADMAP.md` (L1-L17) and this list, and work it top to bottom without asking before each item. Save state here after each item (2-3 lines), one commit per category, push at the end of a block.
+
+1. **Check last night's unverified changes** (regression risk): close the user's app, `dotnet build src/Deducer.App -c Release`; open Chapter800 Cut002_H (characters must stand on terrain, `be5d618`), Chapter000 Cut020_H (airship set must load, about 2,956 records), Chapter001 Act001 Sec001 Cut011 (open world must not load the whole world, `734e9ba`). One screenshot each, delete afterwards. Fix whatever is wrong as `0.7.14.K`.
+2. **L16 Play waits for the map** (empty set when Play is pressed at once): small, the user hits it every time.
+3. **L15 open-world lighting** (red tint, white ground in Chapter800 A032 Cut006): sun/sky colour and exposure of `SP_OW_Main` when the shot's LGTMap lights are missing.
+4. **L17 grey timeline tracks as a class**, starting with material swaps (`ComponentMaterialTrack`, `PrimitiveMaterialTrack`), `LevelVisibilityTrack`, `MaterialParameterCollectionTrack`; rerun `scripts/selftest/audit_sequences.js` on 60+ cuts first.
+5. **L3 open world**: stream cells by distance and size to the camera, scene-cache single-flight, the per-map audit probe.
+6. **L4 textures**: 422 falls back to PNG and the failure is cached; one DTEX per path.
+7. **L5 culling leftovers**, then L8 (Cut014 eye, a guess: say so), L6, L7, L10, L11, L1 (compare with the game), L13 (tags only when asked).
+
+Token rule: the user is on Claude Pro with little weekly quota; no long repeated runs, no 6-minute PoC test, clean scratch output, and set a shutdown when asked.
