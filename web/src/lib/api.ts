@@ -1245,6 +1245,8 @@ export type Key = { t: number; v: number | boolean; interp?: string }
 export type Section = {
   start: number; end: number; anim?: string | null; vfx?: string | null; model?: string | null; binding?: string | null; sequence?: string | null
   socket?: string | null; startOffset?: number | null; playRate?: number | null; channels?: Record<string, Key[]> | null
+  /** Level visibility sections: the sublevels shown or hidden while the section runs. */
+  levels?: string[] | null; shown?: boolean | null
 }
 export type Track = { id: string; binding?: string | null; type: string; rawType: string; name: string; sections: Section[] }
 export type Binding = { id: string; name: string; kind: 'actor' | 'camera' | 'spawnable' | 'vfx' | 'geocache'; hidden?: Record<string, number[]> | null; state?: number; parent?: string | null; model?: string | null; missing?: boolean | string | null; assemble?: boolean

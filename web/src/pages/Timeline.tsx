@@ -34,6 +34,7 @@ type Lane = { key: string; label: string; type: string; depth: number; bars: Bar
 const colors: Record<string, string> = {
   voice: 'bg-pink-500/50', sound: 'bg-lime-500/40', music: 'bg-indigo-400/40',
   animation: 'bg-emerald-500/50', transform: 'bg-sky-500/50', cameraCut: 'bg-amber-500/50', shot: 'bg-violet-500/50', visibility: 'bg-rose-500/40', float: 'bg-teal-500/40', attach: 'bg-orange-500/40', vfx: 'bg-amber-400/50',
+  levelVisibility: 'bg-cyan-500/40',
 }
 const played = new Set(Object.keys(colors))
 
@@ -42,6 +43,7 @@ function makeLanes(level: Level, depth = 0, prefix = '', map = (time: number) =>
   const names = new Map(sequence.bindings.map((b) => [b.id, b.name]))
   const label = (s: Section, type: string) => {
     if (type === 'cameraCut') return names.get(s.binding ?? '') ?? ''
+    if (type === 'levelVisibility') return `${s.shown === false ? 'Hide' : 'Show'} ${(s.levels ?? []).map(stem).join(', ')}`
     const path = s.anim ?? s.sequence ?? s.model
     return path ? stem(path) : ''
   }
@@ -133,6 +135,8 @@ export default function Timeline({ params }: PageProps) {
   const warmingRef = useRef(false)
   /** Play was pressed while the map was still streaming or shaders warming; starts once both are done (L16). */
   const [pendingPlay, setPendingPlay] = useState(false)
+  /** The sequence's screen fade (Fade track), drawn over the view. */
+  const fadeRef = useRef<HTMLDivElement>(null)
   const cullPos = useMemo(() => new Vector3(), [])
   /** Per level (`levelKey`), the first time the sequence shows one of its possessed actors there. */
   const possessedLevelsRef = useRef<Map<string, number>>(new Map())
@@ -437,9 +441,18 @@ export default function Timeline({ params }: PageProps) {
         evalDirty.current = false
         const applyTime = (time: number) => {
           // The last section ends at `end`, so stay just inside it.
-          const levels = storyLevelsRef.current ? levelStateAt(storyLevelsRef.current, possessedLevelsRef.current, time) : null
+          const story = storyLevelsRef.current ? levelStateAt(storyLevelsRef.current, possessedLevelsRef.current, time) : null
+          // The sequence's own level visibility sections act over the story graph's state while they run.
+          const seqLevels = p.levelVisibilityAt(time, story)
+          const levels = story || seqLevels.size ? new Map([...(story ?? []), ...seqLevels]) : null
           p.storyHiddenLevels = new Set(levels ? [...levels].filter(([, shown]) => !shown).map(([key]) => key) : [])
           p.evaluate(Math.min(time, sequence.end - 1e-4), v.activeCamera ?? v.camera)
+          const fade = p.fadeAt(time), fadeEl = fadeRef.current
+          if (fadeEl) {
+            fadeEl.style.opacity = String(fade?.amount ?? 0)
+            // The fade colour is linear; the page needs sRGB.
+            if (fade) fadeEl.style.backgroundColor = `rgb(${fade.color.map((c) => Math.round(255 * Math.min(1, c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055))).join(',')})`
+          }
           if (!focusBlurRef.current && p.camera) p.camera.userData.lens = null
           const camera = (c.gameCamera && p.camera) || v.camera
           if (levels) envStreamerRef.current?.setLevelShown(levels)
@@ -675,6 +688,7 @@ export default function Timeline({ params }: PageProps) {
       <div className="flex min-w-0 flex-1 flex-col gap-2.5">
         <div className="relative min-h-0 flex-[3] overflow-hidden rounded-xl bg-card">
           <div ref={host} className="absolute inset-0" />
+          <div ref={fadeRef} className="pointer-events-none absolute inset-0 bg-black opacity-0" />
           {player && <Subtitle audio={audio.current} clock={c} listeners={clockListeners.current} />}
           {warming && (
             <div className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-md bg-black/70 px-3 py-1.5 text-xs text-neutral-200">

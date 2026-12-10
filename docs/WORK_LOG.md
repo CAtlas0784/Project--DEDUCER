@@ -85,6 +85,11 @@
 - **Later the same day**: `0.7.14.1` (other worlds' sublevels hidden, from the game's table), `0.7.15.1` (Play latch: held forever on Cut020_H, released over an empty set on Cut006; fixed and re-checked), `0.7.16` (L15 time-of-day preset; Cut006 no longer red or white; Cut002_H daylight, looks milky, not compared with the game). Mind Palace ghost colour still not seen: none of the 26 `MindPalace/Interaction` models uses a `MindGhost`/`RMFMP` material. New roadmap rows L18-L20. Next: L17, L3, L4, L5.
 - **L15 findings (fixed in 0.7.16)**: `SP_OW_Main`'s sky light uses `TOD_OW_Main/Sunny/SLD_BishopBoss_Stage2` (a red boss-stage HDRI, SH DC 0.48/0.12/0.10, intensity 5): that is the red tint. The game's time of day is a `SkyManagerDataAsset` (`DA_Sky_Sky_World_<Weather>_<Time>`) holding the sun, sky light, height fog and post-process (exposure) and switching World Partition data layers (`Sky_World_Noon`, `Sky_Light_Day`, `Weather_NoRain`). DEDUCER reads no data layers, so it uses the persistent placeholder and loads cells of every layer.
 
+### 2026-12-10 (afternoon) — Claude (Sonnet 5.5): L17 part 1, version rule
+
+- **Asked by**: the user — continue L17; "numbers only go forward" rule written into `AGENTS.md`.
+- **State**: `0.7.17` done and checked as the changelog says (level visibility and fade play; audit of 70 cuts). Not visually confirmed: the level visibility frame (taken during warm-up). Next in L17: material tracks; then L3, L4, L5.
+
 ## START HERE (next session) — 0.7.x order, written 2026-12-10 by Claude (Sonnet 5.5)
 
 The previous chat was too long to continue cheaply; a new chat should read `AGENTS.md`, `docs/ROADMAP.md` (L1-L17) and this list, and work it top to bottom without asking before each item. Save state here after each item (2-3 lines), one commit per category, push at the end of a block.

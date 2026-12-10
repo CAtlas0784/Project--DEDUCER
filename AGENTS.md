@@ -12,10 +12,15 @@ How the numbers work (decided with the user on 2026-12-09):
 
 - Work is sorted into 0.7.x and 0.8.x in `docs/ROADMAP.md`. Do the 0.7.x list (including "Leftovers") first; 0.8.x work starts only when the user says so.
 - DEDUCER stays on **0.7.x** until the user says otherwise. The next category version is the highest `## 0.7.N`
-  heading in `docs/CHANGELOG.md` plus one; a small fix to an existing version is its `0.7.N.K` (K counts from 1).
+  heading in `docs/CHANGELOG.md` plus one; a small fix is a `0.7.N.K` of the newest version only (K counts from 1; see "Numbers only go forward").
   Do not move to 0.8, 1.0 or any other line on your own.
 - Do not pile everything into the newest heading: one heading, one category. (The old 0.7.8 was split into
-  0.7.8-0.7.11 on 2026-12-09 for this reason.) A change that fits no existing category opens the next version.
+  0.7.8-0.7.11 on 2026-12-09 for this reason.) New work (a new category) opens the next version; it never goes back into an older heading.
+- **Numbers only go forward** (user rule 2026-12-10). Never renumber or relabel a version that is already written,
+  committed or pushed, and never add a `.K` to an older version. A fix, even one to code from an older version,
+  is a `.K` of the **newest** `0.7.N`; new work that fits no open category is the next `0.7.N+1`. Example: with
+  `0.7.16` the newest, a bug in 0.7.9's lighting is `0.7.16.1`, not `0.7.9.1`. (`0.7.14.1` of 2026-12-10 broke this
+  and stays as written.)
 - Every version heading in `docs/CHANGELOG.md` reads `## 0.7.N (date) — Category` followed by an italic line saying
   what the category covers; a fix to it is a `### 0.7.N.K (date)` block under that heading.
 - `1.0.63.6` (shown in the app's footer) is the Silver Palace client version, not DEDUCER's.

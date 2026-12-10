@@ -191,6 +191,10 @@ export class SequencePlayer {
   levelHidden = new Set<string>()
   /** Levels (`levelKey`) the story graph has unloaded at the current time: their possessed actors are not drawn. */
   storyHiddenLevels: ReadonlySet<string> = new Set<string>()
+  /** Level visibility sections of every (sub)sequence, in root time: sublevels shown or hidden while each runs. */
+  readonly levelVisibility: { start: number; end: number; levels: string[]; shown: boolean }[] = []
+  /** Fade sections in root time; `a`, `b` map root time back to the section's own (`local = (t - b) / a`). */
+  readonly fades: { start: number; end: number; keys: Key[]; color: [number, number, number]; a: number; b: number }[] = []
   /** After each evaluate: `level|actor` → shown, for possessed map actors the player draws no model for. */
   readonly mapActorShown = new Map<string, boolean>()
   /**
@@ -305,7 +309,18 @@ export class SequencePlayer {
       for (const t of seq.tracks) {
         const actor = t.binding ? level.actors.get(t.binding) : undefined
         if (t.type === 'cameraCut') level.cuts.push(...t.sections)
-        else if (t.type === 'shot') {
+        else if (t.type === 'levelVisibility') {
+          for (const s of t.sections) {
+            const start = Math.max(range[0], scaleA * s.start + offsetB), end = Math.min(range[1], scaleA * s.end + offsetB)
+            if (end > start && s.levels?.length) this.levelVisibility.push({ start, end, levels: s.levels.map(levelKey), shown: s.shown !== false })
+          }
+        } else if (t.type === 'fade') {
+          for (const s of t.sections) {
+            const start = Math.max(range[0], scaleA * s.start + offsetB), end = Math.min(range[1], scaleA * s.end + offsetB)
+            const ch = s.channels
+            if (end > start && ch?.value?.length) this.fades.push({ start, end, keys: ch.value, color: [Number(ch.r?.[0]?.v ?? 0), Number(ch.g?.[0]?.v ?? 0), Number(ch.b?.[0]?.v ?? 0)], a: scaleA, b: offsetB })
+          }
+        } else if (t.type === 'shot') {
           for (const section of t.sections) {
             const shot: Level['shots'][number] = { section, level: null }
             level.shots.push(shot)
@@ -587,6 +602,25 @@ export class SequencePlayer {
     }
     walk(this.root)
     return out
+  }
+
+  /**
+   * `levelKey` → shown for every level a level visibility section names: what a running section sets (the later one
+   * wins), else `base` (the story graph's state) or the opposite of what its sections set: Unreal restores a level
+   * when its section ends, and the shot sublevels (`…_ANIMap`, `_LGTMap`, `_FXMap`) are only shown while their shot runs.
+   */
+  levelVisibilityAt(time: number, base?: ReadonlyMap<string, boolean> | null): Map<string, boolean> {
+    const out = new Map<string, boolean>()
+    for (const s of this.levelVisibility) for (const key of s.levels) if (!out.has(key)) out.set(key, base?.get(key) ?? !s.shown)
+    for (const s of [...this.levelVisibility].sort((a, b) => a.start - b.start))
+      if (time >= s.start && time < s.end) for (const key of s.levels) out.set(key, s.shown)
+    return out
+  }
+
+  /** The screen fade at `time` (amount 0-1 and linear colour), or null when no fade section runs. */
+  fadeAt(time: number): { amount: number; color: [number, number, number] } | null {
+    const f = this.fades.find((s) => time >= s.start && time < s.end)
+    return f ? { amount: Math.min(1, Math.max(0, sampleKeys(f.keys, (time - f.b) / f.a) ?? 0)), color: f.color } : null
   }
 
   evaluate(time: number, camera?: THREE.Camera) {

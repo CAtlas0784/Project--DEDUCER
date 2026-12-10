@@ -39,6 +39,9 @@ public sealed class SequenceSection
     public double? StartOffset { get; set; }
     public double? PlayRate { get; set; }
     public Dictionary<string, List<SequenceKey>>? Channels { get; set; }
+    /// <summary>Level visibility: the sublevels the section shows or hides (<c>Shown</c>) while it runs.</summary>
+    public string[]? Levels { get; set; }
+    public bool? Shown { get; set; }
 }
 
 public sealed record SequenceTrack(string Id, string? Binding, string Type, string RawType, string Name, List<SequenceSection> Sections);

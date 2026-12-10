@@ -500,6 +500,10 @@ public sealed class SequenceReader(ISequenceSource source)
             "MovieSceneColorTrack" => "color",
             // The game's own track: numbered keys that start dialogue nodes, which hold the voices.
             "SPSequenceEventTrack" => "event",
+            // Shows or hides whole sublevels while a section runs (59 of 70 audited cuts).
+            "MovieSceneLevelVisibilityTrack" => "levelVisibility",
+            // A full-screen fade to FadeColor by a 0-1 curve.
+            "MovieSceneFadeTrack" => "fade",
             _ => "other",
         };
 
@@ -579,6 +583,20 @@ public sealed class SequenceReader(ISequenceSource source)
                     var playback = section["Params"];
                     result.StartOffset = Number(playback?["StartFrameOffset"]?["Value"], 0) / _tick;
                     result.PlayRate = PlayRate(playback?["PlayRate"]);
+                    break;
+                case "fade":
+                    if (_curves.Keys(section["FloatCurve"], null) is { Count: > 0 } fade)
+                    {
+                        var tint = section["FadeColor"];
+                        result.Channels = new() { ["value"] = fade };
+                        foreach (var (c, name) in new[] { ("r", "R"), ("g", "G"), ("b", "B") })
+                            result.Channels[c] = [new SequenceKey(start, Number(tint?[name], 0), "constant")];
+                    }
+                    break;
+                case "levelVisibility":
+                    // UMovieSceneLevelVisibilitySection: Visibility (ELevelVisibility, Visible when unset) and LevelNames.
+                    result.Shown = Text(section["Visibility"])?.EndsWith("Hidden", StringComparison.Ordinal) != true;
+                    result.Levels = Items(section["LevelNames"]).Select(n => Text(n)).OfType<string>().Where(n => n.Length > 0 && n != "None").ToArray();
                     break;
                 case "vfx":
                     result.Vfx = Asset(section["System"] ?? section["NiagaraSystem"] ?? section["Asset"]);
