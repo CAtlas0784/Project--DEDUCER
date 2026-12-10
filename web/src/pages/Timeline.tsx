@@ -35,6 +35,8 @@ const colors: Record<string, string> = {
   voice: 'bg-pink-500/50', sound: 'bg-lime-500/40', music: 'bg-indigo-400/40',
   animation: 'bg-emerald-500/50', transform: 'bg-sky-500/50', cameraCut: 'bg-amber-500/50', shot: 'bg-violet-500/50', visibility: 'bg-rose-500/40', float: 'bg-teal-500/40', attach: 'bg-orange-500/40', vfx: 'bg-amber-400/50',
   levelVisibility: 'bg-cyan-500/40',
+  // Played too (they were drawn grey): geometry caches, Niagara parameters, blueprint states, colours, fades, dialogue events.
+  geocache: 'bg-lime-600/40', niagara: 'bg-amber-300/40', state: 'bg-fuchsia-500/40', color: 'bg-yellow-500/40', fade: 'bg-slate-400/50', event: 'bg-pink-400/40',
 }
 const played = new Set(Object.keys(colors))
 

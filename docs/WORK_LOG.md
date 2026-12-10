@@ -90,6 +90,14 @@
 - **Asked by**: the user — continue L17; "numbers only go forward" rule written into `AGENTS.md`.
 - **State**: `0.7.17` done and checked as the changelog says (level visibility and fade play; audit of 70 cuts). Not visually confirmed: the level visibility frame (taken during warm-up). Next in L17: material tracks; then L3, L4, L5.
 
+### 2026-12-10 (evening) — Claude (Sonnet 5.5): grey tracks, measured; Event tracks decoded
+
+- **Asked by**: the user — evidence that no timeline track is grey; then "do it in order"; rule: nothing is "not needed", unplayed stays grey as to-do (memory `no-not-needed-tracks`).
+- **Done**: `0.7.17.1` (lane colours for six played types). Audit: 96.2 % of 52,994 tracks play (see changelog).
+- **Order agreed with the user** (L17): (1) camera aspect tracks = letterbox to the camera's aspect; prestreaming; **Event tracks (must not be missed)**; (2) `CastShadows`, light bools, slomo, Niagara vector/bool/colour, vector tracks; (3) material swap, mesh swap, 3D path, audio; (4) material parameters, Cascade particles (ask the user: 0.8?). Full audit of every cut after each block.
+- **Event track findings (not coded yet)**: `MovieSceneEventTrack` keys hold `Ptrs.Function` (a `SequenceEvent__ENTRYPOINT…_DirectorBP` function of the shot's Director blueprint) and `BoundObjectProperty` (the binding's name). Entry point -> custom event `X_Event` -> `ExecuteUbergraph(offset)` -> at that offset an `EX_Context` call on the bound actor. Example `BattleRepeatShow_Paraffin_QTE_Shot005a_ANISEQ` frame 40400: `BP_MuninDefault_Sword01_BR.StatSwich(1)`. Bytecode needs `Provider.ReadScriptData = true` (as `BlueprintStates.cs` does). `StatSwich(n)` calls "BPFL Hidden Mat Logic" to hide slots (0: Sword01_A01+Sword02_A01, 1: Sword01_A01+Sword03_A01, else Sword02_A01+Sword03_A01) = the existing blueprint `state` playback; so a StatSwich key can become a `state` key on that binding. **Bug found**: `BlueprintStates.cs` looks only for a function named `StatSwitch`; the game also spells it `StatSwich`, so those weapons' states are not read. Decode the other 23 event tracks' calls before deciding how each plays.
+- **Uncommitted**: nothing (this entry is in the commit). Push failed earlier with "Authentication failed": the user must sign in and push.
+
 ## START HERE (next session) — 0.7.x order, written 2026-12-10 by Claude (Sonnet 5.5)
 
 The previous chat was too long to continue cheaply; a new chat should read `AGENTS.md`, `docs/ROADMAP.md` (L1-L17) and this list, and work it top to bottom without asking before each item. Save state here after each item (2-3 lines), one commit per category, push at the end of a block.
