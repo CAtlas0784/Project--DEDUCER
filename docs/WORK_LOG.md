@@ -100,6 +100,8 @@
 
 - **Later**: `0.7.17.2` Event tracks (StatSwich -> state, ShowMaterialSection -> slots; StatSwich name bug fixed). Full audit of all 192 cuts: 96.0 % of 147,843 tracks play. Next per the agreed order: camera aspect (letterbox), prestreaming, remaining event calls (ResetLiquidSpring needs a spring sim; SetVariableBool to decode), then group 2.
 
+- **Later**: `0.7.17.3` camera aspect tracks (letterbox bars, kept FOV axis). Next: SPLevelPrestreaming, then group 2 (CastShadows, light bools, slomo, Niagara vector/bool/colour, vector tracks).
+
 ## START HERE (next session) — 0.7.x order, written 2026-12-10 by Claude (Sonnet 5.5)
 
 The previous chat was too long to continue cheaply; a new chat should read `AGENTS.md`, `docs/ROADMAP.md` (L1-L17) and this list, and work it top to bottom without asking before each item. Save state here after each item (2-3 lines), one commit per category, push at the end of a block.

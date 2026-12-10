@@ -40,6 +40,7 @@ const colors: Record<string, string> = {
   // Event keys whose Director blueprint calls are understood (they drive the actor's state).
   call: 'bg-rose-400/40',
   slots: 'bg-rose-300/40',
+  aspect: 'bg-sky-300/40',
 }
 const played = new Set(Object.keys(colors))
 

@@ -121,6 +121,8 @@ type Actor = {
   states: Section[]; shownState?: number; owner?: Actor
   /** Material slots switched on or off by event keys (`ShowMaterialSection`): channels `slotN`, 1 shown, 0 hidden. */
   slots: Section[]
+  /** Camera picture shape by property name (`SensorAspect`, `bConstrainAspectRatio`, ...); `constant` marks the component's own value. */
+  aspect: { name: string; constant: boolean; sections: Section[] }[]
   keyed: { key: keyof ShotKeys; sections: Section[] }[]
 }
 type ActorSpec = { actor: Actor; key: string; modelPath: string; assemble: boolean; interval: [number, number] }
@@ -288,6 +290,7 @@ export class SequencePlayer {
           niagaraParams: [],
           states: [],
           slots: [],
+          aspect: [],
           keyed: [],
         }
         level.actors.set(binding.id, actor)
@@ -353,6 +356,7 @@ export class SequencePlayer {
         }
         else if (actor && t.type === 'state') actor.states.push(...t.sections)
         else if (actor && t.type === 'slots') actor.slots.push(...t.sections)
+        else if (actor && t.type === 'aspect') actor.aspect.push({ name: t.name, constant: t.rawType === 'LevelCamera', sections: t.sections })
         else if (actor && t.type === 'niagara') actor.niagaraParams.push({ name: t.name, sections: t.sections })
         else if (actor && t.type === 'color') {
           if (/lightcolor$/i.test(t.name)) actor.keyed.push({ key: 'color', sections: t.sections })
@@ -374,6 +378,11 @@ export class SequencePlayer {
       for (const actor of level.actors.values()) if (actor.binding.hidden && actor.binding.parent) actor.owner = level.actors.get(actor.binding.parent)
       // A light's keys are on its component's binding; the actor says which light it is.
       for (const actor of level.actors.values()) if (actor.keyed.length && actor.binding.parent) actor.owner ??= level.actors.get(actor.binding.parent)
+      // Picture-shape keys sit on the CameraComponent binding; the camera actor holds the component's own values.
+      for (const actor of level.actors.values()) {
+        const up = actor.binding.parent ? level.actors.get(actor.binding.parent) : undefined
+        if (up && up !== actor && actor.aspect.some((x) => !x.constant)) up.aspect.push(...actor.aspect.filter((x) => !x.constant))
+      }
       // Deduplicate child NiagaraComponent* bindings that mirror their parent VFX actor
       for (const actor of level.actors.values()) {
         if (!actor.vfxPath || !actor.binding.parent) continue
@@ -859,6 +868,24 @@ export class SequencePlayer {
       }
     }
     if (camera) {
+      // A keyed value wins while its section runs; otherwise the component's own.
+      const shape = (name: string) => {
+        for (const constant of [false, true])
+          for (const a of actor.aspect) {
+            if (a.name !== name || a.constant !== constant) continue
+            const section = at(a.sections, time) ?? (constant ? a.sections[0] : undefined)
+            const v = section && this.firstSampler(section)?.sample(time)
+            if (v !== undefined) return v
+          }
+        return undefined
+      }
+      const sensor = shape('SensorAspect') ?? 16 / 9
+      const constrain = (shape('bConstrainAspectRatio') ?? 0) >= 0.5
+      // EAspectRatioAxisConstraint: 0 keep vertical FOV, 1 keep horizontal (the default), 2 keep the major axis.
+      const axis = (shape('bOverrideAspectRatioAxisConstraint') ?? 0) >= 0.5 ? Math.round(shape('AspectRatioAxisConstraint') ?? 1) : 1
+      // The aspect the horizontal FOV is spread over: with a letterbox the picture is the sensor's shape inside the canvas.
+      const spread = constrain ? Math.min(camera.aspect, sensor) : axis === 0 || (axis === 2 && camera.aspect < 1) ? sensor : camera.aspect
+      camera.userData.letterbox = constrain ? sensor : null
       let fovChanged = false
       const lens: Partial<Record<LensKey, number>> = {}
       for (const track of actor.floats) {
@@ -869,7 +896,7 @@ export class SequencePlayer {
         // Unreal's field of view is horizontal; focal lengths assume its default 24.89 mm wide sensor.
         const horizontal = track.kind === 'fov' ? v : (2 * Math.atan(24.89 / (2 * v))) / degrees
         if (horizontal) {
-          const nextFov = (2 * Math.atan(Math.tan((horizontal * degrees) / 2) / camera.aspect)) / degrees
+          const nextFov = (2 * Math.atan(Math.tan((horizontal * degrees) / 2) / spread)) / degrees
           if (Math.abs(nextFov - camera.fov) > 1e-4) {
             camera.fov = nextFov
             fovChanged = true

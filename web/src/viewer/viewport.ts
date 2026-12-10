@@ -255,6 +255,32 @@ export class Viewport {
   /** Draws one frame now through the same path as the render loop (canvas or bloom composer). */
   renderNow() { this.render() }
 
+  private bars?: HTMLDivElement[]
+  private barsKey = 'none'
+
+  /** Black bars around a picture of aspect `target` (a camera that keeps its sensor's shape, `bConstrainAspectRatio`). */
+  private drawBars(target: number | null) {
+    const a = this.camera.aspect
+    let css = ['', ''], key = 'none'
+    if (target && Math.abs(a - target) > 0.01) {
+      if (a > target) {
+        const w = ((1 - target / a) / 2) * 100
+        css = [`left:0;top:0;bottom:0;width:${w}%`, `right:0;top:0;bottom:0;width:${w}%`]
+      } else {
+        const h = ((1 - a / target) / 2) * 100
+        css = [`top:0;left:0;right:0;height:${h}%`, `bottom:0;left:0;right:0;height:${h}%`]
+      }
+      key = css.join('|')
+    }
+    if (key === this.barsKey) return
+    this.barsKey = key
+    if (!this.bars) {
+      if (getComputedStyle(this.host).position === 'static') this.host.style.position = 'relative'
+      this.bars = [0, 1].map(() => this.host.appendChild(document.createElement('div')))
+    }
+    this.bars.forEach((bar, i) => (bar.style.cssText = key === 'none' ? 'display:none' : `position:absolute;background:#000;pointer-events:none;${css[i]}`))
+  }
+
   private render() {
     if (!this.activeCamera) this.orbit.update()
     this.updateSkeleton()
@@ -263,6 +289,7 @@ export class Viewport {
       camera.aspect = this.camera.aspect
       camera.updateProjectionMatrix()
     }
+    this.drawBars(this.activeCamera ? ((camera.userData.letterbox as number | null | undefined) ?? null) : null)
     this.effectLights.update(this.scene, camera)
     const lens = camera.userData.lens as Lens | null | undefined
     const post = camera.userData.post as PostSettings | null | undefined

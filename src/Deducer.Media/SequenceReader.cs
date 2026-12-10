@@ -360,6 +360,14 @@ public sealed class SequenceReader(ISequenceSource source)
             {
                 if (c["FieldOfView"] is { } fov) yield return Constant(id, "float", "LevelCamera", "FieldOfView", new() { ["value"] = Number(fov, 90) });
                 if (c["Filmback"] is JObject filmback) _sensors[id] = Number(filmback["SensorWidth"], 24.89);
+                // Picture shape. A cine camera letterboxes to its sensor unless told not to (UCineCameraComponent sets
+                // bConstrainAspectRatio); a cooked filmback without a height is taken as 16:9.
+                var back = c["Filmback"] as JObject;
+                var sensorAspect = back?["SensorHeight"] is { } sh && Number(sh, 0) > 0 ? Number(back["SensorWidth"], 24.89) / Number(sh, 1)
+                    : Number(back?["SensorAspectRatio"] ?? c["AspectRatio"], 16.0 / 9);
+                var constrain = c["bConstrainAspectRatio"] is { Type: JTokenType.Boolean } b ? (bool)b : Type(c.Value).Contains("CineCameraComponent");
+                yield return Constant(id, "aspect", "LevelCamera", "SensorAspect", new() { ["value"] = sensorAspect });
+                yield return Constant(id, "aspect", "LevelCamera", "bConstrainAspectRatio", new() { ["value"] = constrain ? 1 : 0 });
                 if (!Type(c.Value).Contains("CineCameraComponent")) continue;
                 // The lens, for depth of field; keyed values replace these in AddCameraAngles. Defaults are Unreal's.
                 var focus = c["FocusSettings"] as JObject;
@@ -559,6 +567,9 @@ public sealed class SequenceReader(ISequenceSource source)
             var name = Text(property?["PropertyPath"]) ?? Text(property?["PropertyName"]) ?? Regex.Replace(raw, "^MovieScene|Track$", "");
             // A character blueprint's state, which hides or shows parts of its meshes.
             if (name == "Status" && raw is "MovieSceneIntegerTrack" or "MovieSceneByteTrack") type = "state";
+            // The camera's picture shape: letterbox on/off and which field of view is kept (see the camera constants below).
+            if (raw == "MovieSceneBoolTrack" && name is "bConstrainAspectRatio" or "bOverrideAspectRatioAxisConstraint"
+                || raw == "MovieSceneByteTrack" && name == "AspectRatioAxisConstraint") type = "aspect";
             if (type == "niagara" && Text(track["Parameter"]?["Name"]) is { Length: > 0 } parameterName) name = parameterName;
             var sections = new[] { "Sections", "AnimationSections", "ConstraintSections" }.SelectMany(list => Items(track[list])).Select(Follow).OfType<Node>()
                 .Where(s => s["bIsActive"]?.Value<bool>() != false).Select(s => Section(s, type, raw)).OrderBy(s => s.Start).ToList();
@@ -605,7 +616,11 @@ public sealed class SequenceReader(ISequenceSource source)
                     var ids = Items(section["EventChannel"]?["KeyValues"]).Select(k => Number(k["EventID"], -1));
                     result.Channels = new() { ["event"] = times.Zip(ids, (t, id) => new SequenceKey(t, id, "constant")).Where(k => k.V >= 0).ToList() };
                     break;
+                case "aspect" when section["BoolCurve"] is { } boolCurve:
+                    result.Channels = new() { ["value"] = _curves.Bools(boolCurve, false) };
+                    break;
                 case "state":
+                case "aspect":
                     var channel = section["IntegerCurve"] ?? section["ByteCurve"];
                     var at = Items(channel?["Times"]).Select(k => Number(k["Value"], 0) / _tick).ToArray();
                     var values = Items(channel?["Values"]).Select(v => Number(v, 0)).ToArray();
