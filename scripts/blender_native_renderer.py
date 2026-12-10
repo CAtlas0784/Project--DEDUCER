@@ -427,8 +427,12 @@ def main():
                             bsdf.inputs["Emission Color"].default_value = (col[0], col[1], col[2], 1.0)
                             bsdf.inputs["Emission Strength"].default_value = 3.5
 
-                sz = max(0.08, float((r.get("initialSize") or [0.35])[0]) * 0.55)
-                count = min(20, max(5, int(r.get("spawnRate") or 10)))
+                sz_raw = r.get("initialSize") or [0.35]
+                sz = max(0.08, float(sz_raw[0] if len(sz_raw) > 0 and sz_raw[0] is not None else 0.35) * 0.55)
+                sr_val = r.get("spawnRate")
+                bc_val = r.get("burstCount")
+                raw_count = sr_val if (sr_val is not None and sr_val > 0) else (bc_val if (bc_val is not None and bc_val > 0) else 10)
+                count = min(20, max(1 if (bc_val is not None and bc_val > 0 and (sr_val is None or sr_val <= 0)) else 5, int(raw_count)))
                 for pi in range(count):
                     u = pi / max(1, count)
                     ang = pi * 2.39996

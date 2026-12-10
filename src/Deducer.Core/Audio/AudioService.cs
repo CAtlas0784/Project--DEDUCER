@@ -38,7 +38,7 @@ public sealed record SequenceEvent(double Time, long Id);
 /// Game audio. Sequences hold no sound tracks; the sound comes from the dialogue graph (<c>c_b_*</c> tables for
 /// sequences, <c>c_a_*</c> for videos) whose nodes are started by the sequence's event keys.
 /// </summary>
-public sealed class AudioService(GameLibrary library, TableService tables, WemDecoder decoder, Func<string, string?>? diagnoseMissing = null)
+public sealed partial class AudioService(GameLibrary library, TableService tables, WemDecoder decoder, Func<string, string?>? diagnoseMissing = null)
 {
     private const string Content = "SilverPalace/Content/";
     private const string VoiceRoot = Content + "Audio/GeneratedExternalSources/";
@@ -119,13 +119,19 @@ public sealed class AudioService(GameLibrary library, TableService tables, WemDe
 
     public CueSheet SequenceCues(string sequenceFile, IReadOnlyList<SequenceEvent> events, double start, double fps, string? voice, string? textLang, bool resolveTextAndDiagnostics = true)
     {
+        var (best, candidates) = PickGraph(sequenceFile, events);
+        return Build(best, candidates, events, start, fps, voice, textLang, resolveTextAndDiagnostics);
+    }
+
+    /// <summary>Several graphs can name one sequence; the one whose keys the sequence fires is the one that plays.</summary>
+    private ((string Prefix, string Suffix)? Best, List<(string Prefix, string Suffix)> Candidates) PickGraph(string sequenceFile, IReadOnlyList<SequenceEvent> events)
+    {
         var ids = SequenceConfigs().GetValueOrDefault(sequenceFile) ?? [];
         var candidates = ids.SelectMany(id => BySequence().GetValueOrDefault(id) ?? []).Distinct().ToList();
         var known = events.Select(e => e.Id).ToHashSet();
-        // Several graphs can name one sequence; the one whose keys the sequence fires is the one that plays.
         var best = candidates.OrderByDescending(c => Rows(c, "nodetable").Count(n => Key(n) is { } k && known.Contains(k)))
             .ThenByDescending(c => Rows(c, "audio").Count).Select(c => ((string, string)?)c).FirstOrDefault();
-        return Build(best, candidates, events, start, fps, voice, textLang, resolveTextAndDiagnostics);
+        return (best, candidates);
     }
 
     /// <summary>Voices of a cutscene video, which itself has none.</summary>
@@ -147,27 +153,7 @@ public sealed class AudioService(GameLibrary library, TableService tables, WemDe
         var content = ById(Rows(g, "nodecontenttable"));
         var audio = ById(Rows(g, "audio"));
         var texts = ById(Rows(g, "texttable"));
-        var fired = new Dictionary<long, double>();
-        foreach (var e in events) fired.TryAdd(e.Id, e.Time);
-        var parents = nodes.Values.SelectMany(n => Nums(n, "NextNodes").Select(next => ((long)next, n))).GroupBy(p => p.Item1)
-            .ToDictionary(p => p.Key, p => p.First().n);
-
-        var times = new Dictionary<long, (double Time, string How)?>();
-        (double Time, string How)? TimeOf(long id, int depth)
-        {
-            if (times.TryGetValue(id, out var known)) return known;
-            if (depth > 64 || !nodes.TryGetValue(id, out var n)) return null;
-            times[id] = null;
-            (double, string)? result =
-                Key(n) is { } key && fired.TryGetValue(key, out var at) ? (at, "event")
-                : Num(n, "TriggerTime") is { } trigger ? (start + trigger, "trigger")
-                : Num(n, "FrameNumber") is { } frame && fps > 0 ? (frame / fps, "frame")
-                : Num(n, "NodeDriveType") == 1 ? (start, "start")
-                : parents.TryGetValue(id, out var p) && TimeOf((long)Num(p, "ID")!, depth + 1) is { } before
-                    ? (before.Time + (Num(content.GetValueOrDefault((long)(Num(p, "NodeContent") ?? -1)), "ContentTime") ?? 0), "after")
-                    : null;
-            return times[id] = result;
-        }
+        var timeOf = NodeClock(nodes, content, events, start, fps);
 
         var cues = new List<AudioCue>();
         var typeIndex = Array.IndexOf(TransTypes, lang) + 1;
@@ -179,7 +165,7 @@ public sealed class AudioService(GameLibrary library, TableService tables, WemDe
             var plot = Num(a, "AudioPlotID") ?? Num(c, "AudioPlotID");
             var sfx = Nums(a, "AudioAt2DIDs").Concat(Nums(c, "AudioAt2DIDs")).Concat(Num(c, "AudioAt2DID") is { } one ? [one] : []).Distinct().ToArray();
             if (plot is null or 0 && sfx.Length == 0) continue;
-            var when = TimeOf(id, 0);
+            var when = timeOf(id);
             var how = when?.How ?? "unresolved";
             timing[how] = timing.GetValueOrDefault(how) + 1;
             if (when is not { } w) continue;
@@ -412,6 +398,33 @@ public sealed class AudioService(GameLibrary library, TableService tables, WemDe
     {
         if (!map.TryGetValue(key, out var list)) map[key] = list = [];
         if (!list.Contains(value)) list.Add(value);
+    }
+
+    /// <summary>When each node of a graph runs: at its event key, trigger time or frame, else when its parent's content ends.</summary>
+    private static Func<long, (double Time, string How)?> NodeClock(Dictionary<long, IReadOnlyDictionary<string, object?>> nodes,
+        Dictionary<long, IReadOnlyDictionary<string, object?>> content, IReadOnlyList<SequenceEvent> events, double start, double fps)
+    {
+        var fired = new Dictionary<long, double>();
+        foreach (var e in events) fired.TryAdd(e.Id, e.Time);
+        var parents = nodes.Values.SelectMany(n => Nums(n, "NextNodes").Select(next => ((long)next, n))).GroupBy(p => p.Item1)
+            .ToDictionary(p => p.Key, p => p.First().n);
+        var times = new Dictionary<long, (double Time, string How)?>();
+        (double Time, string How)? TimeOf(long id, int depth)
+        {
+            if (times.TryGetValue(id, out var known)) return known;
+            if (depth > 64 || !nodes.TryGetValue(id, out var n)) return null;
+            times[id] = null;
+            (double, string)? result =
+                Key(n) is { } key && fired.TryGetValue(key, out var at) ? (at, "event")
+                : Num(n, "TriggerTime") is { } trigger ? (start + trigger, "trigger")
+                : Num(n, "FrameNumber") is { } frame && fps > 0 ? (frame / fps, "frame")
+                : Num(n, "NodeDriveType") == 1 ? (start, "start")
+                : parents.TryGetValue(id, out var p) && TimeOf((long)Num(p, "ID")!, depth + 1) is { } before
+                    ? (before.Time + (Num(content.GetValueOrDefault((long)(Num(p, "NodeContent") ?? -1)), "ContentTime") ?? 0), "after")
+                    : null;
+            return times[id] = result;
+        }
+        return id => TimeOf(id, 0);
     }
 
     private static long? Key(IReadOnlyDictionary<string, object?> node) =>

@@ -36,7 +36,11 @@ public sealed record RenderResult(
     int TrianglesRendered,
     string Summary,
     IReadOnlyList<string> Warnings,
-    string? Error = null);
+    string? Error = null,
+    string? OutputVideoPath = null,
+    string? FramesDirectory = null,
+    int FramesRendered = 0,
+    float VideoFps = 0f);
 
 /// <summary>
 /// Isolated rendering backend contract. Each engine backend owns its own native runtime integration,

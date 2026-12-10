@@ -23,16 +23,19 @@ public sealed class MaterialParameters
     public string? ShadingModel { get; set; }
     public string? ParentPath { get; set; }
     public List<string> ParentNames { get; } = [];
+    /// <summary>Base material's DynamicParameter channel names (X,Y,Z,W per parameter index), as authored.</summary>
+    public string[] DynamicParameterNames { get; set; } = [];
 }
 
 /// <summary>Name rules that turn a game material into a plain PBR description.</summary>
 public static class MaterialRules
 {
-    private static readonly string[] BaseNames = ["basemap", "basecolormap", "basecolortexture", "basecolor", "basetexture", "basetex", "diffusemap", "diffuse", "diffusetexture", "albedomap", "albedo", "colormap", "texture", "tex", "maintex"];
+    // "T_BaseColor_Mask" is the colour-plus-alpha (_DA) map of the PCG decal materials (M_DecalPCG_SurfaceDomain).
+    private static readonly string[] BaseNames = ["basemap", "basecolormap", "basecolortexture", "basecolortexturesubuv", "tbasecolormask", "basecolormask", "basecolor", "basetexture", "basetex", "diffusemap", "diffuse", "diffusetexture", "albedomap", "albedo", "colormap", "texture", "tex", "maintex"];
     private static readonly string[] NormalNames = ["normalmap", "normal", "basenormalmap", "normaltexture", "texnormal", "nrm", "nmr", "nr"];
     private static readonly string[] OrmNames = ["mramap", "mra", "mrae", "mraemap", "ormmap", "orm", "armmap"];
     private static readonly string[] EmissiveNames = ["emissivemap", "emissive", "emissivetexture", "emissivetex", "firetex", "flametex", "glowmap", "emissivemask"];
-    private static readonly string[] OpacityNames = ["opacitymap", "opacitymask", "opacitymasktexture", "opacitytex", "alphamap", "alphamask", "alphatex", "alpha", "maskmap", "hairalpha"];
+    private static readonly string[] OpacityNames = ["opacitymap", "opacitymask", "opacitymasktexture", "opacitytex", "alphamap", "alphamask", "alphatex", "alpha", "maskmap", "masktexture", "hairalpha"];
     private static readonly string[] TintNames = ["basecolortint", "basemapcolor", "basecolor", "basecolorcolor", "tint", "colortint", "diffusecolor", "maincolor"];
     private static readonly string[] EmissiveTintNames = ["emissivecolor", "emissivetint", "glowcolor", "firecolor", "flamecolor", "emissive"];
     private static readonly string[] BaseSuffix = ["d", "da"], NormalSuffix = ["n", "nrm", "nmr", "nr", "ns"], OrmSuffix = ["mra", "mrae"], EmissiveSuffix = ["e"];
@@ -65,8 +68,12 @@ public static class MaterialRules
 
     private static bool IsPlaceholderTexture(string path) =>
         path.Contains("/Temp_Resource/Texture/BaseMap/T_BaseMap_White", StringComparison.OrdinalIgnoreCase) ||
+        path.Contains("T_BaseMap_White_Linear", StringComparison.OrdinalIgnoreCase) ||
         path.Contains("/Temp_Resource/Texture/BaseMap/T_BaseMap_Black", StringComparison.OrdinalIgnoreCase) ||
-        path.Contains("Engine/EngineResources/DefaultTexture", StringComparison.OrdinalIgnoreCase);
+        path.Contains("Engine/EngineResources/DefaultTexture", StringComparison.OrdinalIgnoreCase) ||
+        // The studio's "deprecated asset" warning (magenta "[Dump] [废弃资产]" on black), a parent-material default
+        // that a finished material never meant to show.
+        path.Contains("/Temp_Resource/Texture/BaseMap/T_Dump", StringComparison.OrdinalIgnoreCase);
 
     private static string? Pick(MaterialParameters p, string[] names, string[] suffixes, Func<string, bool>? accept = null)
     {
@@ -93,6 +100,31 @@ public static class MaterialRules
     }
 
     /// <param name="linear">Whether a texture is stored without sRGB; such emissive textures are masks, not colours.</param>
+    private static SheenParams? Sheen(MaterialParameters p, Func<string, string?> file, bool hasBaseColor)
+    {
+        bool Parent(string name) => p.ParentNames.Any(n => n.Contains(name, StringComparison.OrdinalIgnoreCase));
+        if (Parent("PearllikeSkin"))
+            return file(Pick(p, ["matcap"], []) ?? "") is { } matcap
+                ? new SheenParams(matcap, ScalarOf(p, ["matcaplightintensity"], 1f), ScalarOf(p, ["matcapshadowintensity"], 1f), null, 0f, 0f, 0f)
+                : null;
+        if (Parent("M_Crystal") && TryVectorOf(p, ["fresnelcolor"]) is { } rim)
+            return new SheenParams(null, 0f, 0f, rim, ScalarOf(p, ["fresnelinlightstrength"], 0f), ScalarOf(p, ["fresnelwidth"], 0.5f), ScalarOf(p, ["fresnelsmooth"], 0.5f));
+        // The liquid silver (M_Sliver): its shine is a matcap picture of an environment.
+        if (Parent("M_Sliver"))
+            return file(Pick(p, ["matcapmap"], []) ?? "") is { } env
+                ? new SheenParams(env, ScalarOf(p, ["matcapintensitylight"], 1f), ScalarOf(p, ["matcapintensityshade"], 1f), null, 0f, 0f, 0f, Metal: true)
+                : null;
+        // Mind Palace ghost/memory shaders (M_Scene_MindGhost): soft lavender-blue Fresnel rim when no BaseMap is present.
+        if (!hasBaseColor && (Parent("M_Scene_MindGhost") || Parent("MIT_Scene_MindGhost"))
+            && TryVectorOf(p, ["colorfresnel", "diffusecolorfresnel"]) is { } ghostRim)
+        {
+            var rimInt = Math.Clamp(ScalarOf(p, ["outfresnelintensity"], 0.3f), 0.05f, 0.6f);
+            var rimPow = Math.Clamp(ScalarOf(p, ["outfresnel"], 1.8f), 0.5f, 6f);
+            return new SheenParams(null, 0f, 0f, [ghostRim[0], ghostRim[1], ghostRim[2]], rimInt, Math.Clamp(1f / rimPow, 0.15f, 0.75f), 0.4f);
+        }
+        return null;
+    }
+
     public static MaterialInfo ToPbr(MaterialParameters p, Func<string, string?> file, Func<string, bool> linear)
     {
         var baseColor = file(Pick(p, BaseNames, BaseSuffix) ?? "");
@@ -103,6 +135,24 @@ public static class MaterialRules
         var emissive = file(Pick(p, EmissiveNames, EmissiveSuffix, path => !linear(path)) ?? "");
         var emissiveMask = file(Pick(p, EmissiveNames, EmissiveSuffix, path => linear(path)) ?? "");
         var dedicatedOpacity = file(Pick(p, OpacityNames, []) ?? "");
+        // Fake cloud / light cards (MIT_Fake_Cloud_Static…): CloudMap is both colour and coverage, Color tints it, and
+        // the card fades out within FadeDistance of the camera (cm), so a card the camera sits in is not a wall.
+        float? cameraFade = null;
+        if (file(Pick(p, ["cloudmap"], []) ?? "") is { } cloud)
+        {
+            baseColor ??= cloud;
+            dedicatedOpacity ??= cloud;
+            if (p.Scalars.FirstOrDefault(s => Normalize(s.Key) == "fadedistance") is { Key: not null } fade) cameraFade = fade.Value / 100f;
+        }
+        // Layered scenery (MIT_PBR_MutilLayer…) has no base map of its own: its surface is the tiled DetailColorMap,
+        // over which a mask blends rust, dirt and edge layers. Only that first layer is drawn; without it the
+        // surface came out plain white.
+        var layered = false;
+        if (baseColor == null && file(Pick(p, ["detailcolormap"], []) ?? "") is { } detail)
+        {
+            baseColor = detail;
+            layered = true;
+        }
         var blend = p.Blend switch
         {
             EBlendMode.BLEND_Masked => "masked",
@@ -112,7 +162,7 @@ public static class MaterialRules
             _ => "opaque",
         };
         float[] color = [1, 1, 1, 1];
-        foreach (var name in TintNames)
+        foreach (var name in cameraFade != null ? ["color", .. TintNames] : layered ? ["detailmapcolor", .. TintNames] : TintNames)
         {
             var hit = p.Vectors.FirstOrDefault(v => Normalize(v.Key) == name);
             if (hit.Key == null) continue;
@@ -124,43 +174,42 @@ public static class MaterialRules
         var shading = (p.ShadingModel ?? "MSM_DefaultLit").Replace("MSM_", "", StringComparison.OrdinalIgnoreCase);
         var shadingNorm = shading.Length > 0 ? char.ToLowerInvariant(shading[0]) + shading[1..] : "defaultLit";
 
-        // Front hair / bangs detection (MIT_NewHair_FrontHair / Scatter Opacity / OpacityBrow)
+        // Front hair / bangs: how solid they stay over the eyes and brows, which the game calls "OpacityBrow".
         float? frontHairOpacity = null;
         var isFrontHair = (p.ParentPath != null && p.ParentPath.Contains("FrontHair", StringComparison.OrdinalIgnoreCase))
                           || p.ParentNames.Any(n => n.Contains("FrontHair", StringComparison.OrdinalIgnoreCase));
-        if (p.Scalars.FirstOrDefault(s => Normalize(s.Key) is "scatteropacity" or "opacitybrowshadeopacityintensity") is { Key: not null } fho)
+        // The lit value first; `ScatterOpacity` is the light shining through hair, a different thing.
+        foreach (var name in (string[])["opacitybrowlightopacityintensity", "opacitybrowshadeopacityintensity"])
         {
-            frontHairOpacity = Math.Clamp(fho.Value, 0.30f, 0.90f);
+            if (p.Scalars.FirstOrDefault(s => Normalize(s.Key) == name) is not { Key: not null } fho) continue;
+            frontHairOpacity = Math.Clamp(fho.Value, 0.20f, 0.90f);
+            break;
         }
-        else if (isFrontHair)
-        {
-            frontHairOpacity = 0.72f;
-        }
+        if (frontHairOpacity == null && isFrontHair) frontHairOpacity = 0.5f;
 
         var isHair = isFrontHair || (p.ParentPath != null && p.ParentPath.Contains("NewHair", StringComparison.OrdinalIgnoreCase))
                      || p.ParentNames.Any(n => n.Contains("NewHair", StringComparison.OrdinalIgnoreCase))
                      || shadingNorm.Contains("hair", StringComparison.OrdinalIgnoreCase);
 
         float emissiveIntensity = 1f;
-        var hasPositiveEmissiveScalar = false;
         foreach (var sName in (string[])["emissiveintensitylight", "emissiveintensity", "emissiveboost", "emissivestrength", "glowintensity", "burnintensity", "fireintensity"])
         {
             var hit = p.Scalars.FirstOrDefault(s => Normalize(s.Key) == sName);
             if (hit.Key != null)
             {
                 emissiveIntensity = Math.Clamp(hit.Value, 0f, 12f);
-                if (hit.Value > 0.01f) hasPositiveEmissiveScalar = true;
                 break;
             }
         }
-        var hasEmissiveTintParam = p.Vectors.Any(v => EmissiveTintNames.Contains(Normalize(v.Key)) && (v.Value.R > 0.01f || v.Value.G > 0.01f || v.Value.B > 0.01f));
 
+        // A name alone must not make a surface fire: the fire path floods it with light and scrolls its UVs, which
+        // turned opaque surfaces (every material of the boss "Paraffin", "Fire…"/"Burn…" props) white. Flames are
+        // see-through; a solid material shows its glow through its own emissive map or mask.
         var isFire = (p.Name.Contains("Burn", StringComparison.OrdinalIgnoreCase) ||
                       p.Name.Contains("Fire", StringComparison.OrdinalIgnoreCase) ||
                       p.Name.Contains("Flame", StringComparison.OrdinalIgnoreCase) ||
-                      p.Name.Contains("Paraffin", StringComparison.OrdinalIgnoreCase) ||
                       (p.ParentPath?.Contains("Fire", StringComparison.OrdinalIgnoreCase) ?? false))
-                     && (emissive != null || emissiveMask != null || blend is "additive" or "translucent" || hasEmissiveTintParam || hasPositiveEmissiveScalar);
+                     && blend is "additive" or "translucent";
 
         // Emissive color + intensity: only emit when an actual emissive map, emissive mask, fire shader, or additive blend exists.
         float[]? emissiveColor = null;
@@ -182,6 +231,29 @@ public static class MaterialRules
             (p.ParentPath != null && p.ParentPath.Contains(token, StringComparison.OrdinalIgnoreCase))
             || p.ParentNames.Any(n => n.Contains(token, StringComparison.OrdinalIgnoreCase));
 
+        var isFxAsh = HasParent("M_FX_Ash");
+        var isMindGhost = HasParent("M_Scene_MindGhost") || HasParent("MIT_Scene_MindGhost");
+        if (isMindGhost && baseColor == null)
+        {
+            // Mind Palace ghost surfaces keep T_BaseMap_White as a placeholder BaseMap and BaseColorTint=1,
+            // while driving surface tone via Diffuse BaseColorA/B & BaseColorA/B plus ColorFresnel rim.
+            var diffA = TryVectorOf(p, ["diffusebasecolora"]);
+            var diffB = TryVectorOf(p, ["diffusebasecolorb"]);
+            var baseA = TryVectorOf(p, ["basecolora"]);
+            var baseB = TryVectorOf(p, ["basecolorb"]);
+            var pickA = diffA ?? baseA ?? [0.04f, 0.04f, 0.07f];
+            var pickB = diffB ?? baseB ?? [0.10f, 0.11f, 0.20f];
+            var str = diffA != null
+                ? Math.Clamp(ScalarOf(p, ["diffusecolorbstrength"], 1f), 0f, 1f) * 0.65f
+                : Math.Max(0.45f, Math.Clamp(ScalarOf(p, ["colorbstrength"], 0.5f), 0f, 1f));
+            color = [
+                Math.Clamp((pickA[0] + (pickB[0] - pickA[0]) * str) * color[0], 0f, 1f),
+                Math.Clamp((pickA[1] + (pickB[1] - pickA[1]) * str) * color[1], 0f, 1f),
+                Math.Clamp((pickA[2] + (pickB[2] - pickA[2]) * str) * color[2], 0f, 1f),
+                1f,
+            ];
+        }
+
         var shaderProfile = blend == "modulate" || HasParent("MIT_Eye_FakeShadow") ? "eyeModulate"
             : HasParent("MIT_EyeTrans") || HasParent("M_IrisRing") ? "eyeAdditive"
             : HasParent("MIT_EyeLenses") || HasParent("M_EyeMatcap") ? "eyeCornea"
@@ -191,6 +263,8 @@ public static class MaterialRules
             : isFire ? "emissiveFire"
             : isFrontHair ? "frontHair"
             : isHair ? "hair"
+            : isFxAsh ? "fxAsh"
+            : isMindGhost && baseColor == null ? "mindGhost"
             : HasParent("MIT_Pantyhose") || HasParent("M_Pantyhose") ? "characterPantyhose"
             : HasParent("MIT_GeneralReactor") || HasParent("M_NewReactor") ? "characterReactor"
             : HasParent("MIT_CharacterPBR") || HasParent("M_CharacterPBR") ? "characterToon"
@@ -205,6 +279,21 @@ public static class MaterialRules
         float panU = ScalarOf(p, ["speedu", "pannerx", "uscrollspeed"], 0f);
         float panV = ScalarOf(p, ["speedv", "pannery", "vscrollspeed"], 0f);
         var warnings = new List<string>();
+        if (layered)
+        {
+            su *= ScalarOf(p, ["detailmapcolortiling"], 1f);
+            sv *= ScalarOf(p, ["detailmapcolortiling"], 1f);
+            warnings.Add("Layered material: only the detail colour layer is drawn (no mask, rust, dirt or edge layers).");
+        }
+        // A reactor (the glowing core of a gauntlet) is black with a picture inside it, tinted and lit by itself. The
+        // game also turns that picture and sets it behind the surface; here it lies on the surface.
+        if (shaderProfile == "characterReactor" && file(Pick(p, ["centraltex"], []) ?? "") is { } core
+            && TryVectorOf(p, ["centercolortint"]) is { } glow)
+        {
+            emissive = core;
+            if (TryVectorOf(p, ["basecolor"]) is { } surface) color = [surface[0], surface[1], surface[2], 1];
+            emissiveColor = [glow[0], glow[1], glow[2], Math.Clamp(ScalarOf(p, ["centraltextotalintensity"], 1f), 0f, 12f)];
+        }
         if (shaderProfile == "emissiveFire" && panU == 0f && panV == 0f)
         {
             panV = 0.22f;
@@ -220,18 +309,137 @@ public static class MaterialRules
         float fps = ScalarOf(p, ["framerate", "flipbookfps", "speed"], 12f);
         float[]? flipbook = rows > 1 && cols > 1 ? [rows, cols, fps] : null;
 
-        // Fresnel / Rim
-        float fExp = ScalarOf(p, ["powerimlightexponentin", "powerrimlightexponentin", "fresnelexponent"], 0f);
-        float fInt = ScalarOf(p, ["powerrimlightlightintensity", "fresnelintensity", "rimintensity"], 0f);
-        float[]? fresnel = fExp > 0f && fInt > 0f
-            ? [fExp, Math.Clamp(fInt, 0f, 5f), emissiveColor?[0] ?? 1f, emissiveColor?[1] ?? 0.85f, emissiveColor?[2] ?? 0.6f]
-            : null;
+        // Fresnel / Rim: NEVER output fake HDR emissive fresnel on character/standard/unlit meshes!
+        // Only allow controlled rim on genuine emissiveFire shaders (<= 1.2).
+        float[]? fresnel = null;
+        if (shaderProfile == "emissiveFire")
+        {
+            float fExp = ScalarOf(p, ["powerimlightexponentin", "powerrimlightexponentin", "fresnelexponent"], 0f);
+            float fInt = ScalarOf(p, ["powerrimlightlightintensity", "fresnelintensity", "rimintensity"], 0f);
+            if (fExp > 0f && fInt > 0f)
+                fresnel = [fExp, Math.Clamp(fInt, 0f, 1.2f), emissiveColor?[0] ?? 1f, emissiveColor?[1] ?? 0.6f, emissiveColor?[2] ?? 0.2f];
+        }
 
-        var opacityOut = dedicatedOpacity ?? (blend is "masked" or "translucent" or "modulate" ? baseColor : null);
+        // Stylized Character Shader Parameters (M_CharacterPBR / M_Skin / M_NewHair)
+        CharacterShaderParams? characterShader = null;
+        if (shaderProfile is "characterToon" or "characterSkin" or "characterFace" or "hair" or "frontHair")
+        {
+            var lbMask = file(Pick(p, ["lightingblendmask", "lbmask"], []) ?? "");
+            float? divOffset = TryScalarOf(p, ["dividinglinelightoffset"]);
+            float[]? divColor = TryVectorOf(p, ["dividinglinecolor"]);
+            float? fLightStr = TryScalarOf(p, ["fresnellightstrength"]);
+            float[]? fLightCol = TryVectorOf(p, ["fresnelinlightcolor"]);
+            float? fShadeStr = TryScalarOf(p, ["fresnelshadestrength"]);
+            float[]? fShadeCol = TryVectorOf(p, ["fresnelinshadecolor"]);
+            float? rimFrac = TryScalarOf(p, ["powerrimlightfractionin"]);
+            float? rimExp = TryScalarOf(p, ["powerrimlightexponentin"]);
+            if (lbMask != null || divOffset != null || divColor != null || fLightStr != null || fShadeStr != null || rimFrac != null)
+            {
+                characterShader = new CharacterShaderParams(
+                    LightingBlendMask: lbMask,
+                    DividingLineOffset: divOffset,
+                    DividingLineColor: divColor,
+                    FresnelLightStrength: fLightStr,
+                    FresnelLightColor: fLightCol,
+                    FresnelShadeStrength: fShadeStr,
+                    FresnelShadeColor: fShadeCol,
+                    RimFraction: rimFrac,
+                    RimExponent: rimExp);
+            }
+        }
+
+        // Silver Palace Ash shader (M_FX_Ash): linear RG packed smoke (R=thickness/lerp, G=dissolve ramp).
+        AshParams? ash = null;
+        if (isFxAsh)
+        {
+            var dark = TryVectorOf(p, ["colordark"]) ?? [0.149f, 0.149f, 0.149f];
+            var bright = TryVectorOf(p, ["colorbright"]) ?? [0.486f, 0.486f, 0.486f];
+            ash = new AshParams(
+                [Math.Clamp(dark[0], 0f, 4f), Math.Clamp(dark[1], 0f, 4f), Math.Clamp(dark[2], 0f, 4f)],
+                [Math.Clamp(bright[0], 0f, 4f), Math.Clamp(bright[1], 0f, 4f), Math.Clamp(bright[2], 0f, 4f)],
+                p.DynamicParameterNames.Length > 0 ? p.DynamicParameterNames : null);
+        }
+
+        // Silver Palace VFX Uber-Shader (M_FX_BaseNew)
+        FxBaseNewParams? fxBaseNew = null;
+        var hasFxBase = !isFxAsh && (HasParent("M_FX_BaseNew") || HasParent("M_FX_") ||
+            p.Textures.Any(t => Normalize(t.Name) is "distortiontexture" or "dissolvetexture" or "addcolortexture"));
+        if (hasFxBase)
+        {
+            var addTex = file(Pick(p, ["addcolortexture"], []) ?? "");
+            var distTex = file(Pick(p, ["distortiontexture"], []) ?? "");
+            var maskTex = file(Pick(p, ["masktexture"], []) ?? "");
+            var dissTex = file(Pick(p, ["dissolvetexture"], []) ?? "");
+
+            var maskR = ScalarOf(p, ["activemaskr"], 0f);
+            var maskG = ScalarOf(p, ["activemaskg"], 0f);
+            var maskB = ScalarOf(p, ["activemaskb"], 0f);
+            var maskA = ScalarOf(p, ["activemaska"], 0f);
+            float[]? maskCh = (maskR + maskG + maskB + maskA) > 0.01f
+                ? [maskR, maskG, maskB, maskA]
+                : TryVectorOf(p, ["maskchannelselect"]);
+
+            fxBaseNew = new FxBaseNewParams(
+                BaseColorCtrl: TryVectorOf(p, ["basecolorctrl"]),
+                BaseOffset: [ScalarOf(p, ["baseoffsetu"], 0f), ScalarOf(p, ["baseoffsetv"], 0f)],
+                BaseRadialUv: ScalarOf(p, ["basecolorradialuv"], 0f) > 0.5f,
+                BaseDistortion: ScalarOf(p, ["basedistortion"], 0f),
+                BaseDesaturation: ScalarOf(p, ["basecolordesaturation"], 0f),
+                AddColorTexture: addTex,
+                AddColorCtrl: TryVectorOf(p, ["addcolorctrl"]),
+                AddOffset: [ScalarOf(p, ["addoffsetu"], 0f), ScalarOf(p, ["addoffsetv"], 0f)],
+                AddChannelSelect: TryVectorOf(p, ["addcolorchannelselect"]),
+                AddRadialUv: ScalarOf(p, ["addcolorradialuv"], 0f) > 0.5f,
+                AddDistortion: ScalarOf(p, ["adddistortion"], 0f),
+                AddAlphaAddOrMulti: ScalarOf(p, ["addalphaaddormuti"], 1f),
+                AddColorAddOrMulti: ScalarOf(p, ["addcoloraddormuti"], 1f),
+                DistortionTexture: distTex,
+                DistortionCtrl: TryVectorOf(p, ["distortionctrl"]),
+                DistortionRadialUv: ScalarOf(p, ["distortionradialuv"], 0f) > 0.5f,
+                DistortionIntensity: [ScalarOf(p, ["udistortionintensity"], 0f), ScalarOf(p, ["vdistortionintensity"], 0f)],
+                DistortionChannelMask: TryVectorOf(p, ["distortionchannelmask"]),
+                MaskTexture: maskTex,
+                MaskCtrl: TryVectorOf(p, ["maskctrl"]),
+                MaskOffset: [ScalarOf(p, ["maskoffsetu"], 0f), ScalarOf(p, ["maskoffsetv"], 0f)],
+                MaskChannelSelect: maskCh,
+                DissolveTexture: dissTex,
+                DissolveCtrl: TryVectorOf(p, ["dissovletexturectrl", "dissolvetexturectrl"]),
+                DissolveRadialUv: ScalarOf(p, ["dissolveradialuv"], 0f) > 0.5f,
+                DissolveDistortion: ScalarOf(p, ["dissolvedistortion"], 0f),
+                DissolveChannelSelect: TryVectorOf(p, ["dissovlechannelselect", "dissolvechannelselect"]),
+                DissolveControl: ScalarOf(p, ["dissolvecontrol"], 0f),
+                DissolveEdgeSharpness: ScalarOf(p, ["dissolveedgesharpness"], 5f),
+                DissolveEdgeColor: TryVectorOf(p, ["dissolveedgecolor"]),
+                FresnelFade: ScalarOf(p, ["01fresnelfade", "fresnelfade"], 0f) > 0.5f,
+                FresnelPower: ScalarOf(p, ["fresnelpower", "fresnelexponent"], 2.5f),
+                DynamicParameterNames: p.DynamicParameterNames.Length > 0 ? p.DynamicParameterNames : null);
+        }
+
+        var opacityOut = isFxAsh ? null : dedicatedOpacity ?? (blend is "masked" or "translucent" or "modulate" ? baseColor : null);
         return new MaterialInfo(p.Name, baseColor, normal, orm, layout, emissive, opacityOut, color,
             orm == null ? 0 : 1, orm == null ? 0.8f : 1, blend, p.Clip ?? 0.3333f, (p.TwoSided ?? false) || isHair,
             shadingNorm, shaderProfile, p.ParentPath, emissiveMask, emissiveColor, frontHairOpacity,
-            uvTransform, flipbook, fresnel, warnings.Count > 0 ? warnings : null);
+            uvTransform, flipbook, fresnel, warnings.Count > 0 ? warnings : null, fxBaseNew, characterShader, cameraFade, Sheen(p, file, baseColor != null), ash);
+    }
+
+    private static float? TryScalarOf(MaterialParameters p, string[] names)
+    {
+        foreach (var n in names)
+        {
+            var hit = p.Scalars.FirstOrDefault(s => Normalize(s.Key) == n);
+            if (hit.Key != null) return hit.Value;
+        }
+        return null;
+    }
+
+    private static float[]? TryVectorOf(MaterialParameters p, string[] names)
+    {
+        foreach (var n in names)
+        {
+            var hit = p.Vectors.FirstOrDefault(v => Normalize(v.Key) == n);
+            if (hit.Key != null) return [hit.Value.R, hit.Value.G, hit.Value.B, hit.Value.A];
+        }
+        return null;
     }
 
     private static float ScalarOf(MaterialParameters p, string[] names, float fallback)
@@ -345,6 +553,8 @@ public sealed class MaterialReader(Packages packages)
         var names = cached.Properties.Where(x => x.Name.Text == "RuntimeEntries").ToDictionary(x => x.ArrayIndex, x => x.Tag?.GetValue(typeof(FStructFallback)) as FStructFallback);
         string[] Names(int type) => names.GetValueOrDefault(type)?.GetOrDefault<FStructFallback[]>("ParameterInfoSet", [])
             .Select(x => x.GetOrDefault<FName>("Name").Text).ToArray() ?? [];
+        if (p.DynamicParameterNames.Length == 0)
+            p.DynamicParameterNames = cached.GetOrDefault<FName[]>("DynamicParameterNames", []).Select(n => n.Text).ToArray();
         var textures = cached.GetOrDefault<FSoftObjectPath[]>("TextureValues", []);
         foreach (var (name, value) in Names(3).Zip(textures))
             if (seen.Add(name) && !value.AssetPathName.IsNone) p.Textures.Add((name, value.AssetPathName.Text));

@@ -115,6 +115,19 @@ public static class AssetCatalogClassifier
         return null;
     }
 
+    public static IReadOnlyList<string> TryParentPackagePaths(string path)
+    {
+        foreach (var suffix in (string[])[".m.ubulk", ".ubulk", ".uptnl"])
+        {
+            if (path.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+            {
+                var stem = path[..^suffix.Length];
+                return [stem + ".uasset", stem + ".umap"];
+            }
+        }
+        return [];
+    }
+
     private static string ExtractPrimaryUObjectClass(string reason)
     {
         const string prefix = "Unsupported Unreal asset class:";

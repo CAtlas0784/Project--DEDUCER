@@ -31,6 +31,9 @@ public sealed class Packages
         if (string.IsNullOrEmpty(path) || path == "None") return null;
         if (Find(path) is { } direct) return direct;
         var package = PackageName(path);
+        // Engine plugin content mounts at /Niagara/ but sits under Engine/Plugins/FX/Niagara/Content/ in the archives.
+        if (package.StartsWith("/Niagara/", StringComparison.OrdinalIgnoreCase))
+            package = "Engine/Plugins/FX/Niagara/Content/" + package["/Niagara/".Length..];
         foreach (var ext in (string[])[".uasset", ".umap"])
             if (Find(Provider.FixPath(package + ext)) is { } found) return found;
         return null;

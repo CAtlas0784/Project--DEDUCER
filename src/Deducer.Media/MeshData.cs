@@ -1,5 +1,60 @@
 namespace Deducer.Media;
 
+public sealed record FxBaseNewParams(
+    float[]? BaseColorCtrl = null,
+    float[]? BaseOffset = null,
+    bool BaseRadialUv = false,
+    float BaseDistortion = 0f,
+    float BaseDesaturation = 0f,
+    string? AddColorTexture = null,
+    float[]? AddColorCtrl = null,
+    float[]? AddOffset = null,
+    float[]? AddChannelSelect = null,
+    bool AddRadialUv = false,
+    float AddDistortion = 0f,
+    float AddAlphaAddOrMulti = 1f,
+    float AddColorAddOrMulti = 1f,
+    string? DistortionTexture = null,
+    float[]? DistortionCtrl = null,
+    bool DistortionRadialUv = false,
+    float[]? DistortionIntensity = null,
+    float[]? DistortionChannelMask = null,
+    string? MaskTexture = null,
+    float[]? MaskCtrl = null,
+    float[]? MaskOffset = null,
+    float[]? MaskChannelSelect = null,
+    string? DissolveTexture = null,
+    float[]? DissolveCtrl = null,
+    bool DissolveRadialUv = false,
+    float DissolveDistortion = 0f,
+    float[]? DissolveChannelSelect = null,
+    float DissolveControl = 0f,
+    float DissolveEdgeSharpness = 5f,
+    float[]? DissolveEdgeColor = null,
+    bool FresnelFade = false,
+    float FresnelPower = 2.5f,
+    string[]? DynamicParameterNames = null);
+
+public sealed record CharacterShaderParams(
+    string? LightingBlendMask = null,
+    float? DividingLineOffset = null,
+    float[]? DividingLineColor = null,
+    float? FresnelLightStrength = null,
+    float[]? FresnelLightColor = null,
+    float? FresnelShadeStrength = null,
+    float[]? FresnelShadeColor = null,
+    float? RimFraction = null,
+    float? RimExponent = null);
+
+/// <summary>
+/// The gloss of Silver Palace's pearl skin, crystal and liquid silver materials: a matcap (the reflection, looked up by
+/// the view-space normal) with its strength on the lit and shaded side, and a coloured rim.
+/// </summary>
+public sealed record SheenParams(string? Matcap, float MatcapLight, float MatcapShade, float[]? RimColor, float RimStrength, float RimWidth, float RimSmooth, bool Metal = false);
+
+/// <summary>M_FX_Ash particles: R is smoke thickness, G is dissolve ramp, ColorBright/ColorDark interpolate via R.</summary>
+public sealed record AshParams(float[] ColorDark, float[] ColorBright, string[]? DynamicParameterNames = null);
+
 public sealed record MaterialInfo(string Name, string? BaseColor, string? Normal, string? Orm, string? OrmLayout, string? Emissive,
     string? Opacity, float[] Color, float Metallic, float Roughness, string Blend, float AlphaCutoff, bool DoubleSided,
     string ShadingModel = "defaultLit",
@@ -11,7 +66,13 @@ public sealed record MaterialInfo(string Name, string? BaseColor, string? Normal
     float[]? UvTransform = null,
     float[]? Flipbook = null,
     float[]? Fresnel = null,
-    IReadOnlyList<string>? Warnings = null);
+    IReadOnlyList<string>? Warnings = null,
+    FxBaseNewParams? FxBaseNew = null,
+    CharacterShaderParams? CharacterShader = null,
+    /// <summary>Fake cloud / light cards (MIT_Fake_Cloud…): fully faded out when the camera is this close, in metres.</summary>
+    float? CameraFadeDistance = null,
+    SheenParams? Sheen = null,
+    AshParams? Ash = null);
 
 public sealed record MeshSection(int Material, int First, int Count);
 
@@ -27,6 +88,8 @@ public sealed class MeshLod
     public float[]? SkinWeight { get; init; }
     public required uint[] Index { get; init; }
     public required MeshSection[] Sections { get; init; }
+    /// <summary>The LOD's number in the asset. Stripped LODs are not kept, so this can be larger than its position.</summary>
+    public int Source { get; init; }
     public int VertexCount => Position.Length / 3;
 }
 
@@ -41,6 +104,13 @@ public sealed class MeshData
     public required IReadOnlyList<MeshLod> Lods { get; init; }
     public IReadOnlyList<MeshBone> Bones { get; init; } = [];
     public IReadOnlyList<MeshMorph> Morphs { get; init; } = [];
+    /// <summary>
+    /// Unreal's LOD switch points (RenderData.ScreenSize), one per LOD number: LOD i is drawn while the mesh's
+    /// screen size is below ScreenSize[i]. Null when they could not be read.
+    /// </summary>
+    public float[]? ScreenSize { get; init; }
+    /// <summary>The lowest LOD number the game draws (UStaticMesh.MinLOD).</summary>
+    public int MinLod { get; init; }
 
     public (float[] Min, float[] Max) Bounds()
     {
@@ -70,9 +140,10 @@ public sealed class MeshData
             SkinWeight = l.SkinWeight == null ? null : blob.Add(l.SkinWeight),
             Index = blob.Add(l.Index),
             l.Sections,
+            l.Source,
         }).ToArray();
         var morphs = Morphs.Select(m => new { m.Name, m.Group, Index = blob.Add(m.Index), Delta = blob.Add(m.Delta) }).ToArray();
-        return Container.Pack("DMDL", new { Name, Kind, Bounds = new { min, max }, Materials, Lods = lods, Bones, Morphs = morphs }, blob);
+        return Container.Pack("DMDL", new { Name, Kind, Bounds = new { min, max }, Materials, Lods = lods, Bones, Morphs = morphs, ScreenSize, MinLod }, blob);
     }
 }
 

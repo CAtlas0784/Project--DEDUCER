@@ -32,15 +32,22 @@ public static class TextureConverter
         var format = Format(texture.Format) ?? throw new TextureException($"format {texture.Format} is not supported directly");
         var blob = new BlobBuilder();
         var mips = new List<Mip>();
+        // A Texture2DArray stores every slice of a mip back to back; all of them are sent, and the viewer picks one per vertex.
+        var layers = texture is UTexture2DArray ? Math.Max(1, texture.PlatformData!.Mips.FirstOrDefault()?.SizeZ ?? 1) : 1;
         foreach (var mip in texture.PlatformData!.Mips)
         {
             if (maxSize > 0 && Math.Max(mip.SizeX, mip.SizeY) > maxSize && mip != texture.PlatformData.Mips[^1]) continue;
             if (mip.BulkData?.Data is not { Length: > 0 } data) continue;
-            var pixels = Pixels(texture.Format, data, mip.SizeX * mip.SizeY);
             var length = MipBytes(mip.SizeX, mip.SizeY, format.Bytes, format.Block);
+            var pixels = Pixels(texture.Format, data, mip.SizeX * mip.SizeY * layers);
+            if (layers > 1 && pixels.Length < length * layers)
+            {
+                if (mips.Count > 0) throw new TextureException($"array mip {mip.SizeX}x{mip.SizeY} has {pixels.Length} bytes, expected {length * layers}");
+                layers = 1;
+            }
             if (pixels.Length < length) throw new TextureException($"mip {mip.SizeX}x{mip.SizeY} has {pixels.Length} bytes, expected {length}");
-            // Arrays, cubes and volumes hold several slices; the first one is shown.
-            mips.Add(new Mip(blob.AddBytes(pixels.AsSpan(0, length)), length, mip.SizeX, mip.SizeY));
+            // Cubes and volumes also hold several slices; for those the first one is shown.
+            mips.Add(new Mip(blob.AddBytes(pixels.AsSpan(0, length * layers)), length * layers, mip.SizeX, mip.SizeY));
         }
         if (mips.Count == 0) throw new TextureException("no mip data");
         return Container.Pack("DTEX", new
@@ -50,6 +57,7 @@ public static class TextureConverter
             Normal = texture.IsNormalMap,
             mips[0].Width,
             mips[0].Height,
+            Layers = layers,
             Mips = mips,
         }, blob);
     }

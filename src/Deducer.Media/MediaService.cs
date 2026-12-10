@@ -39,6 +39,7 @@ public sealed class MediaService
     private readonly AnimSequenceConverter _anims;
     private readonly AssetIndex _index;
     private readonly AssetInspector _inspector;
+    private readonly NiagaraGpuShaderExtractor _gpuShaders;
     private readonly NiagaraVfxReader _vfx;
     private readonly DiskCache _cache;
     private readonly Lazy<Dictionary<string, string>> _modelNames;
@@ -47,8 +48,14 @@ public sealed class MediaService
     private readonly Dictionary<string, LinkedListNode<(string Key, Lazy<ISequenceExports?> Value)>> _exportsMap = new(StringComparer.OrdinalIgnoreCase);
     private readonly LinkedList<(string Key, Lazy<ISequenceExports?> Value)> _exportsLru = new();
     private const int MaxPackageExportsCache = 2;
-    private readonly SemaphoreSlim _convertGate = new(Math.Clamp(Environment.ProcessorCount / 2, 2, 4), Math.Clamp(Environment.ProcessorCount / 2, 2, 4));
-    private readonly SemaphoreSlim _seqGate = new(2, 2);
+    // Gates bound how many cache-miss conversions run at once (each holds a whole package in memory). A timeline opens
+    // with hundreds of them, so the ceiling is two thirds of the cores, up to 8: it used to be half the cores, at most 4,
+    // which left 8 of 12 threads idle during a load.
+    private static readonly int ConvertSlots = Math.Clamp(Environment.ProcessorCount * 2 / 3, 4, 8);
+    private readonly SemaphoreSlim _convertGate = new(ConvertSlots, ConvertSlots);
+    private readonly SemaphoreSlim _seqGate = new(4, 4);
+    // Resolving a sequence's environment can take over a minute; on the conversion gate it held a slot the whole time.
+    private readonly SemaphoreSlim _envGate = new(1, 1);
 
     public MediaService(DefaultFileProvider provider, string cacheDir, string gameDir, Func<string, PackageDiagnostic?>? diagnose = null)
     {
@@ -60,7 +67,8 @@ public sealed class MediaService
         _cache = new DiskCache(cacheDir, _packages.Stamp(), gameDir);
         _index = new AssetIndex(_packages, _cache);
         _inspector = new AssetInspector(_packages, ReadAnim);
-        _vfx = new NiagaraVfxReader(_packages, _materials);
+        _gpuShaders = new NiagaraGpuShaderExtractor(_packages, _cache);
+        _vfx = new NiagaraVfxReader(_packages, _materials, _gpuShaders);
         _modelNames = new(() => _index.Models.GroupBy(m => m.Name, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() == 1)
             .ToDictionary(g => g.Key, g => g.First().Path, StringComparer.OrdinalIgnoreCase));
         _diagnose = diagnose;
@@ -93,7 +101,7 @@ public sealed class MediaService
     }
 
     /// <summary><c>GET model</c>: DMDL.</summary>
-    public byte[] Model(string path) => _cache.GetOrAdd("model-v3", Canonical(path), () => WithGate(_convertGate, () => ReadModel(path).ToDmdl()));
+    public byte[] Model(string path) => _cache.GetOrAdd("model-v14", Canonical(path), () => WithGate(_convertGate, () => ReadModel(path).ToDmdl()));
 
     public MeshData ReadModel(string path) => IsSkeletal(path) ? _skeletal.Convert(path) : _static.Convert(path);
 
@@ -118,7 +126,10 @@ public sealed class MediaService
 
     /// <summary><c>GET texture</c>: DTEX. Throws <see cref="TextureException"/> when the GPU cannot read the format; use <see cref="TexturePng"/> then.</summary>
     public byte[] Texture(string path, int maxSize = 0) =>
-        _cache.GetOrAdd("texture", $"{Canonical(path)}|{maxSize}", () => WithGate(_convertGate, () => TextureConverter.ToDtex(ReadTexture(path), maxSize)));
+        _cache.GetOrAdd("texture-v2", $"{Canonical(path)}|{maxSize}", () => WithGate(_convertGate, () => TextureConverter.ToDtex(ReadTexture(path), maxSize)));
+
+    /// <summary>A texture already converted on disk, or null. Never converts, never waits for a gate.</summary>
+    public byte[]? TryCachedTexture(string path, int maxSize = 0) => _cache.TryGet("texture-v2", $"{Canonical(path)}|{maxSize}");
 
     /// <summary><c>GET texture.png</c>.</summary>
     public byte[] TexturePng(string path, int maxSize = 0) =>
@@ -151,7 +162,7 @@ public sealed class MediaService
         MediaPage<SequenceItem>.Of(_index.Sequences.Where(s => Matches(s.Path, q)), offset, limit);
 
     /// <summary><c>GET sequence</c>: JSON bytes.</summary>
-    public byte[] Sequence(string path) => _cache.GetOrAdd("sequence-v3", Canonical(path),
+    public byte[] Sequence(string path) => _cache.GetOrAdd("sequence-v24", Canonical(path),
         () => WithGate(_seqGate, () => System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(ReadSequence(path), Container.Json)));
 
     private SequenceInfo SequenceMetadata(string path) =>
@@ -242,59 +253,12 @@ public sealed class MediaService
         textures ? TryPngUncached : null, null);
 
     /// <summary>Classifies and structurally converts one .uasset in a single package inspection pass without double-caching.</summary>
-    public UassetConversionResult ConvertUassetUncached(string path, bool includeAnimations = false)
-    {
-        var file = _packages.File(path);
-        var classes = _packages.ClassNames(file);
-        var nonEmpty = classes.Where(c => !string.IsNullOrEmpty(c)).Distinct(StringComparer.Ordinal).ToArray();
-        var primary = nonEmpty.FirstOrDefault(c => c is "Texture2D" or "TextureCube" or "StaticMesh" or "SkeletalMesh" or "DataTable" or "StringTable" or "CurveTable" or "LevelSequence" or "AnimSequence")
-            ?? nonEmpty.LastOrDefault()
-            ?? "(unknown)";
+    public UassetConversionResult ConvertUassetUncached(string path, bool includeAnimations = false) =>
+        BulkAssetExtractor.ConvertUasset(_packages, _anims, p => TexturePngUncached(p), p => GlbUncached(p), ReadSequenceLocal, path, includeAnimations);
 
-        if (classes.Contains("Texture2D") || classes.Contains("TextureCube"))
-        {
-            var png = TexturePngUncached(file.Path);
-            return new UassetConversionResult(true, "Textures", "png", ".png", png, primary);
-        }
-
-        if (classes.Contains("StaticMesh") || classes.Contains("SkeletalMesh"))
-        {
-            var glb = GlbUncached(file.Path);
-            return new UassetConversionResult(true, "Models", "glb", ".glb", glb, primary);
-        }
-
-        if (classes.Contains("DataTable") || classes.Contains("StringTable") || classes.Contains("CurveTable"))
-        {
-            var pkg = _packages.Load(file.Path);
-            var exports = pkg.GetExports().Where(e => e.ExportType is "DataTable" or "StringTable" or "CurveTable").ToArray();
-            if (exports.Length == 0)
-                exports = pkg.GetExports().ToArray();
-            var jsonText = JsonConvert.SerializeObject(exports, Newtonsoft.Json.Formatting.None);
-            return new UassetConversionResult(true, "Tables", "json", ".json", System.Text.Encoding.UTF8.GetBytes(jsonText), primary);
-        }
-
-        if (classes.Contains("LevelSequence"))
-        {
-            var seq = ReadSequenceLocal(file.Path);
-            var jsonBytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(seq, Container.Json);
-            return new UassetConversionResult(true, "Cutscenes", "json", ".seq.json", jsonBytes, primary);
-        }
-
-        if (classes.Contains("AnimSequence"))
-        {
-            if (includeAnimations)
-            {
-                var data = _anims.Convert(file.Path);
-                var danm = data.IsFinite() ? data.ToDanm() : throw new AnimException("the clip holds values that are not numbers");
-                return new UassetConversionResult(true, "Animations", "danm", ".danm", danm, primary);
-            }
-            return new UassetConversionResult(false, "Animations", "uasset", ".uasset", null, "AnimSequence",
-                "On-demand 3D animation (excluded from bulk dump; preview/export live in Models/Timeline UI)");
-        }
-
-        return new UassetConversionResult(false, "EngineAsset", "uasset", ".uasset", null, primary,
-            $"Unsupported Unreal asset class: {string.Join(", ", nonEmpty.Take(3))}");
-    }
+    /// <summary>Extracts a structured world/level summary JSON from one .umap without writing to UI DiskCache.</summary>
+    public UassetConversionResult ConvertUmapUncached(string path) =>
+        BulkAssetExtractor.ConvertUmap(_inspector, Canonical(path));
 
     /// <summary>Lazy per-asset UObject inspector for rich UI previewing without bulk loading.</summary>
     public AssetInspectorPayload InspectAsset(string path, int maxChars = 65_000) =>
@@ -325,7 +289,7 @@ public sealed class MediaService
     {
         var adapter = new Deducer.Media.Engine.UnrealAssetAdapter(
             _packages, WorldScene, _materials, _vfx, SeqEnvResolver,
-            p => { try { var c = Canonical(p); return new SequenceReader(new LocalSequenceSource(this, c)).Read(c); } catch { return null; } });
+            p => { try { return System.Text.Json.JsonSerializer.Deserialize<SequenceInfo>(Sequence(p), Container.Json); } catch { return null; } });
         var reg = Deducer.Core.Engine.GameProfileRegistry.CreateDefault(
             gameDir, gameBuild, adapter,
             [
@@ -379,12 +343,62 @@ public sealed class MediaService
 
     public NiagaraVfxSystemData? ReadVfx(string path) => _vfx.Read(Canonical(path));
 
+    /// <summary>
+    /// Serialised <c>vfx</c> and <c>vfx/vm</c> answers on disk. Reading a Niagara system takes about a second each and
+    /// a timeline asks for dozens, so a second open of the same scene no longer parses them again. The key holds the
+    /// build id of this assembly: when the reader changes, the old entries are not used.
+    /// </summary>
+    public byte[]? CachedVfxJson(string kind, string path, Func<object?> read, System.Text.Json.JsonSerializerOptions options)
+    {
+        var key = Canonical(path) + "|" + typeof(MediaService).Module.ModuleVersionId;
+        try
+        {
+            return _cache.GetOrAdd(kind, key, () =>
+                read() is { } value ? System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(value, options) : throw new FileNotFoundException(path));
+        }
+        // Nothing to cache: not a Niagara system, or an unsupported one.
+        catch (FileNotFoundException) { return null; }
+    }
+
+    /// <summary>
+    /// <c>GET vfx/field</c>: the voxels of a 32³ <c>VectorFieldStatic</c> (half-float RGBA, x fastest), which sit in
+    /// the package just before its closing tag.
+    /// </summary>
+    public byte[] VectorField(string path)
+    {
+        var file = _packages.File(Canonical(path));
+        var raw = file.Read();
+        // The voxel grid is SizeX*SizeY*SizeZ half-float RGBA; assets are not all 32³ (the Munin one is 20³).
+        var n = 32;
+        try
+        {
+            var e = _packages.Load(file.Path).GetExports().FirstOrDefault(x => x.ExportType.Contains("VectorField"));
+            if (e != null && e.GetOrDefault("SizeX", 0) is var sx and > 0 && e.GetOrDefault("SizeY", 0) == sx && e.GetOrDefault("SizeZ", 0) == sx) n = sx;
+        }
+        catch { }
+        var size = n * n * n * 8;
+        return raw.Length >= size + 4 ? raw[^(size + 4)..^4] : [];
+    }
+
+    /// <summary><c>GET vfx/vm</c>: the system's VectorVM scripts, ready to run.</summary>
+    public NiagaraVmProgramData? ReadVfxVm(string path) => _vfx.ReadVmProgram(Canonical(path));
+
+    /// <summary><c>GET vfx/gpu-shader</c>: translated DXIL-to-JS compute shader module for a GPU Niagara emitter.</summary>
+    public byte[]? ReadVfxGpuShader(string hash) => _gpuShaders.GetTranslatedJs(hash);
+
+    public NiagaraVfxCoverageReport GetVfxCoverage(int sampleLimit = 200) =>
+        CachedIndexJson($"vfx-coverage-{Math.Clamp(sampleLimit, 1, 500)}", () => _vfx.BuildCoverageReport(sampleLimit));
+
     public SequenceEnvironmentInfo ResolveSequenceEnvironment(string path)
     {
         var canon = Canonical(path);
         SequenceInfo? seq = null;
         try { seq = System.Text.Json.JsonSerializer.Deserialize<SequenceInfo>(Sequence(canon), Container.Json); } catch { }
-        return WithGate(_convertGate, () => SeqEnvResolver.Resolve(canon, seq));
+        // Walking the child sequences takes 10-60 s, so the answer is kept on disk (keyed to the game build like the rest).
+        // A run that could not read the sequence is not kept: a later call may succeed.
+        if (seq == null) return WithGate(_envGate, () => SeqEnvResolver.Resolve(canon, seq));
+        return System.Text.Json.JsonSerializer.Deserialize<SequenceEnvironmentInfo>(_cache.GetOrAdd("seqenv-v4", canon,
+            () => WithGate(_envGate, () => System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(SeqEnvResolver.Resolve(canon, seq), Container.Json))), Container.Json)!;
     }
 
     public object ListVfxCatalog(string? q = null, string? charFilter = null, int offset = 0, int limit = 100)
@@ -424,6 +438,17 @@ public sealed class MediaService
     public WorldOverview ReadWorldOverview(string path) =>
         WorldScene.ReadOverview(Canonical(path));
 
+    private MapLightReader? _lights;
+    /// <summary>Point, spot and rect lights placed in a level.</summary>
+    public MapLighting ReadMapLights(string path) => (_lights ??= new MapLightReader(_packages)).Read(Canonical(path));
+    /// <summary>Every frame of a geometry cache, decoded; see <see cref="GeometryCacheReader"/>.</summary>
+    public byte[] GeometryCache(string path) => _cache.GetOrAdd("geocache-v1", Canonical(path), () => WithGate(_convertGate, () => GeometryCacheReader.Convert(_packages, Canonical(path))));
+    /// <summary>A reflection source as an HDR equirectangular map; see <see cref="ReflectionCube"/>.</summary>
+    public byte[] ReflectionMap(string path, float[] tint, float angle, bool blackBelow) =>
+        ReflectionCube.Equirect(_packages.Load(Canonical(path)).GetExports().OfType<CUE4Parse.UE4.Assets.Exports.Texture.UTextureCube>().FirstOrDefault()
+            ?? throw new TextureException("not a cubemap"), tint, angle, blackBelow);
+    public object DumpMapLights(string path) => (_lights ??= new MapLightReader(_packages)).Dump(Canonical(path));
+
     public WorldScenePage ReadWorldScene(string path, int offset = 0, int limit = 250) =>
         WorldScene.ReadPage(Canonical(path), offset, limit);
 
@@ -433,7 +458,7 @@ public sealed class MediaService
     public byte[]? ReadEmbeddedWorldMeshDmdl(string umapPath, int exportIndex)
     {
         var canon = Canonical(umapPath);
-        return _cache.GetOrAdd("wmesh", $"{canon}|{exportIndex}", () =>
+        return _cache.GetOrAdd("wmesh-v10", $"{canon}|{exportIndex}", () =>
             WorldScene.ReadEmbeddedStaticMeshDmdl(canon, exportIndex) ?? []);
     }
 
@@ -596,6 +621,20 @@ public sealed class MediaService
         }
     }
 
+    private BlueprintStates? _states;
+    private DirectorCalls? _directorCalls;
+    private IReadOnlyList<DirectorCall>? Calls(string package, string entry)
+    {
+        try { return (_directorCalls ??= new DirectorCalls(_packages)).Of(package, entry); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return null; }
+    }
+
+    private MeshStates? States(string blueprint, string component, string mesh)
+    {
+        try { return (_states ??= new BlueprintStates(_packages)).Of(blueprint, component, mesh); }
+        catch (Exception) { return null; }
+    }
+
     private sealed class Source(MediaService media) : ISequenceSource
     {
         public JArray? Exports(string packagePath)
@@ -618,6 +657,8 @@ public sealed class MediaService
         public string? FilePath(string objectPath) => media._packages.FilePath(objectPath);
         public string? ModelByName(string name) => media._modelNames.Value.GetValueOrDefault(name);
         public PackageDiagnostic? Diagnose(string objectPath) => media._diagnose?.Invoke(objectOrPath(objectPath));
+        public MeshStates? States(string blueprint, string component, string mesh) => media.States(blueprint, component, mesh);
+        public IReadOnlyList<DirectorCall>? DirectorCalls(string package, string entry) => media.Calls(package, entry);
         private static string objectOrPath(string p) => p;
     }
 
@@ -639,6 +680,8 @@ public sealed class MediaService
             catch (Exception) { return null; }
         }
 
+        public MeshStates? States(string blueprint, string component, string mesh) => media.States(blueprint, component, mesh);
+        public IReadOnlyList<DirectorCall>? DirectorCalls(string package, string entry) => media.Calls(package, entry);
         public PackageState State(string objectPath) => media._packages.State(objectPath);
         public string? FilePath(string objectPath) => media._packages.FilePath(objectPath);
         public string? ModelByName(string name) => media._modelNames.IsValueCreated ? media._modelNames.Value.GetValueOrDefault(name) : null;

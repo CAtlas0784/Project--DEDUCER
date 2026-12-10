@@ -103,18 +103,8 @@ internal sealed class AssetInspectService(PipelineOrchestrator orchestrator)
 
     public static (bool Valid, string MimeType) ValidateFontHeader(ReadOnlySpan<byte> bytes)
     {
-        if (bytes.Length < 4) return (false, "application/octet-stream");
-        // OTTO -> OpenType CFF
-        if (bytes[0] == 'O' && bytes[1] == 'T' && bytes[2] == 'T' && bytes[3] == 'O')
-            return (true, "font/otf");
-        // 00 01 00 00 (TTF), ttcf (TrueType Collection), true (Apple TrueType)
-        if ((bytes[0] == 0x00 && bytes[1] == 0x01 && bytes[2] == 0x00 && bytes[3] == 0x00)
-            || (bytes[0] == 't' && bytes[1] == 't' && bytes[2] == 'c' && bytes[3] == 'f')
-            || (bytes[0] == 't' && bytes[1] == 'r' && bytes[2] == 'u' && bytes[3] == 'e'))
-        {
-            return (true, "font/ttf");
-        }
-        return (false, "application/octet-stream");
+        var (valid, _, mime) = FontHeaderValidator.Validate(bytes);
+        return (valid, mime);
     }
 
     public static string FormatHexDump(ReadOnlySpan<byte> bytes, int maxBytes = HexPreviewBytes)
@@ -367,6 +357,95 @@ internal sealed class AssetInspectService(PipelineOrchestrator orchestrator)
                 BgidData: bg);
         }
 
+        if (ext == "bin")
+        {
+            var vox = binaryBytes.Length > 0 ? UeVoxelVisibilityReader.Parse(binaryBytes) : null;
+            if (vox is { ValidMagic: true })
+            {
+                return new AssetInspectResponse(
+                    Path: entry.Path,
+                    Ext: ext,
+                    SizeBytes: size,
+                    PatchCount: patchCount,
+                    Provenance: provenance,
+                    PrimaryClass: "UeVoxelVisibility",
+                    PreviewKind: "json",
+                    JsonText: JsonSerializer.Serialize(vox, new JsonSerializerOptions(JsonSerializerDefaults.Web) { WriteIndented = true }),
+                    PreviewCapability: AssetCatalogClassifier.CapStructuredMetadata);
+            }
+            if (entry.Path.Contains("GlobalShaderCache", StringComparison.OrdinalIgnoreCase) && binaryBytes.Length > 0)
+            {
+                var gsc = UeShaderArchiveReader.ParseGlobalShaderCache(binaryBytes);
+                if (gsc.ValidMagic)
+                {
+                    return new AssetInspectResponse(
+                        Path: entry.Path,
+                        Ext: ext,
+                        SizeBytes: size,
+                        PatchCount: patchCount,
+                        Provenance: provenance,
+                        PrimaryClass: "GlobalShaderCache",
+                        PreviewKind: "json",
+                        JsonText: JsonSerializer.Serialize(gsc, new JsonSerializerOptions(JsonSerializerDefaults.Web) { WriteIndented = true }),
+                        PreviewCapability: AssetCatalogClassifier.CapStructuredMetadata);
+                }
+            }
+        }
+
+        if (ext == "ushaderbytecode" && binaryBytes.Length > 0)
+        {
+            var sa = UeShaderArchiveReader.ParseShaderArchive(binaryBytes);
+            if (sa.ValidMagic)
+            {
+                return new AssetInspectResponse(
+                    Path: entry.Path,
+                    Ext: ext,
+                    SizeBytes: size,
+                    PatchCount: patchCount,
+                    Provenance: provenance,
+                    PrimaryClass: "ShaderArchive",
+                    PreviewKind: "json",
+                    JsonText: JsonSerializer.Serialize(sa, new JsonSerializerOptions(JsonSerializerDefaults.Web) { WriteIndented = true }),
+                    PreviewCapability: AssetCatalogClassifier.CapStructuredMetadata);
+            }
+        }
+
+        if (ext == "upipelinecache" && binaryBytes.Length > 0)
+        {
+            var pso = UePipelineCacheReader.Parse(binaryBytes);
+            if (pso.ValidMagic)
+            {
+                return new AssetInspectResponse(
+                    Path: entry.Path,
+                    Ext: ext,
+                    SizeBytes: size,
+                    PatchCount: patchCount,
+                    Provenance: provenance,
+                    PrimaryClass: "PipelineStateCache",
+                    PreviewKind: "json",
+                    JsonText: JsonSerializer.Serialize(pso, new JsonSerializerOptions(JsonSerializerDefaults.Web) { WriteIndented = true }),
+                    PreviewCapability: AssetCatalogClassifier.CapStructuredMetadata);
+            }
+        }
+
+        if (ext == "tmp" && binaryBytes.Length > 0)
+        {
+            var tmpPkg = UePackageHeaderReader.Parse(binaryBytes);
+            if (tmpPkg.ValidMagic)
+            {
+                return new AssetInspectResponse(
+                    Path: entry.Path,
+                    Ext: ext,
+                    SizeBytes: size,
+                    PatchCount: patchCount,
+                    Provenance: provenance,
+                    PrimaryClass: "UePackageTmp",
+                    PreviewKind: "json",
+                    JsonText: JsonSerializer.Serialize(tmpPkg, new JsonSerializerOptions(JsonSerializerDefaults.Web) { WriteIndented = true }),
+                    PreviewCapability: AssetCatalogClassifier.CapStructuredMetadata);
+            }
+        }
+
         var cls = AssetCatalogClassifier.Classify(entry.Path, "Other", ext, "");
         return new AssetInspectResponse(
             Path: entry.Path,
@@ -390,7 +469,8 @@ internal sealed class AssetInspectService(PipelineOrchestrator orchestrator)
         AssetProvenanceSnapshot provenance,
         int maxChars)
     {
-        var parentPath = AssetCatalogClassifier.TryParentUassetPath(entry.Path);
+        var parentCandidates = AssetCatalogClassifier.TryParentPackagePaths(entry.Path);
+        var parentPath = parentCandidates.FirstOrDefault(p => services.Library.Files.ContainsKey(p)) ?? parentCandidates.FirstOrDefault();
         string? hexDump = null;
         if (size <= MaxBulkHexReadBytes)
         {

@@ -36,6 +36,7 @@ public sealed class StaticMeshConverter(Packages packages, MaterialReader materi
         var infos = slots.Select((s, i) => materials.Read(s == 0 ? null : new FPackageIndex(package, s), $"slot {i}")).ToList();
         var used = read.Lods.SelectMany(l => l.Sections).Max(s => s.Material);
         while (infos.Count <= used) infos.Add(MaterialReader.Default($"slot {infos.Count}"));
-        return new MeshData { Name = name, Kind = "static", Materials = infos, Lods = read.Lods };
+        var mesh = package.GetExports().FirstOrDefault(e => e.ExportType == "StaticMesh");
+        return new MeshData { Name = name, Kind = "static", Materials = infos, Lods = read.Lods, ScreenSize = read.ScreenSize, MinLod = mesh == null ? 0 : StaticMeshReader.MinLod(mesh) };
     }
 }

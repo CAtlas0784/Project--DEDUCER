@@ -259,4 +259,66 @@ public class Round4ReaderTests
         Assert.Equal(AssetCatalogClassifier.CapRawHex,
             AssetCatalogClassifier.Classify("P.upipelinecache", "Other", "upipelinecache", "").PreviewCapability);
     }
+
+    [Fact]
+    public void Ue_binary_readers_and_font_validator_parse_valid_and_reject_invalid()
+    {
+        // FontHeaderValidator
+        Assert.Equal((true, "ttf", "font/ttf"), FontHeaderValidator.Validate([0x00, 0x01, 0x00, 0x00, 0x00]));
+        Assert.Equal((true, "otf", "font/otf"), FontHeaderValidator.Validate([(byte)'O', (byte)'T', (byte)'T', (byte)'O']));
+        Assert.False(FontHeaderValidator.Validate([0xDE, 0xAD, 0xBE, 0xEF]).Valid);
+
+        // UeVoxelVisibilityReader
+        var rawVox = new byte[20];
+        BinaryPrimitives.WriteUInt32LittleEndian(rawVox.AsSpan(0, 4), 1u);
+        BinaryPrimitives.WriteInt32LittleEndian(rawVox.AsSpan(4, 4), 16);
+        BinaryPrimitives.WriteInt32LittleEndian(rawVox.AsSpan(8, 4), 16);
+        BinaryPrimitives.WriteInt32LittleEndian(rawVox.AsSpan(12, 4), 8);
+        BinaryPrimitives.WriteSingleLittleEndian(rawVox.AsSpan(16, 4), 100f);
+        using var voxCompMs = new MemoryStream();
+        using (var zl = new ZLibStream(voxCompMs, CompressionLevel.Fastest, leaveOpen: true))
+            zl.Write(rawVox, 0, rawVox.Length);
+        var voxComp = voxCompMs.ToArray();
+        var voxFile = new byte[49 + voxComp.Length];
+        BinaryPrimitives.WriteUInt32LittleEndian(voxFile.AsSpan(0, 4), 0x9E2A83C1u);
+        BinaryPrimitives.WriteUInt32LittleEndian(voxFile.AsSpan(4, 4), 0x22222222u);
+        BinaryPrimitives.WriteInt64LittleEndian(voxFile.AsSpan(8, 8), 131072);
+        voxFile[16] = 3;
+        BinaryPrimitives.WriteInt64LittleEndian(voxFile.AsSpan(17, 8), voxComp.Length);
+        BinaryPrimitives.WriteInt64LittleEndian(voxFile.AsSpan(25, 8), rawVox.Length);
+        BinaryPrimitives.WriteInt64LittleEndian(voxFile.AsSpan(33, 8), voxComp.Length);
+        BinaryPrimitives.WriteInt64LittleEndian(voxFile.AsSpan(41, 8), rawVox.Length);
+        voxComp.CopyTo(voxFile, 49);
+        var voxInfo = UeVoxelVisibilityReader.Parse(voxFile);
+        Assert.True(voxInfo.ValidMagic);
+        Assert.Equal(20, voxInfo.DecompressedBytes);
+        Assert.Equal(16, voxInfo.DimX);
+        Assert.Equal(100f, voxInfo.VoxelSize);
+
+        // UePipelineCacheReader strict HCACEPIP vs fake PSO\0
+        var validPso = new byte[32];
+        Encoding.ASCII.GetBytes("HCACEPIP").CopyTo(validPso, 0);
+        BinaryPrimitives.WriteUInt32LittleEndian(validPso.AsSpan(8, 4), 29u);
+        Assert.True(UePipelineCacheReader.Parse(validPso).ValidMagic);
+        Assert.Equal(29u, UePipelineCacheReader.Parse(validPso).Version);
+        Assert.False(UePipelineCacheReader.Parse([0x50, 0x53, 0x4F, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x13, 0x14]).ValidMagic);
+
+        // UeShaderArchiveReader
+        var sa = new byte[28];
+        BinaryPrimitives.WriteUInt32LittleEndian(sa.AsSpan(0, 4), 1u);
+        BinaryPrimitives.WriteUInt32LittleEndian(sa.AsSpan(4, 4), 1u);
+        var saInfo = UeShaderArchiveReader.ParseShaderArchive(sa);
+        Assert.True(saInfo.ValidMagic);
+        Assert.Single(saInfo.SampleHashes);
+
+        // UePackageHeaderReader
+        var tmpPkg = new byte[32];
+        BinaryPrimitives.WriteUInt32LittleEndian(tmpPkg.AsSpan(0, 4), 0x9E2A83C1u);
+        BinaryPrimitives.WriteInt32LittleEndian(tmpPkg.AsSpan(4, 4), -8);
+        Encoding.ASCII.GetBytes("/Game/Test/Asset").CopyTo(tmpPkg, 8);
+        var pkgInfo = UePackageHeaderReader.Parse(tmpPkg);
+        Assert.True(pkgInfo.ValidMagic);
+        Assert.Equal(-8, pkgInfo.LegacyFileVersion);
+        Assert.Contains("/Game/Test/Asset", pkgInfo.ExtractedStrings);
+    }
 }

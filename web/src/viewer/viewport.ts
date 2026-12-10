@@ -2,10 +2,20 @@ import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js'
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js'
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js'
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js'
+import { DofPass, type Lens } from './dof'
+import type { MapFogJson } from './mapLights'
+import { FilmPass, type Grade } from './film'
+import { VfxLightPool } from './vfxLights'
+import { GradePass, type PostSettings } from './grade'
 import type { Character } from './character'
 import { Navigator } from './navigator'
 
-export type Lighting = 'studio' | 'soft' | 'outdoor' | 'flat' | 'rim'
+/** `map`: the generic rig is off and the scene's own lights (see `MapLightRig`) light it. */
+export type Lighting = 'studio' | 'soft' | 'outdoor' | 'flat' | 'rim' | 'map'
 export type GizmoMode = 'rotate' | 'translate' | 'scale'
 
 const presets: Record<Lighting, { env: number; key: number; fill: number; rim: number; ambient: number; hemi: number; color: number }> = {
@@ -14,9 +24,14 @@ const presets: Record<Lighting, { env: number; key: number; fill: number; rim: n
   outdoor: { env: 0.38, key: 1.85, fill: 0.25, rim: 0.20, ambient: 0.10, hemi: 0.45, color: 0xffeed6 },
   flat: { env: 0, key: 0, fill: 0, rim: 0, ambient: 2.0, hemi: 0.2, color: 0xffffff },
   rim: { env: 0.15, key: 0.45, fill: 0.1, rim: 2.4, ambient: 0.05, hemi: 0.2, color: 0xcfe0ff },
+  // Reflection captures in the airship use Brightness 0.1–0.15; everything else comes from the map's lights.
+  map: { env: 0.15, key: 0, fill: 0, rim: 0, ambient: 0, hemi: 0, color: 0xffffff },
 }
 
 /** Scene, camera and helpers; pages drive it through `onFrame`. */
+// Strength of this viewer's bloom per unit of the game's `BloomIntensity` (4 to 10 in cutscenes).
+const shotBloomScale = 0.005
+
 export class Viewport {
   readonly renderer: THREE.WebGLRenderer
   readonly scene = new THREE.Scene()
@@ -28,6 +43,9 @@ export class Viewport {
   readonly nav: Navigator
   onFrame: (delta: number) => void = () => {}
   onPick: (bone: number) => void = () => {}
+  /** Whether clicks may select cloth, hair and other helper bones. */
+  pickHelpers = false
+  onDragStart: () => void = () => {}
   onDrag: () => void = () => {}
   onDragEnd: () => void = () => {}
 
@@ -47,15 +65,28 @@ export class Viewport {
   private selected = -1
   private proxy = new THREE.Object3D()
   private environment: THREE.WebGLRenderTarget
+  private lighting: Lighting = 'studio'
   private observer: ResizeObserver
   private timer = new THREE.Timer()
   private down = { x: 0, y: 0 }
   private gizmoWasUsed = false
   private removeListeners: () => void
+  private readonly effectLights = new VfxLightPool()
+  private bloomEnabled = false
+  private composer: EffectComposer | null = null
+  private renderPass: RenderPass | null = null
+  private bloomPass: UnrealBloomPass | null = null
+  private dofPass: DofPass | null = null
+  private gradePass: GradePass | null = null
+  private filmPass: FilmPass | null = null
+  private outputPass: OutputPass | null = null
+  private bloomThreshold = 1.45
+  private bloomStrength = 0.36
+  private bloomRadius = 0.35
 
   constructor(host: HTMLElement) {
     this.host = host
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' })
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, stencil: true, powerPreference: 'high-performance' })
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping
     this.renderer.toneMappingExposure = 0.88
@@ -75,7 +106,7 @@ export class Viewport {
     key.position.set(2, 4, 4)
     fill.position.set(-4, 2, 3)
     rim.position.set(-2, 4, -5)
-    this.scene.add(key, fill, rim, ambient, hemi, this.grid, this.helpers)
+    this.scene.add(key, fill, rim, ambient, hemi, this.grid, this.helpers, this.effectLights.group)
     this.setLighting('studio')
 
     this.orbit = new OrbitControls(this.camera, canvas)
@@ -91,7 +122,8 @@ export class Viewport {
     this.gizmo.addEventListener('dragging-changed', (e) => {
       this.orbit.enabled = !e.value
       this.gizmoWasUsed = true
-      if (!e.value) this.onDragEnd()
+      if (e.value) this.onDragStart()
+      else this.onDragEnd()
     })
     this.gizmo.addEventListener('objectChange', () => this.onDrag())
 
@@ -115,7 +147,11 @@ export class Viewport {
     this.renderer.setAnimationLoop(this.tick)
   }
 
+  /** While true the loop draws nothing, so a warm-up can prepare programs without compiling them one by one. */
+  suspended = false
+
   private tick = (time: number) => {
+    if (this.suspended) return
     this.timer.update(time)
     const delta = Math.min(this.timer.getDelta(), 0.1)
     this.onFrame(delta)
@@ -134,6 +170,7 @@ export class Viewport {
     this.renderer.setSize(width, height, false)
     this.camera.aspect = width / height
     this.camera.updateProjectionMatrix()
+    this.syncComposerSize(width, height, 1)
   }
   release() {
     if (this.held === null) return
@@ -146,12 +183,102 @@ export class Viewport {
   }
   draw() { this.render() }
 
+  get bloom() { return this.bloomEnabled }
+
+  setBloom(enabled: boolean, opts?: { threshold?: number; strength?: number; radius?: number }) {
+    if (opts?.threshold !== undefined) this.bloomThreshold = opts.threshold
+    if (opts?.strength !== undefined) this.bloomStrength = opts.strength
+    if (opts?.radius !== undefined) this.bloomRadius = opts.radius
+    this.bloomEnabled = enabled
+    if (enabled) this.ensureComposer()
+    if (this.bloomPass) {
+      this.bloomPass.threshold = this.bloomThreshold
+      this.bloomPass.strength = this.bloomStrength
+      this.bloomPass.radius = this.bloomRadius
+    }
+  }
+
+  private ensureComposer() {
+    if (this.composer) return
+    const size = this.renderer.getSize(new THREE.Vector2())
+    const w = Math.max(1, size.x), h = Math.max(1, size.y)
+    const pr = this.renderer.getPixelRatio()
+    const target = new THREE.WebGLRenderTarget(Math.max(1, Math.floor(w * pr)), Math.max(1, Math.floor(h * pr)), {
+      // Only full-screen passes write here; the scene is multisampled in its own target (`DofPass`).
+      type: THREE.HalfFloatType,
+    })
+    const composer = new EffectComposer(this.renderer, target)
+    composer.setPixelRatio(pr)
+    composer.setSize(w, h)
+    const renderPass = new RenderPass(this.scene, this.activeCamera ?? this.camera)
+    const dofPass = new DofPass(this.scene, this.activeCamera ?? this.camera)
+    const bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), this.bloomStrength, this.bloomRadius, this.bloomThreshold)
+    const outputPass = new OutputPass()
+    composer.addPass(renderPass)
+    composer.addPass(dofPass)
+    this.dofPass = dofPass
+    composer.addPass(bloomPass)
+    composer.addPass(outputPass)
+    this.outputPass = outputPass
+    this.filmPass = new FilmPass()
+    composer.addPass(this.filmPass)
+    this.gradePass = new GradePass()
+    composer.addPass(this.gradePass)
+    this.composer = composer
+    this.renderPass = renderPass
+    this.bloomPass = bloomPass
+  }
+
+  private syncComposerSize(w: number, h: number, pr = this.renderer.getPixelRatio()) {
+    if (!this.composer || !this.bloomPass) return
+    this.composer.setPixelRatio(pr)
+    this.composer.setSize(w, h)
+    this.bloomPass.resolution.set(w, h)
+  }
+
   private resize() {
     const { clientWidth: w, clientHeight: h } = this.host
     if (!w || !h || this.held !== null) return
     this.renderer.setSize(w, h, false)
     this.camera.aspect = w / h
     this.camera.updateProjectionMatrix()
+    this.syncComposerSize(w, h)
+  }
+
+  /** The target the scene is drawn into with `camera`: a program compiled for another one is not the one used. */
+  sceneTarget(camera: THREE.Camera): THREE.WebGLRenderTarget | null {
+    if (!(camera.userData.lens || camera.userData.post || camera.userData.grade || camera.userData.fog || this.bloomEnabled)) return null
+    this.ensureComposer()
+    return this.composer?.readBuffer ?? null
+  }
+
+  /** Draws one frame now through the same path as the render loop (canvas or bloom composer). */
+  renderNow() { this.render() }
+
+  private bars?: HTMLDivElement[]
+  private barsKey = 'none'
+
+  /** Black bars around a picture of aspect `target` (a camera that keeps its sensor's shape, `bConstrainAspectRatio`). */
+  private drawBars(target: number | null) {
+    const a = this.camera.aspect
+    let css = ['', ''], key = 'none'
+    if (target && Math.abs(a - target) > 0.01) {
+      if (a > target) {
+        const w = ((1 - target / a) / 2) * 100
+        css = [`left:0;top:0;bottom:0;width:${w}%`, `right:0;top:0;bottom:0;width:${w}%`]
+      } else {
+        const h = ((1 - a / target) / 2) * 100
+        css = [`top:0;left:0;right:0;height:${h}%`, `bottom:0;left:0;right:0;height:${h}%`]
+      }
+      key = css.join('|')
+    }
+    if (key === this.barsKey) return
+    this.barsKey = key
+    if (!this.bars) {
+      if (getComputedStyle(this.host).position === 'static') this.host.style.position = 'relative'
+      this.bars = [0, 1].map(() => this.host.appendChild(document.createElement('div')))
+    }
+    this.bars.forEach((bar, i) => (bar.style.cssText = key === 'none' ? 'display:none' : `position:absolute;background:#000;pointer-events:none;${css[i]}`))
   }
 
   private render() {
@@ -162,11 +289,49 @@ export class Viewport {
       camera.aspect = this.camera.aspect
       camera.updateProjectionMatrix()
     }
-    this.renderer.render(this.scene, camera)
+    this.drawBars(this.activeCamera ? ((camera.userData.letterbox as number | null | undefined) ?? null) : null)
+    this.effectLights.update(this.scene, camera)
+    const lens = camera.userData.lens as Lens | null | undefined
+    const post = camera.userData.post as PostSettings | null | undefined
+    const fog = camera.userData.fog as MapFogJson | null | undefined
+    if (lens || post || camera.userData.grade || fog) this.ensureComposer()
+    if ((lens || post || camera.userData.grade || fog || this.bloomEnabled) && this.composer && this.renderPass && this.dofPass && this.bloomPass && this.gradePass) {
+      this.renderPass.camera = camera
+      this.renderPass.enabled = false
+      this.dofPass.enabled = true
+      this.dofPass.set(camera, lens ?? null)
+      this.dofPass.setFog(camera, fog ?? null)
+      // The toggle's own bloom wins; else the shot's, scaled to this pass (Unreal's is a different bloom) and
+      // with the threshold above screen white whatever the exposure.
+      const shotBloom = post?.bloom ?? 0
+      this.bloomPass.enabled = this.bloomEnabled || shotBloom > 0
+      this.bloomPass.strength = this.bloomEnabled ? this.bloomStrength : shotBloom * shotBloomScale
+      this.bloomPass.radius = this.bloomEnabled ? this.bloomRadius : 0.45
+      this.bloomPass.threshold = this.bloomEnabled ? this.bloomThreshold : 1.5 / this.renderer.toneMappingExposure
+      this.gradePass.enabled = Boolean(post) && post!.vignette > 0 // the pass is an identity at vignette 0
+      // A graded map's picture goes to the screen Unreal's way instead of three.js's.
+      const grade = camera.userData.grade as Grade | null | undefined
+      this.outputPass!.enabled = !grade
+      this.filmPass!.enabled = Boolean(grade)
+      if (grade) this.filmPass!.set(grade, this.renderer.toneMappingExposure)
+      if (post) this.gradePass.set(post, camera.aspect)
+      this.composer.render()
+    } else {
+      this.renderer.render(this.scene, camera)
+    }
   }
 
-  setLighting(name: Lighting) {
+  /** A map's own reflection source in place of the stand-in room; call after `setLighting('map')`. */
+  setReflection(texture: THREE.Texture | null) {
+    this.scene.environment = texture ?? this.environment.texture
+    this.scene.environmentIntensity = texture ? 1 : presets[this.lighting].env
+  }
+
+  setLighting(name: Lighting, exposure?: number) {
+    this.lighting = name
+    this.scene.environment = this.environment.texture
     const p = presets[name]
+    this.renderer.toneMappingExposure = exposure ?? 0.88
     this.scene.environmentIntensity = p.env
     this.lights.key.intensity = p.key
     this.lights.key.color.set(p.color)
@@ -224,6 +389,16 @@ export class Viewport {
       item.renderOrder = 10
       this.helpers.add(item)
     }
+    this.indexSkeleton()
+  }
+
+  /** Draw only the bones a click can select, plus the selected one. */
+  indexSkeleton() {
+    const { skeletonOwner: owner, points, lines } = this
+    if (!owner || !points || !lines) return
+    const shown = owner.bones.flatMap((_, i) => (this.pickHelpers || i === this.selected || !owner.isHelper(i) ? [i] : []))
+    points.geometry.setIndex(shown)
+    lines.geometry.setIndex(shown.flatMap((i) => [i * 2, i * 2 + 1]))
   }
 
   private updateSkeleton() {
@@ -249,29 +424,59 @@ export class Viewport {
     const owner = this.skeletonOwner
     if (!owner) return
     const rect = this.renderer.domElement.getBoundingClientRect(), v = new THREE.Vector3()
-    let best = -1, bestDistance = 12
-    owner.bones.forEach(({ node }, i) => {
+    // Screen pixels of each joint; null behind the camera.
+    const at = owner.bones.map(({ node }) => {
       v.setFromMatrixPosition(node.matrixWorld).project(this.activeCamera ?? this.camera)
-      if (v.z > 1) return
-      const d = Math.hypot(rect.left + ((v.x + 1) / 2) * rect.width - e.clientX, rect.top + ((1 - v.y) / 2) * rect.height - e.clientY)
-      if (d < bestDistance) { best = i; bestDistance = d }
+      return v.z > 1 ? null : { x: rect.left + ((v.x + 1) / 2) * rect.width - e.clientX, y: rect.top + ((1 - v.y) / 2) * rect.height - e.clientY }
     })
+    const radius = 12
+    let joint = -1, jointDistance = radius, line = -1, lineDistance = radius, helper = -1, helperDistance = radius
+    owner.bones.forEach(({ parent }, i) => {
+      const p = at[i]
+      if (!p) return
+      const d = Math.hypot(p.x, p.y)
+      if (!this.pickHelpers && owner.isHelper(i)) {
+        if (d < helperDistance) { helper = i; helperDistance = d }
+        return
+      }
+      if (d < jointDistance) { joint = i; jointDistance = d }
+      // The line from the parent to this joint belongs to the parent: clicking a forearm selects the forearm.
+      const q = parent >= 0 ? at[parent] : null
+      if (this.pickHelpers || !q || owner.isHelper(parent)) return
+      const dx = p.x - q.x, dy = p.y - q.y
+      const t = Math.min(1, Math.max(0, -(q.x * dx + q.y * dy) / (dx * dx + dy * dy || 1)))
+      const away = Math.hypot(q.x + dx * t, q.y + dy * t)
+      if (away < lineDistance) { line = parent; lineDistance = away }
+    })
+    const best = joint >= 0 ? joint : line >= 0 ? line : helper >= 0 ? owner.mainBone(helper) : -1
     if (best >= 0) this.onPick(best)
   }
 
-  /** The gizmo moves a stand-in beside the bone, because the bone itself is rewritten every frame. */
-  select(character: Character | null, index: number) {
+  /**
+   * The gizmo moves a stand-in beside the bone, because the bone itself is rewritten every frame.
+   * With `world` the stand-in stays outside the skeleton, so bending the limb does not move it mid-drag.
+   */
+  select(character: Character | null, index: number, world = false) {
     this.gizmo.detach()
     this.proxy.removeFromParent()
     this.selected = index
+    this.indexSkeleton()
     if (!character || index < 0) return
-    character.bones[index].node.parent!.add(this.proxy)
+    const parent = world ? this.helpers : character.bones[index].node.parent!
+    parent.add(this.proxy)
+    this.gizmo.setSpace(world ? 'world' : 'local')
     this.followBone(character, index)
     this.gizmo.attach(this.proxy)
   }
   followBone(character: Character, index: number, only = false) {
     if (this.gizmo.dragging || index < 0) return
     const { node } = character.bones[index]
+    if (this.proxy.parent === this.helpers) {
+      node.getWorldPosition(this.proxy.position)
+      this.proxy.quaternion.identity()
+      this.proxy.scale.set(1, 1, 1)
+      return
+    }
     this.proxy.position.copy(node.position)
     this.proxy.quaternion.copy(node.quaternion)
     character.gizmoScale(index, only, this.proxy.scale)
@@ -281,12 +486,11 @@ export class Viewport {
   screenshot() {
     const grid = this.grid.visible
     this.grid.visible = this.helpers.visible = false
-    this.renderer.setClearAlpha(0)
-    this.renderer.render(this.scene, this.activeCamera ?? this.camera)
+    // The same path as the screen, so bloom is in the picture too.
+    this.render()
     const data = this.renderer.domElement.toDataURL('image/png')
     this.grid.visible = grid
     this.helpers.visible = true
-    this.renderer.setClearAlpha(1)
     return data
   }
 
@@ -301,6 +505,11 @@ export class Viewport {
     this.orbit.dispose()
     this.grid.dispose()
     this.environment.dispose()
+    this.bloomPass?.dispose()
+    this.dofPass?.dispose()
+    this.gradePass?.dispose()
+    this.filmPass?.dispose()
+    this.composer?.dispose()
     this.timer.dispose()
     this.renderer.dispose()
     this.renderer.forceContextLoss()

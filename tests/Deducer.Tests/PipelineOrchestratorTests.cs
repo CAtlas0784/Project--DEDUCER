@@ -426,4 +426,255 @@ public sealed class PipelineOrchestratorTests : IDisposable
         Assert.All(orch.GetWorkspaceState().ExtractedAssets, item =>
             Assert.StartsWith(extractedRootB, item.FullOutputPath, StringComparison.OrdinalIgnoreCase));
     }
+
+    [Fact]
+    public async Task Full_extraction_handles_newly_supported_formats_linked_sidecars_and_extractor_upgrade()
+    {
+        var outDir = Path.Combine(_box.Root, "out_full");
+        File.WriteAllText(Path.Combine(_box.Root, "config", "settings.json"), $$"""
+            {
+              "game_dir": "{{_box.Game.Replace("\\", "\\\\")}}",
+              "output_dir": "{{outDir.Replace("\\", "\\\\")}}",
+              "cache_dir": "{{Path.Combine(_box.Root, "cache_full").Replace("\\", "\\\\")}}",
+              "auto_process_on_launch": false
+            }
+            """);
+
+        // Valid SFNT font, empty .md, valid HCACEPIP .upipelinecache, .ubulk WITH mounted parent, and orphan .ubulk
+        var sfnt = new byte[] { 0x00, 0x01, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00 };
+        var hcacepip = new byte[32];
+        Encoding.ASCII.GetBytes("HCACEPIP").CopyTo(hcacepip, 0);
+        BitConverter.GetBytes(29u).CopyTo(hcacepip, 8);
+        var linkedBulk = new byte[] { 1, 2, 3, 4 };
+        var orphanBulk = new byte[] { 5, 6, 7, 8 };
+
+        // OutputVerifier checks for ttf and 0-byte expected text
+        var verifyRoot = Path.Combine(_box.Root, "verify_check");
+        Assert.True(OutputVerifier.WriteAndVerifyAtomic(verifyRoot, _box.Game, "Fonts/f.ttf", sfnt, "ttf").Success);
+        Assert.False(OutputVerifier.WriteAndVerifyAtomic(verifyRoot, _box.Game, "Fonts/bad.ttf", [1, 2, 3, 4], "ttf").Success);
+        Assert.True(OutputVerifier.WriteAndVerifyAtomic(verifyRoot, _box.Game, "Text/empty.md", [], "text", expectedRawSize: 0).Success);
+        Assert.False(OutputVerifier.WriteAndVerifyAtomic(verifyRoot, _box.Game, "Text/bad.json", [], "json").Success);
+
+        FakePak.Write(Path.Combine(_box.Paks, "base.pak"), Mount,
+            ("Fonts/Test.ufont", sfnt),
+            ("Docs/README.md", []),
+            ("Shaders/Test.upipelinecache", hcacepip),
+            ("Textures/T_Hero.uasset", [0xC1, 0x83, 0x2A, 0x9E]),
+            ("Textures/T_Hero.ubulk", linkedBulk),
+            ("Movies/Orphan.ubulk", orphanBulk));
+
+        // Pre-seed a v1 checkpoint with Test.ufont cached as Unsupported to verify ExtractorVersion=2 re-evaluates it
+        var build = "unassociated";
+        var cpDir = Path.Combine(outDir, "Library", "SilverPalace", build, "Cache");
+        Directory.CreateDirectory(cpDir);
+        var v1Cp = new PipelineCheckpoint { Build = build, GameDir = _box.Game, Scope = ExtractScope.Full, ExtractorVersion = 1 };
+        v1Cp.UnsupportedItems["SilverPalace/Content/Fonts/Test.ufont"] = new UnsupportedExtractionItem(
+            "SilverPalace/Content/Fonts/Test.ufont", "Fonts", "ufont", sfnt.Length,
+            $"0|{sfnt.Length}|base.pak", "Unsupported raw binary format (.ufont)", DateTimeOffset.UtcNow);
+        File.WriteAllText(Path.Combine(cpDir, "checkpoint.json"),
+            System.Text.Json.JsonSerializer.Serialize(v1Cp, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)));
+
+        var store = new SecureKeyStore(Path.Combine(_box.Root, "ks_full.dat"), new PassThroughKeyProtector());
+        using var orch = new PipelineOrchestrator(_box.Root, store, _ => null);
+        await orch.StartAndWaitAsync(ExtractScope.Full);
+
+        var st = orch.GetStatus();
+        Assert.Equal(PipelineState.COMPLETED, st.State);
+        Assert.NotNull(st.FileAccounting);
+        // 3 extracted (Test.ufont -> .ttf, README.md, Test.upipelinecache -> .json), 1 sidecar (T_Hero.ubulk), 2 unsupported (T_Hero.uasset without media bridge + Orphan.ubulk)
+        Assert.Equal(3, st.FileAccounting!.ExtractedTotal);
+        Assert.Equal(3, st.FileAccounting.VerifiedTotal);
+        Assert.Equal(1, st.FileAccounting.SidecarLinkedTotal);
+        Assert.Equal(2, st.FileAccounting.UnsupportedTotal);
+        Assert.Equal(0, st.FileAccounting.FailedTotal);
+
+        var extractedRoot = ExtractionService.ExtractedRoot(outDir, _box.Game, st.GameBuild);
+        Assert.Empty(Directory.GetFiles(extractedRoot, "*.ubulk", SearchOption.AllDirectories));
+        Assert.Single(Directory.GetFiles(extractedRoot, "*.ttf", SearchOption.AllDirectories));
+    }
+
+    [Fact]
+    public async Task Future_build_with_unseen_assets_casing_changes_and_unknown_classes_works_without_hardcoding()
+    {
+        var outDir = Path.Combine(_box.Root, "out_future");
+        File.WriteAllText(Path.Combine(_box.Root, "config", "settings.json"), $$"""
+            {
+              "game_dir": "{{_box.Game.Replace("\\", "\\\\")}}",
+              "output_dir": "{{outDir.Replace("\\", "\\\\")}}",
+              "cache_dir": "{{Path.Combine(_box.Root, "cache_future").Replace("\\", "\\\\")}}",
+              "auto_process_on_launch": false
+            }
+            """);
+
+        // Completely new future build version (2.5.0.1) & unseen pak/folder names
+        var versionDir = Path.Combine(_box.Game, "SilverPalace", "Saved", "Version");
+        Directory.CreateDirectory(versionDir);
+        File.WriteAllText(Path.Combine(versionDir, "Version.txt"), "2.5.0.1");
+
+        // 13 standalone supported formats + 3 parent-linked sidecars (.uasset/.umap/.uptnl) + 1 opaque encrypted .bin = 17 mounted files
+        var sfnt = new byte[] { 0x00, 0x01, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00 };
+        var hcacepip = new byte[32];
+        Encoding.ASCII.GetBytes("HCACEPIP").CopyTo(hcacepip, 0);
+        BitConverter.GetBytes(30u).CopyTo(hcacepip, 8);
+
+        var shaderArc = new byte[28];
+        BitConverter.GetBytes(2u).CopyTo(shaderArc, 0);
+        BitConverter.GetBytes(1u).CopyTo(shaderArc, 4);
+
+        var tmpPkg = new byte[64];
+        BitConverter.GetBytes(0x9E2A83C1u).CopyTo(tmpPkg, 0);
+        BitConverter.GetBytes(-8).CopyTo(tmpPkg, 4);
+        Encoding.ASCII.GetBytes("/Game/Expansion2/FutureRef").CopyTo(tmpPkg, 8);
+
+        var icu = new byte[32];
+        BitConverter.GetBytes((ushort)24).CopyTo(icu, 0);
+        icu[2] = 0xDA; icu[3] = 0x27;
+        Encoding.ASCII.GetBytes("ResB").CopyTo(icu, 12);
+
+        using var lmMs = new MemoryStream();
+        using (var bw = new BinaryWriter(lmMs, Encoding.UTF8, leaveOpen: true))
+        {
+            bw.Write(new byte[] { 0x4F, 0xEE, 0x4C, 0xA1, 0x68, 0x48, 0x55, 0x83, 0x6C, 0x4C, 0x46, 0xBD, 0x70, 0xDA, 0x50, 0x7C });
+            bw.Write((byte)1);
+            bw.Write(3); bw.Write(Encoding.UTF8.GetBytes("en\0"));
+            bw.Write(12); bw.Write(Encoding.UTF8.GetBytes("Game.locres\0"));
+            bw.Write(0);
+        }
+
+        var bgRaw = Encoding.ASCII.GetBytes("future_id_1\0");
+        using var bgCompMs = new MemoryStream();
+        using (var zl = new System.IO.Compression.ZLibStream(bgCompMs, System.IO.Compression.CompressionLevel.Fastest, leaveOpen: true))
+            zl.Write(bgRaw, 0, bgRaw.Length);
+        var bgComp = bgCompMs.ToArray();
+        var bgid = new byte[16 + bgComp.Length];
+        Encoding.ASCII.GetBytes("BGIDSUB\0").CopyTo(bgid, 0);
+        BitConverter.GetBytes(1u).CopyTo(bgid, 8);
+        BitConverter.GetBytes(bgRaw.Length).CopyTo(bgid, 12);
+        bgComp.CopyTo(bgid, 16);
+
+        var voxRaw = new byte[20];
+        BitConverter.GetBytes(1u).CopyTo(voxRaw, 0);
+        BitConverter.GetBytes(8).CopyTo(voxRaw, 4);
+        BitConverter.GetBytes(8).CopyTo(voxRaw, 8);
+        BitConverter.GetBytes(4).CopyTo(voxRaw, 12);
+        BitConverter.GetBytes(50f).CopyTo(voxRaw, 16);
+        using var voxCompMs = new MemoryStream();
+        using (var zl = new System.IO.Compression.ZLibStream(voxCompMs, System.IO.Compression.CompressionLevel.Fastest, leaveOpen: true))
+            zl.Write(voxRaw, 0, voxRaw.Length);
+        var voxComp = voxCompMs.ToArray();
+        var voxBin = new byte[49 + voxComp.Length];
+        BitConverter.GetBytes(0x9E2A83C1u).CopyTo(voxBin, 0);
+        BitConverter.GetBytes(0x22222222u).CopyTo(voxBin, 4);
+        BitConverter.GetBytes(131072L).CopyTo(voxBin, 8);
+        voxBin[16] = 3;
+        BitConverter.GetBytes((long)voxComp.Length).CopyTo(voxBin, 17);
+        BitConverter.GetBytes((long)voxRaw.Length).CopyTo(voxBin, 25);
+        BitConverter.GetBytes((long)voxComp.Length).CopyTo(voxBin, 33);
+        BitConverter.GetBytes((long)voxRaw.Length).CopyTo(voxBin, 41);
+        voxComp.CopyTo(voxBin, 49);
+
+        using var bnkMs = new MemoryStream();
+        using (var bw = new BinaryWriter(bnkMs, Encoding.ASCII, leaveOpen: true))
+        {
+            bw.Write(Encoding.ASCII.GetBytes("BKHD"));
+            bw.Write(8u);
+            bw.Write(154u);
+            bw.Write(999u);
+        }
+
+        // Minimal valid Lua 5.4 chunk
+        var lua54 = new List<byte> { 0x1B, (byte)'L', (byte)'u', (byte)'a', 0x54, 0x00, 0x19, 0x93, 0x0D, 0x0A, 0x1A, 0x0A, 4, 8, 8 };
+        var i8 = new byte[8]; BitConverter.GetBytes(0x5678L).CopyTo(i8, 0); lua54.AddRange(i8);
+        var d8 = new byte[8]; BitConverter.GetBytes(370.5).CopyTo(d8, 0); lua54.AddRange(d8);
+        lua54.Add(0);
+        lua54.AddRange([0x80, 0x81, 0x81, 0, 0, 2, 0x81]);
+        lua54.AddRange(BitConverter.GetBytes(71u));
+        lua54.AddRange([0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80]);
+
+        var opaqueBin = new byte[64];
+        new Random(42).NextBytes(opaqueBin);
+
+        FakePak.Write(Path.Combine(_box.Paks, "pakchunk999-FutureExpansion-WindowsClient.pak"), Mount,
+            ("Expansion2/NewHero/DA_FutureHero.uasset", [0xC1, 0x83, 0x2A, 0x9E]),
+            ("Expansion2/NewHero/newhero_tex.uasset", [0xC1, 0x83, 0x2A, 0x9E]),
+            ("Expansion2/NewHero/newhero_tex.ubulk", [1, 2, 3, 4]),
+            ("Expansion2/NewHero/newhero_tex.uptnl", [5, 6, 7, 8]),
+            ("Expansion2/NewWorld/Map_FutureCity.umap", [0xC1, 0x83, 0x2A, 0x9E]),
+            ("Expansion2/NewWorld/Map_FutureCity.ubulk", [9, 10, 11, 12]),
+            ("Expansion2/Audio/Bank_Future.bnk", bnkMs.ToArray()),
+            ("Expansion2/Scripts/Main.luac", [.. lua54]),
+            ("Expansion2/Fonts/FutureFont.ufont", sfnt),
+            ("Expansion2/Icu/future.res", icu),
+            ("Expansion2/Loc/Future.locmeta", lmMs.ToArray()),
+            ("Expansion2/Data/future.bgiddata", bgid),
+            ("Expansion2/Voxel/0.bin", voxBin),
+            ("Expansion2/Shaders/Future.upipelinecache", hcacepip),
+            ("Expansion2/Shaders/Future.ushaderbytecode", shaderArc),
+            ("Expansion2/Temp/future.tmp", tmpPkg),
+            ("Expansion2/Docs/CHANGELOG.md", []),
+            ("Expansion2/Encrypted/opaque.bin", opaqueBin));
+
+        // Pre-seed a v1 checkpoint with a case-variant stale unsupported entry (NewHero_Tex.ubulk vs newhero_tex.ubulk)
+        var cpDir = Path.Combine(outDir, "Library", "SilverPalace", "2.5.0.1", "Cache");
+        Directory.CreateDirectory(cpDir);
+        var staleCp = new PipelineCheckpoint { Build = "2.5.0.1", GameDir = _box.Game, Scope = ExtractScope.Full, ExtractorVersion = 1 };
+        staleCp.UnsupportedItems["SilverPalace/Content/Expansion2/NewHero/NewHero_Tex.ubulk"] = new UnsupportedExtractionItem(
+            "SilverPalace/Content/Expansion2/NewHero/NewHero_Tex.ubulk", "EngineAsset", "ubulk", 4,
+            "0|4|pakchunk999-FutureExpansion-WindowsClient.pak", "Bulk mip/mesh streaming buffer", DateTimeOffset.UtcNow);
+        staleCp.UnsupportedItems["SilverPalace/Content/Expansion2/RemovedInFuturePatch.uasset"] = new UnsupportedExtractionItem(
+            "SilverPalace/Content/Expansion2/RemovedInFuturePatch.uasset", "EngineAsset", "uasset", 10,
+            "0|10|old.pak", "Removed asset", DateTimeOffset.UtcNow);
+        File.WriteAllText(Path.Combine(cpDir, "checkpoint.json"),
+            System.Text.Json.JsonSerializer.Serialize(staleCp, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)));
+
+        var store = new SecureKeyStore(Path.Combine(_box.Root, "ks_future.dat"), new PassThroughKeyProtector());
+        using var orch = new PipelineOrchestrator(_box.Root, store, _ => null, adapters: new FutureMockAdapters());
+        await orch.StartAndWaitAsync(ExtractScope.Full);
+
+        var st = orch.GetStatus();
+        Assert.Equal("2.5.0.1", st.GameBuild);
+        Assert.Equal(PipelineState.COMPLETED, st.State);
+        Assert.NotNull(st.FileAccounting);
+        var fa = st.FileAccounting!;
+        Assert.Equal(18, fa.DiscoveredUniqueFiles);
+        Assert.Equal(14, fa.ExtractedTotal);
+        Assert.Equal(14, fa.VerifiedTotal);
+        Assert.Equal(3, fa.SidecarLinkedTotal);
+        Assert.Equal(1, fa.UnsupportedTotal);
+        Assert.Equal(0, fa.FailedTotal);
+        Assert.Equal(0, fa.PendingTotal);
+        Assert.Equal(fa.DiscoveredUniqueFiles, fa.MountedExtractedTotal + fa.SidecarLinkedTotal + fa.UnsupportedTotal + fa.FailedTotal + fa.PendingTotal);
+
+        // Stale case-variant and removed entries must be completely pruned
+        var ws = orch.GetWorkspaceState();
+        Assert.Single(ws.UnsupportedAssets!);
+        Assert.Equal("SilverPalace/Content/Expansion2/Encrypted/opaque.bin", ws.UnsupportedAssets![0].SourcePath);
+
+        // Incremental second run skips 100% of items with 0 queued
+        await orch.StartAndWaitAsync(ExtractScope.Full);
+        var st2 = orch.GetStatus();
+        Assert.Equal(0, st2.FileAccounting!.QueuedLastRun);
+        Assert.Equal(18, st2.AssetsSkippedUnchanged);
+        Assert.Equal(14, st2.FileAccounting.ExtractedTotal);
+        Assert.Equal(3, st2.FileAccounting.SidecarLinkedTotal);
+        Assert.Equal(1, st2.FileAccounting.UnsupportedTotal);
+    }
+
+    private sealed class FutureMockBridge : IMediaConverterBridge
+    {
+        public bool IsTextureAsset(string path) => false;
+        public bool IsModelAsset(string path) => false;
+        public byte[] ConvertTexturePng(string path) => [];
+        public byte[] ConvertModelGlb(string path) => [];
+        public MediaUassetConversion? ConvertUasset(string path) =>
+            new(true, "EngineAsset", "json", ".json", Encoding.UTF8.GetBytes("{\"class\":\"FutureCustomDataAsset\"}"));
+        public MediaUassetConversion? ConvertUmap(string path) =>
+            new(true, "Worlds", "json", ".json", Encoding.UTF8.GetBytes("{\"class\":\"FutureWorldMap\"}"));
+    }
+
+    private sealed class FutureMockAdapters : IPipelineHostAdapters
+    {
+        public IMediaConverterBridge? CreateMediaBridge(GameLibrary library, DeducerSettings settings) => new FutureMockBridge();
+        public void OnLibraryReady(DeducerSettings settings, GameLibrary library) { }
+    }
 }

@@ -15,7 +15,11 @@ public sealed class AssetIndex(Packages packages, DiskCache cache)
 {
     private sealed record Classes(List<ModelItem> Models, List<SequenceItem> Sequences, List<string> Anims);
 
-    private readonly Lazy<Classes> _classes = new(() => Load(cache, "classes", () => ScanClasses(packages)));
+    // The provider can hand the same file over twice (an index cached that way too); one row per path.
+    private readonly Lazy<Classes> _classes = new(() => OnePerPath(Load(cache, "classes", () => ScanClasses(packages))));
+
+    private static Classes OnePerPath(Classes c) => new(c.Models.DistinctBy(m => m.Path, StringComparer.OrdinalIgnoreCase).ToList(),
+        c.Sequences.DistinctBy(s => s.Path, StringComparer.OrdinalIgnoreCase).ToList(), c.Anims.Distinct(StringComparer.OrdinalIgnoreCase).ToList());
     private readonly object _lock = new();
     private IReadOnlyList<AnimItem>? _anims;
 

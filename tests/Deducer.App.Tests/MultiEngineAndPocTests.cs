@@ -121,7 +121,7 @@ public class MultiEngineAndPocTests
         var blenderProbe = blenderBackend.ProbeRuntime();
         Assert.Equal(RendererAvailability.Available, blenderProbe.Availability);
 
-        var ueBackend = new UnrealRendererBackend();
+        var ueBackend = new UnrealRendererBackend(RepoRoot);
         var ueProbe = ueBackend.ProbeRuntime();
         Assert.True(ueProbe.Availability is RendererAvailability.BundleExportOnly or RendererAvailability.Available);
 
@@ -227,7 +227,7 @@ public class MultiEngineAndPocTests
 
             // UE 5.4 Reconstruction Bundle validation
             var ueRes = await ueBackend.RenderSceneAsync(new RenderRequest(id, scene, workDir, Path.Combine(workDir, "ue.png")));
-            Assert.True(ueRes.Success);
+            Assert.True(ueRes.Success, $"{id}: {ueRes.Status} {ueRes.Error} {ueRes.Summary}");
             Assert.True(File.Exists(ueRes.BundleManifestPath));
 
             // Blender 5.3 Native GPU render

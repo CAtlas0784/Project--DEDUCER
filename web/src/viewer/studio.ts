@@ -1,6 +1,6 @@
 import { get, getBinary, type CharacterDiagnosticsReport, type CharacterInfo, type NiagaraVfxCatalogItem, type PartRole, type PoseData } from '@/lib/api'
 import { baseName, errorText } from '@/lib/util'
-import { Character, type Part } from './character'
+import { Character, type LimbDrag, type Part } from './character'
 import { parseClip, type Clip } from './clip'
 import { tickAnimatedMaterials } from './material'
 import { Player } from './player'
@@ -25,6 +25,7 @@ export class Studio {
   problems: { path: string; error: string }[] = []
   basePath = ''
   selected = -1
+  private limbDrag: LimbDrag | null = null
   mode: GizmoMode = 'rotate'
   /** The scale gizmo changes one bone without its children. */
   scaleOnly = false
@@ -36,6 +37,8 @@ export class Studio {
   grid = true
   wireframe = false
   showBones = false
+  bloom = false
+  private bloomTouched = false
   version = 0
   /** Weapons and items of this character set. */
   props: Prop[] = []
@@ -81,13 +84,25 @@ export class Studio {
     const point = new Vector3()
     this.viewport.nav.follow = () => {
       const { character, lock } = this
-      if (!character || lock === 'none') return null
+      // A camera that follows the bone under the cursor would drag it further and further away.
+      if (!character || lock === 'none' || this.viewport.gizmo.dragging) return null
       const bone = lock === 'body' ? -1 : character.boneIndex(lock.slice(5))
       return lock !== 'body' && bone < 0 ? null : character.point(bone, point)
     }
     this.viewport.onPick = (bone) => this.select(bone)
-    this.viewport.onDrag = () => { if (this.character && this.selected >= 0) this.character.setLocal(this.selected, this.viewport.target, this.scaleOnly, this.symmetric) }
+    this.viewport.onDragStart = () => {
+      const limb = this.limb()
+      if (!limb) return
+      this.player.playing = false
+      this.limbDrag = this.character!.startLimb(limb)
+    }
+    this.viewport.onDrag = () => {
+      if (!this.character || this.selected < 0) return
+      if (this.limbDrag) this.character.dragLimb(this.limbDrag, this.viewport.target.position, this.symmetric)
+      else this.character.setLocal(this.selected, this.viewport.target, this.scaleOnly, this.symmetric)
+    }
     this.viewport.onDragEnd = () => {
+      this.limbDrag = null
       this.character?.edits.commit()
       this.changed()
     }
@@ -248,6 +263,10 @@ export class Studio {
       if (this.character) vfx.syncAttachment(this.character)
       vfx.setTime(this.player.base ? this.player.time : this.vfxTime, this.viewport.camera)
       this.vfxEntries = [...this.vfxEntries, { path, name: vfx.data.name, socket, visible: true, vfx }]
+      if (!this.bloomTouched && !this.bloom) {
+        this.bloom = true
+        this.viewport.setBloom(true)
+      }
       this.changed()
     } catch (error) {
       this.problems = [...this.problems, { path, error: errorText(error) }]
@@ -314,12 +333,21 @@ export class Studio {
 
   select(bone: number) {
     this.selected = bone
-    this.viewport.select(this.character, bone)
+    this.viewport.select(this.character, bone, !!this.limb())
     this.changed()
   }
   setMode(mode: GizmoMode) {
     this.mode = mode
     this.viewport.gizmo.setMode(mode)
+    this.select(this.selected)
+  }
+  /** The limb that moving the selected bone bends, if any. */
+  private limb() {
+    return this.mode === 'translate' && this.selected >= 0 ? this.character?.limb(this.selected) ?? null : null
+  }
+  setPickHelpers(value: boolean) {
+    this.viewport.pickHelpers = value
+    this.viewport.indexSkeleton()
     this.changed()
   }
   setOption(change: { scaleOnly?: boolean; symmetric?: boolean }) {
@@ -347,6 +375,12 @@ export class Studio {
   setGrid(value: boolean) {
     this.grid = value
     this.viewport.setGrid(value)
+    this.changed()
+  }
+  setBloom(value: boolean) {
+    this.bloom = value
+    this.bloomTouched = true
+    this.viewport.setBloom(value)
     this.changed()
   }
   setWireframe(value: boolean) {

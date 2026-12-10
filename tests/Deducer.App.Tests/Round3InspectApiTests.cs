@@ -79,7 +79,8 @@ public sealed class Round3InspectApiTests : IDisposable
             {
                 var fa = stDoc.RootElement.GetProperty("fileAccounting");
                 Assert.Equal(5, fa.GetProperty("discoveredUniqueFiles").GetInt32());
-                Assert.Equal(4, fa.GetProperty("unsupportedTotal").GetInt32());
+                Assert.Equal(2, fa.GetProperty("extractedTotal").GetInt32());
+                Assert.Equal(2, fa.GetProperty("unsupportedTotal").GetInt32());
                 Assert.Equal(1, fa.GetProperty("failedTotal").GetInt32());
                 break;
             }

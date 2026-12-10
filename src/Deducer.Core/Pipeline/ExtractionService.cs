@@ -4,7 +4,9 @@ using System.Text.Json;
 using Deducer.Core.Archives;
 using Deducer.Core.Audio;
 using Deducer.Core.Config;
+using Deducer.Core.Diagnostics;
 using Deducer.Core.Protocol;
+using Deducer.Core.Scripts;
 using Deducer.Core.Security;
 using Deducer.Core.Tables;
 using Deducer.Core.Video;
@@ -24,7 +26,8 @@ public sealed record ExtractionOutcome(
     ExtractedAssetRecord? Record,
     UnsupportedExtractionItem? Unsupported,
     FailedExtractionItem? Failure,
-    bool IsDiskFull);
+    bool IsDiskFull,
+    LinkedSidecarItem? Sidecar = null);
 
 public interface IMediaConverterBridge
 {
@@ -33,14 +36,21 @@ public interface IMediaConverterBridge
     byte[] ConvertTexturePng(string path);
     byte[] ConvertModelGlb(string path);
     MediaUassetConversion? ConvertUasset(string path) => null;
+    MediaUassetConversion? ConvertUmap(string path) => null;
 }
 
 public sealed class ExtractionService
 {
+    public const int CurrentExtractorVersion = 2;
     private const int MaxAttempts = 3;
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
         WriteIndented = true,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
+    private static readonly JsonSerializerOptions CompactJson = new(JsonSerializerDefaults.Web)
+    {
+        WriteIndented = false,
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
@@ -109,6 +119,25 @@ public sealed class ExtractionService
 
         try
         {
+            if (entry.Ext is "ubulk" or "uptnl")
+            {
+                foreach (var parentCandidate in AssetCatalogClassifier.TryParentPackagePaths(entry.Path))
+                {
+                    if (library.Files.TryGetValue(parentCandidate, out var parentEntry))
+                    {
+                        var sidecar = new LinkedSidecarItem(
+                            SourcePath: entry.Path,
+                            ParentPackagePath: parentEntry.Path,
+                            ParentKind: parentEntry.Ext.ToLowerInvariant(),
+                            SizeBytes: entry.Latest.Info.Size,
+                            SourceFingerprint: fp,
+                            RecordedAt: DateTimeOffset.UtcNow,
+                            SourceContainerPath: sourceContainer);
+                        return new ExtractionOutcome(Success: true, Record: null, Unsupported: null, Failure: null, IsDiskFull: false, Sidecar: sidecar);
+                    }
+                }
+            }
+
             var prod = ProduceOutput(entry, folderCategory, library, tables, videos, wemDecoder, media);
             if (!prod.Supported)
             {
@@ -309,11 +338,127 @@ public sealed class ExtractionService
                     return new ProducedAsset(false, "EngineAsset", null, "uasset", null, null, ex.Message);
                 }
 
+            case "umap":
+                if (media == null)
+                    return new ProducedAsset(false, "Worlds", null, "umap", null, null, "Media converter bridge unavailable");
+                try
+                {
+                    var convertedMap = media.ConvertUmap(entry.Path);
+                    if (convertedMap is { Supported: true, Bytes: not null })
+                    {
+                        return new ProducedAsset(true, convertedMap.Category, $"{folderCategory}/{cleanRel}{convertedMap.RelativeSuffix}",
+                            convertedMap.Format, convertedMap.Bytes, null);
+                    }
+                    return new ProducedAsset(false, "Worlds", null, "umap", null, null,
+                        convertedMap?.Reason ?? "Unreal world/level map package (structural world export unsupported)");
+                }
+                catch (InvalidDataException ex)
+                {
+                    return new ProducedAsset(false, "Worlds", null, "umap", null, null, ex.Message);
+                }
+
+            case "bnk":
+            {
+                var bnkRaw = library.Read(entry.Path);
+                var bnkInfo = WwiseBankReader.Parse(bnkRaw);
+                if (bnkInfo.Chunks.Count > 0)
+                    return new ProducedAsset(true, "Audio", $"{folderCategory}/{cleanRel}.json", "json", JsonSerializer.SerializeToUtf8Bytes(bnkInfo, CompactJson), null);
+                return new ProducedAsset(false, "Audio", null, "bnk", null, null, bnkInfo.Warning ?? "Wwise soundbank container (no valid RIFF chunks)");
+            }
+
+            case "luac":
+            {
+                var luaRaw = library.Read(entry.Path);
+                var luaInfo = LuaBytecodeReader.Parse(luaRaw, maxInstructionsReturned: 10_000);
+                if (luaInfo is { IsValidLuaBytecode: true, IsSupportedLua54: true, Error: null })
+                    return new ProducedAsset(true, "Scripts", $"{folderCategory}/{cleanRel}.json", "json", JsonSerializer.SerializeToUtf8Bytes(luaInfo, CompactJson), null);
+                return new ProducedAsset(false, "Scripts", null, "luac", null, null, luaInfo.Error ?? $"Compiled {luaInfo.VersionLabel} bytecode (decompilation unsupported)");
+            }
+
+            case "ufont" or "ttf" or "otf":
+            {
+                var fontRaw = library.Read(entry.Path);
+                var (validFont, fontFmt, _) = FontHeaderValidator.Validate(fontRaw);
+                if (validFont)
+                {
+                    var outRel = entry.Ext == "ufont" ? $"{folderCategory}/{cleanRel}.{fontFmt}" : $"{folderCategory}/{cleanRel}";
+                    return new ProducedAsset(true, "Fonts", outRel, fontFmt, fontRaw, null);
+                }
+                return new ProducedAsset(false, "Fonts", null, entry.Ext, null, null, "Font file lacks valid TTF/OTF SFNT header");
+            }
+
+            case "res" or "brk" or "icu" or "nrm" or "cfu":
+            {
+                var icuRaw = library.Read(entry.Path);
+                var icuInfo = IcuResourceReader.Parse(icuRaw);
+                if (icuInfo.ValidMagic)
+                    return new ProducedAsset(true, "Localization", $"{folderCategory}/{cleanRel}.json", "json", JsonSerializer.SerializeToUtf8Bytes(icuInfo, CompactJson), null);
+                return new ProducedAsset(false, "Binary", null, entry.Ext, null, null, icuInfo.Warning ?? "Invalid ICU resource header");
+            }
+
+            case "locmeta":
+            {
+                var locMetaRaw = library.Read(entry.Path);
+                var locMeta = LocMetaReader.Parse(locMetaRaw);
+                if (locMeta.ValidMagic)
+                    return new ProducedAsset(true, "Localization", $"{folderCategory}/{cleanRel}.json", "json", JsonSerializer.SerializeToUtf8Bytes(locMeta, CompactJson), null);
+                return new ProducedAsset(false, "Localization", null, "locmeta", null, null, locMeta.Warning ?? "Invalid FLocMeta header");
+            }
+
+            case "bgiddata":
+            {
+                var bgRaw = library.Read(entry.Path);
+                var bgInfo = BgidDataReader.Parse(bgRaw);
+                if (bgInfo.ValidMagic)
+                    return new ProducedAsset(true, "Tables", $"{folderCategory}/{cleanRel}.json", "json", JsonSerializer.SerializeToUtf8Bytes(bgInfo, CompactJson), null);
+                return new ProducedAsset(false, "Tables", null, "bgiddata", null, null, bgInfo.Warning ?? "Invalid BGIDSUB header");
+            }
+
+            case "bin":
+            {
+                var binRaw = library.Read(entry.Path);
+                var vox = UeVoxelVisibilityReader.Parse(binRaw);
+                if (vox.ValidMagic)
+                    return new ProducedAsset(true, "Worlds", $"{folderCategory}/{cleanRel}.json", "json", JsonSerializer.SerializeToUtf8Bytes(vox, CompactJson), null);
+                if (entry.Path.Contains("GlobalShaderCache", StringComparison.OrdinalIgnoreCase))
+                {
+                    var gsc = UeShaderArchiveReader.ParseGlobalShaderCache(binRaw);
+                    if (gsc.ValidMagic)
+                        return new ProducedAsset(true, "Shaders", $"{folderCategory}/{cleanRel}.json", "json", JsonSerializer.SerializeToUtf8Bytes(gsc, CompactJson), null);
+                }
+                return new ProducedAsset(false, "Binary", null, "bin", null, null, "Unsupported raw binary format (.bin)");
+            }
+
+            case "ushaderbytecode":
+            {
+                var saRaw = library.Read(entry.Path);
+                var saInfo = UeShaderArchiveReader.ParseShaderArchive(saRaw);
+                if (saInfo.ValidMagic)
+                    return new ProducedAsset(true, "Shaders", $"{folderCategory}/{cleanRel}.json", "json", JsonSerializer.SerializeToUtf8Bytes(saInfo, CompactJson), null);
+                return new ProducedAsset(false, "Shaders", null, "ushaderbytecode", null, null, saInfo.Warning ?? "Compiled shader pipeline cache binary (unsupported)");
+            }
+
+            case "upipelinecache":
+            {
+                var psoRaw = library.Read(entry.Path);
+                var psoInfo = UePipelineCacheReader.Parse(psoRaw);
+                if (psoInfo.ValidMagic)
+                    return new ProducedAsset(true, "Shaders", $"{folderCategory}/{cleanRel}.json", "json", JsonSerializer.SerializeToUtf8Bytes(psoInfo, CompactJson), null);
+                return new ProducedAsset(false, "Shaders", null, "upipelinecache", null, null, psoInfo.Warning ?? "Compiled shader pipeline cache binary (unsupported)");
+            }
+
+            case "tmp":
+            {
+                var tmpRaw = library.Read(entry.Path);
+                var tmpInfo = UePackageHeaderReader.Parse(tmpRaw);
+                if (tmpInfo.ValidMagic)
+                    return new ProducedAsset(true, "EngineAsset", $"{folderCategory}/{cleanRel}.json", "json", JsonSerializer.SerializeToUtf8Bytes(tmpInfo, CompactJson), null);
+                return new ProducedAsset(false, "Binary", null, "tmp", null, null, tmpInfo.Warning ?? "Unsupported raw binary format (.tmp)");
+            }
+
             case "txt" or "ini" or "cfg" or "csv" or "md" or "xml" or "tps" or "pem" or "lua":
             {
                 var txtBytes = library.Read(entry.Path);
-                if (txtBytes.Length == 0)
-                    return new ProducedAsset(false, "Text", null, entry.Ext, null, null, "Empty 0-byte text file");
                 return new ProducedAsset(true, "Text", $"{folderCategory}/{cleanRel}", "text", txtBytes, txtBytes.Length);
             }
 

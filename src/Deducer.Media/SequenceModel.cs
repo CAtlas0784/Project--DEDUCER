@@ -8,7 +8,17 @@ public sealed record SequenceKey(double T, double V, string Interp);
 /// <param name="ModelSource">Where the model came from: <c>level</c>, <c>blueprint</c>, or <c>name</c> (a guess from the file name).</param>
 /// <param name="Missing">Path of a model, level or actor that could not be read.</param>
 /// <param name="Assemble">False when the parts of this character are separate bindings, so no other parts must be added.</param>
-public sealed record SequenceBinding(string Id, string Name, string Kind, string? Parent, string? Model, string? ModelSource, string? Missing, bool Assemble);
+/// <param name="Level">For an actor placed in a level: the level's package (e.g. <c>/Game/…/Dun_Airship_Assets01</c>). The game only
+/// binds it while that level is loaded.</param>
+/// <param name="Actor">That actor's object name in the level (e.g. <c>StaticMeshActor_1260</c>).</param>
+public sealed record SequenceBinding(string Id, string Name, string Kind, string? Parent, string? Model, string? ModelSource, string? Missing, bool Assemble,
+    string? Level = null, string? Actor = null,
+    /// <summary>The mesh component's OverrideMaterials per slot (file paths; null keeps the mesh's own).</summary>
+    IReadOnlyList<string?>? Materials = null,
+    /// <summary>Material indices the blueprint hides, per value of the actor's <c>Status</c>.</summary>
+    IReadOnlyDictionary<int, int[]>? Hidden = null,
+    /// <summary>The actor's <c>Status</c> where no track of the sequence sets it.</summary>
+    int State = 0);
 
 public sealed record PackageDiagnostic(string Reason, string? Status = null, string? Container = null, string? Detail = null);
 
@@ -29,7 +39,14 @@ public sealed class SequenceSection
     public double? StartOffset { get; set; }
     public double? PlayRate { get; set; }
     public Dictionary<string, List<SequenceKey>>? Channels { get; set; }
+    /// <summary>Level visibility: the sublevels the section shows or hides (<c>Shown</c>) while it runs.</summary>
+    public string[]? Levels { get; set; }
+    public bool? Shown { get; set; }
+    /// <summary>Event keys: what each calls on its bound actor (<c>Bound</c> is the Director's property name for it).</summary>
+    public List<SequenceEventCall>? Calls { get; set; }
 }
+
+public sealed record SequenceEventCall(double T, string? Bound, string Function, IReadOnlyList<string> Args);
 
 public sealed record SequenceTrack(string Id, string? Binding, string Type, string RawType, string Name, List<SequenceSection> Sections);
 
@@ -57,6 +74,10 @@ public interface ISequenceSource
     /// <summary>A model whose file name matches, or null.</summary>
     string? ModelByName(string name);
     PackageDiagnostic? Diagnose(string objectPath) => null;
+    /// <summary>The sections a blueprint hides on one of its mesh components per state, or null.</summary>
+    MeshStates? States(string blueprint, string component, string mesh) => null;
+    /// <summary>What an event key's Director blueprint entry point calls on its bound actor; null when unknown.</summary>
+    IReadOnlyList<DirectorCall>? DirectorCalls(string package, string entry) => null;
 }
 
 /// <summary>A place in a scene: the scene's file and seconds on its clock.</summary>

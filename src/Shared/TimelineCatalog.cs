@@ -103,13 +103,29 @@ internal sealed class TimelineCatalog(MediaService media, AudioService audio)
         var scenes = audio.Scenes.ToArray();
         try { _map = media.MapScenes(scenes); }
         catch (Exception e) when (e is not OutOfMemoryException) { _map = new SceneMap([], []); }
-        var key = "timeline-sound-v2:" + string.Join("|", scenes.Order(StringComparer.OrdinalIgnoreCase));
-        Dictionary<string, TimelineSound?> sounds;
-        try { sounds = media.CachedIndexJson(key, () => ComputeSounds(scenes)); }
+        // v2 could keep a run where no scene could be read (every entry null) forever; v3 never stores such a run.
+        var key = "timeline-sound-v3:" + string.Join("|", scenes.Order(StringComparer.OrdinalIgnoreCase));
+        Dictionary<string, TimelineSound?> sounds = [];
+        try
+        {
+            sounds = media.CachedIndexJson(key, () =>
+            {
+                var computed = ComputeSounds(scenes);
+                if (computed.Count > 0 && computed.Values.All(v => v == null)) throw new NoSoundRead(computed);
+                return computed;
+            });
+        }
+        catch (NoSoundRead e) { sounds = e.Sounds; }
         catch (Exception e) when (e is not OutOfMemoryException) { sounds = ComputeSounds(scenes); }
         foreach (var (scene, s) in sounds) _sound[scene] = s;
         media.ClearInMemoryCaches();
         _ready = true;
+    }
+
+    /// <summary>Carries a run where no scene could be read past the disk cache, so it is shown but not kept.</summary>
+    private sealed class NoSoundRead(Dictionary<string, TimelineSound?> sounds) : Exception("no scene's sound could be read")
+    {
+        public Dictionary<string, TimelineSound?> Sounds { get; } = sounds;
     }
 
     private Dictionary<string, TimelineSound?> ComputeSounds(string[] scenes)

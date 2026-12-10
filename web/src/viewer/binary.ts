@@ -40,17 +40,46 @@ export class Container<T> {
   }
 }
 
+export type FxBaseNewParams = {
+  baseColorCtrl?: number[] | null; baseOffset?: number[] | null; baseRadialUv?: boolean; baseDistortion?: number; baseDesaturation?: number
+  addColorTexture?: string | null; addColorCtrl?: number[] | null; addOffset?: number[] | null; addChannelSelect?: number[] | null
+  addRadialUv?: boolean; addDistortion?: number; addAlphaAddOrMulti?: number; addColorAddOrMulti?: number
+  distortionTexture?: string | null; distortionCtrl?: number[] | null; distortionRadialUv?: boolean
+  distortionIntensity?: number[] | null; distortionChannelMask?: number[] | null
+  maskTexture?: string | null; maskCtrl?: number[] | null; maskOffset?: number[] | null; maskChannelSelect?: number[] | null
+  dissolveTexture?: string | null; dissolveCtrl?: number[] | null; dissolveRadialUv?: boolean; dissolveDistortion?: number
+  dissolveChannelSelect?: number[] | null; dissolveControl?: number; dissolveEdgeSharpness?: number; dissolveEdgeColor?: number[] | null
+  fresnelFade?: boolean; fresnelPower?: number
+  /** Base material DynamicParameter channel names (X,Y,Z,W), e.g. AddColorOffsetU. */
+  dynamicParameterNames?: string[] | null
+}
+
+export type CharacterShaderParams = {
+  lightingBlendMask?: string | null; dividingLineOffset?: number | null; dividingLineColor?: number[] | null
+  fresnelLightStrength?: number | null; fresnelLightColor?: number[] | null
+  fresnelShadeStrength?: number | null; fresnelShadeColor?: number[] | null
+  rimFraction?: number | null; rimExponent?: number | null
+}
+
 export type MaterialInfo = {
   name: string; baseColor: string | null; normal: string | null; orm: string | null; ormLayout: string | null
   emissive: string | null; opacity: string | null; color: [number, number, number, number] | null
   metallic: number | null; roughness: number | null; blend: string | null; alphaCutoff: number | null; doubleSided: boolean
   shadingModel?: string | null; shaderProfile?: string | null; parentPath?: string | null
   emissiveMask?: string | null; emissiveColor?: number[] | null; frontHairOpacity?: number | null
+  /** Fake cloud / light cards: fully faded out when the camera is this close (m). */
+  cameraFadeDistance?: number | null
+  /** Pearl skin and crystal gloss: an additive matcap and a coloured rim; see `SheenParams`. */
+  sheen?: { matcap: string | null; matcapLight: number; matcapShade: number; rimColor: number[] | null; rimStrength: number; rimWidth: number; rimSmooth: number; metal?: boolean } | null
+  ash?: { colorDark: number[]; colorBright: number[]; dynamicParameterNames?: string[] | null } | null
   uvTransform?: number[] | null; flipbook?: number[] | null; fresnel?: number[] | null; warnings?: string[] | null
+  fxBaseNew?: FxBaseNewParams | null; characterShader?: CharacterShaderParams | null
 }
 export type Lod = {
   vertexCount: number; position: ArrayRef; normal?: ArrayRef | null; tangent?: ArrayRef | null; uvs?: ArrayRef[]; color?: ArrayRef | null
   skinIndex?: ArrayRef | null; skinWeight?: ArrayRef | null; index: ArrayRef; sections: { material: number; first: number; count: number }[]
+  /** The LOD's number in the asset (stripped LODs are skipped, so it can exceed the position). */
+  source?: number
 }
 export type BoneInfo = { name: string; parent: number; t: number[]; r: number[]; s: number[] }
 export type MorphGroup = 'eye' | 'brow' | 'mouth' | 'other'
@@ -58,9 +87,15 @@ export type MorphInfo = { name: string; group: MorphGroup; index: ArrayRef; delt
 export type ModelJson = {
   name: string; kind: 'static' | 'skeletal'; bounds: { min: number[]; max: number[] }
   materials: MaterialInfo[]; lods: Lod[]; bones?: BoneInfo[] | null; morphs?: MorphInfo[] | null
+  /** Unreal RenderData.ScreenSize, one per LOD number (8). */
+  screenSize?: number[] | null
+  /** UStaticMesh.MinLOD: the lowest LOD number the game draws. */
+  minLod?: number
 }
 export type TextureJson = {
   format: 'bc1' | 'bc3' | 'bc4' | 'bc5' | 'bc6h' | 'bc7' | 'rgba8'; srgb: boolean; normal: boolean; width: number; height: number
+  /** Slices of a Texture2DArray; each mip holds them back to back. */
+  layers?: number
   mips: { offset: number; length: number; width: number; height: number }[]
 }
 export type AnimJson = {

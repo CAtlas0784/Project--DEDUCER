@@ -36,7 +36,9 @@ public sealed record WorldStreamingCellInfo(
     float[] Center,
     float[] Extent,
     float[] BoundsMin,
-    float[] BoundsMax);
+    float[] BoundsMax,
+    /// <summary>Streaming distance (metres, XZ) of this cell's grid; 0 when the grid is unknown.</summary>
+    float LoadingRange = 0f);
 
 public sealed record WorldSublevelInfo(
     string Name,
@@ -298,14 +300,16 @@ public sealed class WorldSceneReader(Packages packages, MaterialReader materials
 
             if (exp.ExportType == "WorldPartitionRuntimeSpatialHash")
             {
-                if (exp.Properties.FirstOrDefault(p => p.Name.Text == "RuntimeStreamingData")?.Tag?.GenericValue is UScriptArray arr)
+                // UE5.4 cooks the grids as "StreamingGrids"; older builds used "RuntimeStreamingData".
+                var gridsProp = exp.Properties.FirstOrDefault(p => p.Name.Text is "StreamingGrids" or "RuntimeStreamingData");
+                if (gridsProp?.Tag?.GenericValue is UScriptArray arr)
                 {
                     foreach (var entry in arr.Properties)
                     {
                         var st = entry?.GenericValue is FScriptStruct ss ? ss.StructType as FStructFallback : entry?.GenericValue as FStructFallback;
                         if (st == null) continue;
                         var gName = st.GetOrDefault<FName>("GridName").Text;
-                        var cellSize = st.GetOrDefault("CellSize", 0f) / 100f;
+                        var cellSize = st.GetOrDefault("CellSize", 0) / 100f; // int32 in UE5.4
                         var loadRange = st.GetOrDefault("LoadingRange", 0f) / 100f;
                         if (!string.IsNullOrEmpty(gName))
                             grids.Add(new WorldSpatialGridInfo(gName, cellSize, loadRange));
@@ -385,6 +389,9 @@ public sealed class WorldSceneReader(Packages packages, MaterialReader materials
             }
         }
 
+        var gridRange = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+        foreach (var g in grids) gridRange.TryAdd(g.Name, g.LoadingRangeMeters);
+
         var cells = new List<WorldStreamingCellInfo>(cellExports.Count);
         foreach (var cell in cellExports)
         {
@@ -428,7 +435,8 @@ public sealed class WorldSceneReader(Packages packages, MaterialReader materials
                 center3,
                 [extMeters, extMeters, extMeters],
                 normMin,
-                normMax));
+                normMax,
+                gridRange.GetValueOrDefault(gridName)));
         }
 
         if (bMin[0] == float.MaxValue)
@@ -735,6 +743,7 @@ public sealed class WorldSceneReader(Packages packages, MaterialReader materials
                         if (!fgItem.Visible) continue;
                         var smPath = Packages.ObjectPath(fgItem.StaticMesh);
                         if (string.IsNullOrEmpty(smPath) || fgItem.StaticMesh.IsNull) continue;
+                        if (IsNonVisualMesh(smPath, fgItem.ComponentName)) continue;
 
                         var fgId = $"{exp.GetPathName()}:{fgItem.ClusterIndex}:{fgItem.ComponentIndex}:{fgItem.ComponentName}";
                         if (!seenIds.Add(fgId)) continue;
@@ -829,6 +838,7 @@ public sealed class WorldSceneReader(Packages packages, MaterialReader materials
 
                     var smIdx = ReadPackageIndex(exp, "StaticMesh", tplCache);
                     var smPath = Packages.ObjectPath(smIdx);
+                    if (IsNonVisualMesh(smPath, exp.Name)) continue;
                     var local = GetLocalTransform(exp);
                     var world = GetWorldTransform(exp);
                     var overrides = ReadOverrideMaterials(exp, tplCache);
@@ -971,7 +981,7 @@ public sealed class WorldSceneReader(Packages packages, MaterialReader materials
             .ToList();
         var used = read.Lods.SelectMany(l => l.Sections).Select(s => s.Material).DefaultIfEmpty(0).Max();
         while (infos.Count <= used) infos.Add(MaterialReader.Default($"slot {infos.Count}"));
-        return new MeshData { Name = sm.Name, Kind = "static", Materials = infos, Lods = read.Lods };
+        return new MeshData { Name = sm.Name, Kind = "static", Materials = infos, Lods = read.Lods, ScreenSize = read.ScreenSize, MinLod = StaticMeshReader.MinLod(sm) };
     }
 
     private static string ClassifyMapCategory(string path, bool isGenerated, int generatedCellCount)
@@ -1020,6 +1030,23 @@ public sealed class WorldSceneReader(Packages packages, MaterialReader materials
         "Other Maps" => 7,
         _ => 8,
     };
+
+    /// <summary>
+    /// Gameplay-only geometry that the game never draws: trigger volumes, collision proxies and engine basic shapes
+    /// (used as blocking volumes / editor helpers). Drawing them buries the real city under boxes.
+    /// </summary>
+    internal static bool IsNonVisualMesh(string? meshPath, string? componentName)
+    {
+        if (string.Equals(componentName, "MeshCollisionComponent", StringComparison.OrdinalIgnoreCase)) return true;
+        if (string.IsNullOrEmpty(meshPath)) return false;
+        return meshPath.StartsWith("/Engine/BasicShapes/", StringComparison.OrdinalIgnoreCase) ||
+               meshPath.Contains("/Trigger/", StringComparison.OrdinalIgnoreCase) ||
+               meshPath.Contains("_Trigger_", StringComparison.OrdinalIgnoreCase) ||
+               meshPath.Contains("/Collision/", StringComparison.OrdinalIgnoreCase) ||
+               meshPath.Contains("/BlockMeshes/", StringComparison.OrdinalIgnoreCase) ||
+               meshPath.Contains("/OpenWorld_Test/", StringComparison.OrdinalIgnoreCase) ||
+               meshPath.Contains("SM_Ring01", StringComparison.OrdinalIgnoreCase);
+    }
 
     private static string ContainerNameOf(GameFile gf)
     {
@@ -1163,10 +1190,20 @@ public sealed class WorldSceneReader(Packages packages, MaterialReader materials
         ReadTag(obj, propName, tplCache)?.Tag?.GenericValue as FPackageIndex;
 
     private static FVector? ReadVector(UObject obj, string propName, Dictionary<string, UObject?> tplCache) =>
-        ReadTag(obj, propName, tplCache)?.Tag?.GenericValue is FVector v ? v : null;
+        ReadTag(obj, propName, tplCache)?.Tag?.GenericValue switch
+        {
+            FVector v => v,
+            FScriptStruct { StructType: FVector sv } => sv,
+            _ => null,
+        };
 
     private static FRotator? ReadRotator(UObject obj, string propName, Dictionary<string, UObject?> tplCache) =>
-        ReadTag(obj, propName, tplCache)?.Tag?.GenericValue is FRotator r ? r : null;
+        ReadTag(obj, propName, tplCache)?.Tag?.GenericValue switch
+        {
+            FRotator r => r,
+            FScriptStruct { StructType: FRotator sr } => sr,
+            _ => null,
+        };
 
     private static FPropertyTag? ReadTag(UObject obj, string propName, Dictionary<string, UObject?> tplCache)
     {

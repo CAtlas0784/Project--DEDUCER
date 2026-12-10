@@ -36,11 +36,18 @@ internal sealed class SelfTest
 
     public void Fail(Exception e) => Write($"FAILED {e.Message}");
 
-    public void Served(Request request, Reply reply, long started)
+    public void Served(Request request, Reply reply, long started, long began = 0)
     {
         var ms = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-        if (reply.Status >= 400 || ms > 300)
-            Write($"http {reply.Status} {ms:F0}ms {reply.Body.Length}B {request.Method} {request.Path} {request.Query.GetValueOrDefault("path")}");
+        // Textures are logged every time, with where the time went: waiting for a worker (q), the handler (run), and the
+        // thread pool / GC state when the answer was ready.
+        var texture = request.Path == "api/texture";
+        if (reply.Status >= 400 || ms > 300 || texture)
+        {
+            var q = began == 0 ? 0 : Stopwatch.GetElapsedTime(started, began).TotalMilliseconds;
+            var extra = texture ? $" q={q:F0}ms run={ms - q:F0}ms pool={ThreadPool.PendingWorkItemCount}/{ThreadPool.ThreadCount} gc2={GC.CollectionCount(2)}" : "";
+            Write($"http {reply.Status} {ms:F0}ms {reply.Body.Length}B {request.Method} {request.Path} {request.Query.GetValueOrDefault("path")}{extra}");
+        }
     }
 
     public async Task Run(CoreWebView2 web, Action close)

@@ -81,7 +81,7 @@ public sealed class UnrealAssetAdapter(
             "material" => BuildMaterialPreviewGraph(query.AssetPath, bundleDir, ct),
             "animation" => BuildAnimationGraph(query.AssetPath, query.TargetMeshPath, bundleDir, ct),
             "vfx" => BuildVfxGraph(query.AssetPath, bundleDir, ct),
-            "sequence" => BuildSequenceGraph(query.AssetPath, bundleDir, ct),
+            "sequence" => BuildSequenceGraph(query.AssetPath, bundleDir, query.EvalTimeSeconds ?? 0f, query.VideoStartSeconds, query.VideoEndSeconds, query.VideoFps, ct),
             _ => BuildCharacterGraph(query.AssetPath, bundleDir, ct),
         });
     }
@@ -161,64 +161,21 @@ public sealed class UnrealAssetAdapter(
         var texList = new Dictionary<string, NormalizedTextureRef>(StringComparer.OrdinalIgnoreCase);
         var warnings = new List<string>();
         var ingestedMaps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var candidates = new List<(WorldScenePage Page, WorldComponentNode Node, WorldMeshRef? MeshRef)>();
 
-        void IngestMap(string map)
+        void CollectMap(string map)
         {
-            if (!ingestedMaps.Add(map) || nodes.Count >= maxNodes) return;
+            if (!ingestedMaps.Add(map) || candidates.Count >= Math.Max(maxNodes * 24, 20000)) return;
             try
             {
-                var page = worldReader.ReadPage(map, 0, Math.Min(300, maxNodes - nodes.Count));
+                var page = worldReader.ReadPage(map, 0, 3000);
                 var meshById = page.MeshCatalog.ToDictionary(m => m.MeshId, StringComparer.OrdinalIgnoreCase);
                 foreach (var r in page.Renderables)
                 {
-                    if (nodes.Count >= maxNodes) break;
                     ct.ThrowIfCancellationRequested();
-
-                    string? glbPath = null;
-                    if (r.MeshId != null && meshById.TryGetValue(r.MeshId, out var mRef) && mRef.State == "readable")
-                    {
-                        if (!geometries.ContainsKey(r.MeshId))
-                        {
-                            var glbRel = ExportMeshGlb(mRef.FilePath, page.MapPath, mRef.EmbeddedExportIndex, r.MeshId, bundleDir, matList, texList, out var meshMeta);
-                            glbPath = glbRel;
-                            geometries[r.MeshId] = new NormalizedGeometryRef(
-                                r.MeshId,
-                                Path.GetFileNameWithoutExtension(mRef.ObjectPath ?? r.MeshId),
-                                r.SourceTag == "Landscape" ? "landscape" : "static",
-                                meshMeta.Vertices,
-                                meshMeta.Triangles,
-                                meshMeta.Lods,
-                                meshMeta.BoundsMin,
-                                meshMeta.BoundsMax,
-                                glbRel,
-                                new AssetProvenance(GameEngineKind.Unreal, null, mRef.ContainerName, mRef.FilePath, mRef.ObjectPath, r.ComponentClass, mRef.State));
-                        }
-                        else
-                        {
-                            glbPath = geometries[r.MeshId].GlbAssetPath;
-                        }
-                    }
-
-                    List<NormalizedTransform>? instTransforms = null;
-                    if (r.InstanceCount > 0 && r.InstanceTransforms is { Length: >= 10 })
-                    {
-                        var take = Math.Min(r.InstanceTransforms.Length / 10, 500);
-                        instTransforms = new List<NormalizedTransform>(take);
-                        for (var i = 0; i < take; i++)
-                        {
-                            var o = i * 10;
-                            instTransforms.Add(new NormalizedTransform(
-                                [r.InstanceTransforms[o], r.InstanceTransforms[o + 1], r.InstanceTransforms[o + 2]],
-                                [r.InstanceTransforms[o + 3], r.InstanceTransforms[o + 4], r.InstanceTransforms[o + 5], r.InstanceTransforms[o + 6]],
-                                [r.InstanceTransforms[o + 7], r.InstanceTransforms[o + 8], r.InstanceTransforms[o + 9]]));
-                        }
-                    }
-
-                    nodes.Add(new NormalizedSceneNode(
-                        r.Id, r.ComponentName, r.ActorClass, r.ComponentClass, r.SourceTag ?? "Persistent", r.ParentComponentId,
-                        new NormalizedTransform(r.Position, r.Rotation, r.Scale),
-                        r.MeshId, r.OverrideMaterials, r.InstanceCount, instTransforms,
-                        new AssetProvenance(GameEngineKind.Unreal, null, page.ContainerName, page.MapPath, r.Id, r.ComponentClass)));
+                    WorldMeshRef? mRef = null;
+                    if (r.MeshId != null) meshById.TryGetValue(r.MeshId, out mRef);
+                    candidates.Add((page, r, mRef));
                 }
             }
             catch (Exception ex)
@@ -228,11 +185,9 @@ public sealed class UnrealAssetAdapter(
         }
 
         foreach (var cell in selectedCells.Take(6))
-            IngestMap(cell);
+            CollectMap(cell);
 
-        int GlbNodeCount() => nodes.Count(n => n.MeshId != null && geometries.TryGetValue(n.MeshId, out var g) && g.GlbAssetPath != null);
-
-        if (GlbNodeCount() < 12)
+        if (candidates.Count < 12)
         {
             var center = focusCenter is { Length: >= 3 } ? focusCenter : (overview.RecommendedFocus ?? [0f, 0f, 0f]);
             var extraCells = overview.Cells
@@ -244,13 +199,210 @@ public sealed class UnrealAssetAdapter(
                 .ToArray();
             foreach (var c in extraCells)
             {
-                if (GlbNodeCount() >= 24 || nodes.Count >= maxNodes) break;
-                IngestMap(c);
+                if (candidates.Count >= Math.Max(maxNodes * 2, 600)) break;
+                CollectMap(c);
             }
         }
 
-        if (nodes.Count == 0)
-            IngestMap(primaryMapPath);
+        if (overview.StreamingLevels.Count > 0 && candidates.Count < Math.Max(maxNodes * 16, 12000))
+        {
+            var worldStem = Path.GetFileNameWithoutExtension(primaryMapPath);
+            var prefix = worldStem.EndsWith("_P", StringComparison.OrdinalIgnoreCase) ? worldStem[..^2] : worldStem;
+            static bool IsLowPrioritySublevel(string fn) =>
+                fn.Contains("_Outside", StringComparison.OrdinalIgnoreCase) ||
+                fn.Contains("_Vista", StringComparison.OrdinalIgnoreCase) ||
+                fn.Contains("_AmbientLight", StringComparison.OrdinalIgnoreCase) ||
+                fn.EndsWith("_VFX", StringComparison.OrdinalIgnoreCase) ||
+                fn.EndsWith("_FX", StringComparison.OrdinalIgnoreCase) ||
+                fn.EndsWith("_Light", StringComparison.OrdinalIgnoreCase) ||
+                fn.EndsWith("_Audio", StringComparison.OrdinalIgnoreCase) ||
+                fn.EndsWith("_Sound", StringComparison.OrdinalIgnoreCase) ||
+                fn.EndsWith("_Collision", StringComparison.OrdinalIgnoreCase) ||
+                fn.EndsWith("_Nav", StringComparison.OrdinalIgnoreCase);
+            var matchingSubs = overview.StreamingLevels
+                .Where(s => s.State == "readable" && !string.IsNullOrWhiteSpace(s.PackagePath))
+                .OrderBy(s =>
+                {
+                    var fn = Path.GetFileNameWithoutExtension(s.PackagePath!);
+                    if (IsLowPrioritySublevel(fn)) return 8;
+                    if (!fn.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return 9;
+                    if (fn.Contains("Assets", StringComparison.OrdinalIgnoreCase)) return 0;
+                    if (fn.Contains("Cinematic", StringComparison.OrdinalIgnoreCase)) return 1;
+                    if (fn.Contains("Gameplay", StringComparison.OrdinalIgnoreCase)) return 2;
+                    return 3;
+                })
+                .Where(s => Path.GetFileNameWithoutExtension(s.PackagePath!).StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+                            || overview.StreamingLevels.Count <= 8)
+                .ToArray();
+            foreach (var sub in matchingSubs)
+            {
+                if (candidates.Count >= Math.Max(maxNodes * 24, 20000)) break;
+                CollectMap(sub.PackagePath!);
+            }
+        }
+
+        if (candidates.Count == 0)
+            CollectMap(primaryMapPath);
+
+        static bool HasProxyOverrideMaterial(WorldComponentNode n)
+        {
+            if (n.OverrideMaterials == null) return false;
+            foreach (var ov in n.OverrideMaterials)
+            {
+                if (string.IsNullOrEmpty(ov)) continue;
+                if (ov.Contains("BasicShapeMaterial", StringComparison.OrdinalIgnoreCase) ||
+                    ov.Contains("MI_Decal_", StringComparison.OrdinalIgnoreCase) ||
+                    ov.Contains("WorldGridMaterial", StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return false;
+        }
+
+        static float ArchitecturePenalty(string label)
+        {
+            if (label.Contains("Wall", StringComparison.OrdinalIgnoreCase) ||
+                label.Contains("Ceiling", StringComparison.OrdinalIgnoreCase) ||
+                label.Contains("Roof", StringComparison.OrdinalIgnoreCase) ||
+                label.Contains("Floor", StringComparison.OrdinalIgnoreCase) ||
+                label.Contains("Arch", StringComparison.OrdinalIgnoreCase) ||
+                label.Contains("Window", StringComparison.OrdinalIgnoreCase) ||
+                label.Contains("Column", StringComparison.OrdinalIgnoreCase) ||
+                label.Contains("Pillar", StringComparison.OrdinalIgnoreCase) ||
+                label.Contains("Balcony", StringComparison.OrdinalIgnoreCase) ||
+                label.Contains("Stair", StringComparison.OrdinalIgnoreCase) ||
+                label.Contains("Carpet", StringComparison.OrdinalIgnoreCase) ||
+                label.Contains("BanquetHall", StringComparison.OrdinalIgnoreCase) ||
+                label.Contains("FrontHall", StringComparison.OrdinalIgnoreCase) ||
+                label.Contains("Door", StringComparison.OrdinalIgnoreCase) ||
+                label.Contains("Curtain", StringComparison.OrdinalIgnoreCase) ||
+                label.Contains("TopLight", StringComparison.OrdinalIgnoreCase) ||
+                label.Contains("Chandelier", StringComparison.OrdinalIgnoreCase))
+                return 0f;
+            if (label.Contains("Food_", StringComparison.OrdinalIgnoreCase) ||
+                label.Contains("Bread", StringComparison.OrdinalIgnoreCase) ||
+                label.Contains("Jam", StringComparison.OrdinalIgnoreCase) ||
+                label.Contains("Cookie", StringComparison.OrdinalIgnoreCase) ||
+                label.Contains("Plate", StringComparison.OrdinalIgnoreCase) ||
+                label.Contains("Cup", StringComparison.OrdinalIgnoreCase) ||
+                label.Contains("Fork", StringComparison.OrdinalIgnoreCase) ||
+                label.Contains("Knife", StringComparison.OrdinalIgnoreCase) ||
+                label.Contains("Bottle", StringComparison.OrdinalIgnoreCase) ||
+                label.Contains("BrokenDishes", StringComparison.OrdinalIgnoreCase) ||
+                label.Contains("BrokenFlower", StringComparison.OrdinalIgnoreCase) ||
+                label.Contains("Broken_Glass", StringComparison.OrdinalIgnoreCase) ||
+                label.Contains("Leaf_Glass", StringComparison.OrdinalIgnoreCase) ||
+                label.Contains("Decal", StringComparison.OrdinalIgnoreCase) ||
+                label.Contains("Streamer", StringComparison.OrdinalIgnoreCase))
+                return 85f;
+            return 18f;
+        }
+
+        var cleanCandidates = candidates.Where(c => !HasProxyOverrideMaterial(c.Node)).ToList();
+        if (cleanCandidates.Count == 0) cleanCandidates = candidates;
+
+        IEnumerable<(WorldScenePage Page, WorldComponentNode Node, WorldMeshRef? MeshRef)> ordered = cleanCandidates;
+        if (focusCenter is { Length: >= 3 } fc)
+        {
+            var fcNonZero = fc[0] * fc[0] + fc[1] * fc[1] + fc[2] * fc[2] > 25f;
+            float DistSqToFocus((WorldScenePage Page, WorldComponentNode Node, WorldMeshRef? MeshRef) c)
+            {
+                var p = c.Node.Position;
+                var isOrigin = MathF.Abs(p[0]) < 0.01f && MathF.Abs(p[1]) < 0.01f && MathF.Abs(p[2]) < 0.01f;
+                if (isOrigin && c.Node.InstanceCount > 0 && c.Node.InstanceTransforms is { Length: >= 3 })
+                    p = [c.Node.InstanceTransforms[0], c.Node.InstanceTransforms[1], c.Node.InstanceTransforms[2]];
+                var dx = p[0] - fc[0];
+                var dy = p[1] - fc[1];
+                var dz = p[2] - fc[2];
+                var d2 = dx * dx + dy * dy + dz * dz;
+                if (fcNonZero && isOrigin && c.Node.InstanceCount == 0) d2 += 10_000_000f;
+                return d2;
+            }
+            var filtered = fcNonZero
+                ? cleanCandidates.Where(c =>
+                {
+                    var p = c.Node.Position;
+                    var isOrigin = MathF.Abs(p[0]) < 0.01f && MathF.Abs(p[1]) < 0.01f && MathF.Abs(p[2]) < 0.01f;
+                    return !isOrigin || (c.Node.InstanceCount > 0 && c.Node.InstanceTransforms is { Length: >= 3 });
+                }).ToList()
+                : cleanCandidates;
+            var nearArch = filtered.Count(c =>
+                !((c.MeshRef?.ObjectPath ?? c.Node.ComponentName ?? "").Contains("Billboard", StringComparison.OrdinalIgnoreCase)) &&
+                DistSqToFocus(c) <= 150f * 150f);
+            if (nearArch >= 20)
+            {
+                filtered = filtered.Where(c =>
+                    !((c.MeshRef?.ObjectPath ?? c.Node.ComponentName ?? "").Contains("Billboard", StringComparison.OrdinalIgnoreCase))).ToList();
+            }
+            ordered = (filtered.Count > 0 ? filtered : cleanCandidates)
+                .OrderBy(c => MathF.Sqrt(DistSqToFocus(c)) + ArchitecturePenalty(c.MeshRef?.ObjectPath ?? c.Node.ComponentName ?? ""));
+        }
+
+        foreach (var (page, r, mRef) in ordered.Take(maxNodes))
+        {
+            ct.ThrowIfCancellationRequested();
+            string? glbPath = null;
+            if (r.MeshId != null && mRef != null && mRef.State == "readable")
+            {
+                if (!geometries.ContainsKey(r.MeshId))
+                {
+                    var glbRel = ExportMeshGlb(mRef.FilePath, page.MapPath, mRef.EmbeddedExportIndex, r.MeshId, bundleDir, matList, texList, out var meshMeta);
+                    glbPath = glbRel;
+                    geometries[r.MeshId] = new NormalizedGeometryRef(
+                        r.MeshId,
+                        Path.GetFileNameWithoutExtension(mRef.ObjectPath ?? r.MeshId),
+                        r.SourceTag == "Landscape" ? "landscape" : "static",
+                        meshMeta.Vertices,
+                        meshMeta.Triangles,
+                        meshMeta.Lods,
+                        meshMeta.BoundsMin,
+                        meshMeta.BoundsMax,
+                        glbRel,
+                        new AssetProvenance(GameEngineKind.Unreal, null, mRef.ContainerName, mRef.FilePath, mRef.ObjectPath, r.ComponentClass, mRef.State));
+                }
+                else
+                {
+                    glbPath = geometries[r.MeshId].GlbAssetPath;
+                }
+            }
+
+            List<NormalizedTransform>? instTransforms = null;
+            if (r.InstanceCount > 0 && r.InstanceTransforms is { Length: >= 10 })
+            {
+                var totalInst = r.InstanceTransforms.Length / 10;
+                var allInst = new List<NormalizedTransform>(totalInst);
+                for (var i = 0; i < totalInst; i++)
+                {
+                    var o = i * 10;
+                    allInst.Add(new NormalizedTransform(
+                        [r.InstanceTransforms[o], r.InstanceTransforms[o + 1], r.InstanceTransforms[o + 2]],
+                        [r.InstanceTransforms[o + 3], r.InstanceTransforms[o + 4], r.InstanceTransforms[o + 5], r.InstanceTransforms[o + 6]],
+                        [r.InstanceTransforms[o + 7], r.InstanceTransforms[o + 8], r.InstanceTransforms[o + 9]]));
+                }
+                if (focusCenter is { Length: >= 3 } fc2)
+                {
+                    instTransforms = allInst
+                        .OrderBy(t =>
+                        {
+                            var dx = t.PositionMetersYUp[0] - fc2[0];
+                            var dy = t.PositionMetersYUp[1] - fc2[1];
+                            var dz = t.PositionMetersYUp[2] - fc2[2];
+                            return dx * dx + dy * dy + dz * dz;
+                        })
+                        .Take(500)
+                        .ToList();
+                }
+                else
+                {
+                    instTransforms = allInst.Take(500).ToList();
+                }
+            }
+
+            nodes.Add(new NormalizedSceneNode(
+                r.Id, r.ComponentName, r.ActorClass, r.ComponentClass, r.SourceTag ?? "Persistent", r.ParentComponentId,
+                new NormalizedTransform(r.Position, r.Rotation, r.Scale),
+                r.MeshId, r.OverrideMaterials, r.InstanceCount, instTransforms,
+                new AssetProvenance(GameEngineKind.Unreal, null, page.ContainerName, page.MapPath, r.Id, r.ComponentClass)));
+        }
 
         return new NormalizedSceneGraph(
             SceneId: overview.MapPath,
@@ -696,11 +848,18 @@ public sealed class UnrealAssetAdapter(
                 ["emitterCount"] = data.Emitters.Count,
                 ["rendererCount"] = data.Renderers.Count,
                 ["missingDependencies"] = data.MissingDependencies,
-                ["simulationStatus"] = "Material+Mesh+SubUV Approximated (No Native Niagara VM)",
+                ["simulationStatus"] = "Material+Mesh+SubUV+Stateless/Curve Reconstructed (No Native Niagara VM)",
             });
     }
 
-    private NormalizedSceneGraph BuildSequenceGraph(string sequencePath, string? bundleDir, CancellationToken ct)
+    private NormalizedSceneGraph BuildSequenceGraph(
+        string sequencePath,
+        string? bundleDir,
+        float evalTime,
+        float? videoStartSec,
+        float? videoEndSec,
+        float? videoFps,
+        CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         var seq = sequenceReader?.Invoke(sequencePath);
@@ -716,42 +875,536 @@ public sealed class UnrealAssetAdapter(
             }
         }
 
-        if (env?.PrimaryMapPath is { Length: > 0 } mapPath)
+        var nodes = new List<NormalizedSceneNode>();
+        var geometries = new Dictionary<string, NormalizedGeometryRef>(StringComparer.OrdinalIgnoreCase);
+        var matList = new Dictionary<string, NormalizedMaterial>(StringComparer.OrdinalIgnoreCase);
+        var texList = new Dictionary<string, NormalizedTextureRef>(StringComparer.OrdinalIgnoreCase);
+        var cameras = new List<NormalizedCamera>();
+        var vfxSystems = new List<NormalizedVfx>();
+        var warnings = new List<string>();
+        var exportedVfx = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        static float SampleSeqKeys(IReadOnlyList<SequenceKey>? keys, double t, float fallback)
         {
-            var stageCenter = env.StageBounds?.Center is { Length: >= 3 } c
-                ? new[] { (float)c[0], (float)c[1], (float)c[2] }
-                : null;
-            var worldGraph = BuildMultiCellWorldGraph(mapPath, env.SelectedCells, stageCenter, 150, bundleDir, ct);
-            return worldGraph with
+            if (keys == null || keys.Count == 0) return fallback;
+            if (t <= keys[0].T) return (float)keys[0].V;
+            if (t >= keys[^1].T) return (float)keys[^1].V;
+            for (var i = 0; i < keys.Count - 1; i++)
             {
-                SceneId = sequencePath,
-                Title = Path.GetFileNameWithoutExtension(sequencePath),
-                TimelineTracks = tracks,
-                EngineExtensions = new Dictionary<string, object?>
+                if (t >= keys[i].T && t <= keys[i + 1].T)
                 {
-                    ["environmentStatus"] = env.ResolutionStatus,
-                    ["environmentMap"] = env.PrimaryMapPath,
-                    ["environmentMethod"] = env.Method,
-                },
+                    var span = Math.Max(1e-6, keys[i + 1].T - keys[i].T);
+                    var f = (float)((t - keys[i].T) / span);
+                    return (float)(keys[i].V + (keys[i + 1].V - keys[i].V) * f);
+                }
+            }
+            return fallback;
+        }
+
+        var visitedSeqs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string[]? cachedSkelList = null;
+
+        static Matrix4x4 ToMatrix(float[] pos, float[] rot, float[] scale)
+        {
+            var s = Matrix4x4.CreateScale(scale[0], scale[1], scale[2]);
+            var q = new Quaternion(rot[0], rot[1], rot[2], rot[3]);
+            if (q.LengthSquared() < 1e-8f) q = Quaternion.Identity;
+            else q = Quaternion.Normalize(q);
+            return s * Matrix4x4.CreateFromQuaternion(q) * Matrix4x4.CreateTranslation(pos[0], pos[1], pos[2]);
+        }
+
+        static string NormalizeSeqChannelKey(string name)
+        {
+            var k = new string(name.ToLowerInvariant().Where(char.IsLetterOrDigit).ToArray());
+            if (k.StartsWith("location", StringComparison.Ordinal)) k = "t" + k["location".Length..];
+            else if (k.StartsWith("translation", StringComparison.Ordinal)) k = "t" + k["translation".Length..];
+            else if (k.StartsWith("position", StringComparison.Ordinal)) k = "t" + k["position".Length..];
+            else if (k.StartsWith("rotation", StringComparison.Ordinal)) k = "r" + k["rotation".Length..];
+            else if (k.StartsWith("rotator", StringComparison.Ordinal)) k = "r" + k["rotator".Length..];
+            else if (k.StartsWith("scale3d", StringComparison.Ordinal)) k = "s" + k["scale3d".Length..];
+            else if (k.StartsWith("scale", StringComparison.Ordinal)) k = "s" + k["scale".Length..];
+            else if (k.StartsWith("quaternion", StringComparison.Ordinal)) k = "q" + k["quaternion".Length..];
+            else if (k.StartsWith("quat", StringComparison.Ordinal)) k = "q" + k["quat".Length..];
+            return k switch
+            {
+                "roll" or "rroll" => "rx",
+                "pitch" or "rpitch" => "ry",
+                "yaw" or "ryaw" => "rz",
+                _ => k,
             };
         }
 
-        return new NormalizedSceneGraph(
-            SceneId: sequencePath,
-            Title: Path.GetFileNameWithoutExtension(sequencePath),
-            SourceEngine: GameEngineKind.Unreal,
-            EngineVersion: "UE 5.4",
-            BoundsMin: [-5, 0, -5],
-            BoundsMax: [5, 3, 5],
-            Nodes: [],
-            Geometries: [],
-            Materials: [],
-            Textures: [],
-            Cameras: [],
-            Lights: [],
-            VfxSystems: [],
-            TimelineTracks: tracks,
-            Warnings: ["No environment map resolved for sequence."]);
+        static float SampleNormalizedChannel(Dictionary<string, List<SequenceKey>> channels, string targetKey, double t, float fallback)
+        {
+            if (channels.TryGetValue(targetKey, out var direct))
+                return SampleSeqKeys(direct, t, fallback);
+            foreach (var kv in channels)
+            {
+                if (NormalizeSeqChannelKey(kv.Key) == targetKey)
+                    return SampleSeqKeys(kv.Value, t, fallback);
+            }
+            return fallback;
+        }
+
+        static Matrix4x4 EvalTrackTransformMatrix(SequenceInfo cur, string bindingId, double localTime)
+        {
+            var pos = new[] { 0f, 0f, 0f };
+            var rot = new[] { 0f, 0f, 0f, 1f };
+            var scl = new[] { 1f, 1f, 1f };
+            var trSecs = cur.Tracks
+                .Where(tr => tr.Type == "transform" && string.Equals(tr.Binding, bindingId, StringComparison.OrdinalIgnoreCase))
+                .OrderBy(tr => tr.RawType == "LevelTransform" ? 1 : 0)
+                .SelectMany(tr => tr.Sections.Where(s => s.Channels is { Count: > 0 }))
+                .ToList();
+            var trSec = trSecs.LastOrDefault(s => localTime >= s.Start - 1e-4 && localTime <= s.End + 1e-4)
+                ?? trSecs.LastOrDefault(s => localTime >= s.End)
+                ?? trSecs.FirstOrDefault();
+            if (trSec?.Channels != null)
+            {
+                var hasQuat = trSec.Channels.ContainsKey("qw") || trSec.Channels.Keys.Any(k => NormalizeSeqChannelKey(k) == "qw");
+                var tx = SampleNormalizedChannel(trSec.Channels, "tx", localTime, 0);
+                var ty = SampleNormalizedChannel(trSec.Channels, "ty", localTime, 0);
+                var tz = SampleNormalizedChannel(trSec.Channels, "tz", localTime, 0);
+                pos = hasQuat ? [tx, ty, tz] : [tx / 100f, tz / 100f, ty / 100f];
+                if (hasQuat)
+                {
+                    rot = [
+                        SampleNormalizedChannel(trSec.Channels, "qx", localTime, 0),
+                        SampleNormalizedChannel(trSec.Channels, "qy", localTime, 0),
+                        SampleNormalizedChannel(trSec.Channels, "qz", localTime, 0),
+                        SampleNormalizedChannel(trSec.Channels, "qw", localTime, 1),
+                    ];
+                }
+                else
+                {
+                    var rx = SampleNormalizedChannel(trSec.Channels, "rx", localTime, 0);
+                    var ry = SampleNormalizedChannel(trSec.Channels, "ry", localTime, 0);
+                    var rz = SampleNormalizedChannel(trSec.Channels, "rz", localTime, 0);
+                    if (MathF.Abs(rx) > 1e-5f || MathF.Abs(ry) > 1e-5f || MathF.Abs(rz) > 1e-5f)
+                        rot = Coord.Euler(rx, ry, rz);
+                }
+                var sx = SampleNormalizedChannel(trSec.Channels, "sx", localTime, 1);
+                var sy = SampleNormalizedChannel(trSec.Channels, "sy", localTime, 1);
+                var sz = SampleNormalizedChannel(trSec.Channels, "sz", localTime, 1);
+                scl = hasQuat ? [sx, sy, sz] : [sx, sz, sy];
+            }
+            return ToMatrix(pos, rot, scl);
+        }
+
+        var isVideoMode = seq != null && (videoStartSec.HasValue || videoEndSec.HasValue || videoFps.HasValue);
+        var fps = isVideoMode ? Math.Clamp(videoFps ?? (seq!.Fps > 0 ? (float)seq.Fps : 30f), 1f, 60f) : 30f;
+        var vStart = isVideoMode ? Math.Max((float)seq!.Start, videoStartSec ?? (float)seq.Start) : evalTime;
+        var vEnd = isVideoMode ? Math.Min((float)seq!.End, videoEndSec ?? (float)seq.End) : evalTime;
+        if (isVideoMode && vEnd <= vStart) vEnd = (float)seq!.End;
+        var frameCount = isVideoMode ? Math.Clamp((int)Math.Floor((vEnd - vStart) * fps) + 1, 1, 18000) : 0;
+        var seenSeqNodeGeoms = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        static bool IsSeqBindingVisible(SequenceInfo cur, string bindingId, double t)
+        {
+            var visSecs = cur.Tracks
+                .Where(tr => tr.Type == "visibility" && string.Equals(tr.Binding, bindingId, StringComparison.OrdinalIgnoreCase))
+                .SelectMany(tr => tr.Sections)
+                .ToList();
+            if (visSecs.Count == 0) return true;
+            var active = visSecs.LastOrDefault(s => t >= s.Start - 1e-4 && t <= s.End + 1e-4)
+                ?? visSecs.LastOrDefault(s => t >= s.End);
+            if (active == null || active.Channels == null || active.Channels.Count == 0) return true;
+            var first = active.Channels.First();
+            var val = SampleSeqKeys(first.Value, t, 1);
+            return first.Key.Contains("hidden", StringComparison.OrdinalIgnoreCase) ? val < 0.5f : val >= 0.5f;
+        }
+
+        void CollectSeqContent(SequenceInfo cur, double localTime, int depth, double? winStart = null, double? winEnd = null)
+        {
+            if (depth > 4 || !visitedSeqs.Add($"{cur.Path}@{localTime:F3}")) return;
+            var bindingMap = cur.Bindings.ToDictionary(b => b.Id, StringComparer.OrdinalIgnoreCase);
+            var localMatrices = new Dictionary<string, Matrix4x4>(StringComparer.OrdinalIgnoreCase);
+
+            Matrix4x4 EvalLocalMatrix(string bindingId)
+            {
+                if (localMatrices.TryGetValue(bindingId, out var cached)) return cached;
+                return localMatrices[bindingId] = EvalTrackTransformMatrix(cur, bindingId, localTime);
+            }
+
+            (float[] Pos, float[] Rot, float[] Scale) EvalWorldTransform(string bindingId)
+            {
+                var mat = Matrix4x4.Identity;
+                var curId = bindingId;
+                var guard = 0;
+                while (!string.IsNullOrWhiteSpace(curId) && guard++ < 16)
+                {
+                    mat = mat * EvalLocalMatrix(curId);
+                    curId = bindingMap.TryGetValue(curId, out var pb) ? pb.Parent : null;
+                }
+                if (Matrix4x4.Decompose(mat, out var sVec, out var rQuat, out var tVec))
+                {
+                    return ([tVec.X, tVec.Y, tVec.Z], [rQuat.X, rQuat.Y, rQuat.Z, rQuat.W], [sVec.X, sVec.Y, sVec.Z]);
+                }
+                return ([0f, 0f, 0f], [0f, 0f, 0f, 1f], [1f, 1f, 1f]);
+            }
+
+            var activeCutCam = cur.Tracks
+                .Where(tr => tr.Type == "cameraCut")
+                .SelectMany(tr => tr.Sections)
+                .FirstOrDefault(s => localTime >= s.Start - 1e-4 && localTime <= s.End + 1e-4 && !string.IsNullOrWhiteSpace(s.Binding))
+                ?.Binding;
+
+            foreach (var b in cur.Bindings)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (!winStart.HasValue && !IsSeqBindingVisible(cur, b.Id, localTime)) continue;
+                var (pos, rot, scl) = EvalWorldTransform(b.Id);
+
+                if (b.Kind == "camera")
+                {
+                    var fovSec = cur.Tracks
+                        .Where(tr => tr.Type == "float" && string.Equals(tr.Binding, b.Id, StringComparison.OrdinalIgnoreCase) &&
+                                     tr.Name.Contains("FieldOfView", StringComparison.OrdinalIgnoreCase))
+                        .SelectMany(tr => tr.Sections)
+                        .FirstOrDefault(s => localTime >= s.Start - 1e-4 && localTime <= s.End + 1e-4);
+                    var fov = fovSec?.Channels?.Values.FirstOrDefault() is { } fovKeys
+                        ? Math.Clamp(SampleSeqKeys(fovKeys, localTime, 40f), 10f, 120f)
+                        : 40f;
+                    var cam = new NormalizedCamera(
+                        b.Id, b.Name, new NormalizedTransform(pos, rot, [1, 1, 1]), fov, 0.05f, 3000f);
+                    if (string.Equals(b.Id, activeCutCam, StringComparison.OrdinalIgnoreCase))
+                        cameras.Insert(0, cam);
+                    else
+                        cameras.Add(cam);
+                }
+                else if (b.Kind == "vfx" && !string.IsNullOrWhiteSpace(b.Model) && exportedVfx.Add(b.Model!))
+                {
+                    try
+                    {
+                        var vd = vfxReader.Read(b.Model!);
+                        if (vd != null)
+                        {
+                            vfxSystems.Add(ToNormalizedVfx(vd, null));
+                            foreach (var r in vd.Renderers)
+                                if (r.Material != null) RegisterMaterial(r.Material, bundleDir, matList, texList);
+                        }
+                    }
+                    catch { }
+                }
+                else if (!string.IsNullOrWhiteSpace(b.Model) && b.Model.EndsWith(".uasset", StringComparison.OrdinalIgnoreCase))
+                {
+                    var animSec = cur.Tracks
+                        .Where(tr => tr.Type == "animation" &&
+                                     (string.Equals(tr.Binding, b.Id, StringComparison.OrdinalIgnoreCase) ||
+                                      (!string.IsNullOrWhiteSpace(b.Parent) && string.Equals(tr.Binding, b.Parent, StringComparison.OrdinalIgnoreCase))))
+                        .SelectMany(tr => tr.Sections)
+                        .Where(s => !string.IsNullOrWhiteSpace(s.Anim))
+                        .OrderBy(s => localTime >= s.Start - 1e-4 && localTime <= s.End + 1e-4 ? 0 : 1)
+                        .FirstOrDefault();
+                    var animPath = animSec?.Anim;
+                    var animPlayRate = (animSec?.PlayRate ?? 1.0) <= 0 ? 1.0 : (animSec?.PlayRate ?? 1.0);
+                    var animLocalTime = animSec != null
+                        ? Math.Max(0.0, (localTime - animSec.Start) * animPlayRate + (animSec.StartOffset ?? 0.0))
+                        : 0.0;
+                    var isCharacterSkel = b.Assemble &&
+                        Path.GetFileNameWithoutExtension(b.Model!).StartsWith("SK_", StringComparison.OrdinalIgnoreCase) &&
+                        (b.Model!.Contains("/CharRes/", StringComparison.OrdinalIgnoreCase) || b.Model!.Contains("/Role/", StringComparison.OrdinalIgnoreCase)) &&
+                        !b.Model!.Contains("/Prop/", StringComparison.OrdinalIgnoreCase) &&
+                        !b.Model!.Contains("/Weapon/", StringComparison.OrdinalIgnoreCase);
+
+                    if (isCharacterSkel)
+                    {
+                        cachedSkelList ??= packages.Provider.Files.Keys
+                            .Where(k => k.EndsWith(".uasset", StringComparison.OrdinalIgnoreCase) &&
+                                        (k.Contains("/Meshes/", StringComparison.OrdinalIgnoreCase) || k.Contains("/Role/", StringComparison.OrdinalIgnoreCase)) &&
+                                        Path.GetFileNameWithoutExtension(k).StartsWith("SK_", StringComparison.OrdinalIgnoreCase))
+                            .ToArray();
+                        var diag = CharacterAssemblyResolver.Resolve(packages, materials, cachedSkelList, [], b.Model!);
+                        foreach (var comp in diag.Components.Where(c => c.State == "readable" && c.DefaultActive))
+                        {
+                            ct.ThrowIfCancellationRequested();
+                            var geomKey = animPath != null ? $"{comp.Path}::{animPath}" : comp.Path;
+                            if (!geometries.ContainsKey(geomKey))
+                            {
+                                var glbRel = ExportMeshGlb(comp.Path, null, null, geomKey, bundleDir, matList, texList, out var meta, null, animPath);
+                                geometries[geomKey] = new NormalizedGeometryRef(
+                                    geomKey, comp.Name, "skeletal",
+                                    meta.Vertices, meta.Triangles, meta.Lods, meta.BoundsMin, meta.BoundsMax, glbRel,
+                                    new AssetProvenance(GameEngineKind.Unreal, null, null, comp.Path, comp.Path, "USkeletalMesh"));
+                            }
+                            var seqNodeKey = $"{cur.Name}::{b.Id}";
+                            if (!seenSeqNodeGeoms.Add($"{seqNodeKey}::{geomKey}")) continue;
+                            var ext = animPath != null ? new Dictionary<string, object?>
+                            {
+                                ["animAsset"] = animPath,
+                                ["animLocalTime"] = animLocalTime,
+                                ["animStartTime"] = animSec!.Start,
+                                ["animStartOffset"] = animSec.StartOffset ?? 0.0,
+                                ["animPlayRate"] = animPlayRate,
+                                ["seqNodeKey"] = seqNodeKey,
+                            } : new Dictionary<string, object?> { ["seqNodeKey"] = seqNodeKey };
+                            nodes.Add(new NormalizedSceneNode(
+                                $"seq::{cur.Name}::{b.Id}::{comp.Name}", $"{b.Name}_{comp.Name}", "SequenceCharacterPart", comp.Role, "sequence", b.Parent,
+                                new NormalizedTransform(pos, rot, scl), geomKey, null, 0, null,
+                                new AssetProvenance(GameEngineKind.Unreal, null, null, comp.Path, comp.Path, "USkeletalMesh"),
+                                ext));
+                        }
+                    }
+                    else
+                    {
+                        var isSkeletal = Path.GetFileNameWithoutExtension(b.Model!).StartsWith("SK_", StringComparison.OrdinalIgnoreCase);
+                        var useAnim = isSkeletal ? animPath : null;
+                        var geomKey = useAnim != null ? $"{b.Model!}::{useAnim}" : b.Model!;
+                        if (!geometries.ContainsKey(geomKey))
+                        {
+                            var glbRel = ExportMeshGlb(b.Model!, null, null, geomKey, bundleDir, matList, texList, out var meta, null, useAnim);
+                            geometries[geomKey] = new NormalizedGeometryRef(
+                                geomKey, b.Name, isSkeletal ? "skeletal" : "static",
+                                meta.Vertices, meta.Triangles, meta.Lods, meta.BoundsMin, meta.BoundsMax, glbRel,
+                                new AssetProvenance(GameEngineKind.Unreal, null, null, b.Model, b.Model, "LevelSequenceActor"));
+                        }
+                        var seqNodeKey = $"{cur.Name}::{b.Id}";
+                        if (!seenSeqNodeGeoms.Add($"{seqNodeKey}::{geomKey}")) continue;
+                        var ext = useAnim != null ? new Dictionary<string, object?>
+                        {
+                            ["animAsset"] = useAnim,
+                            ["animLocalTime"] = animLocalTime,
+                            ["animStartTime"] = animSec!.Start,
+                            ["animStartOffset"] = animSec.StartOffset ?? 0.0,
+                            ["animPlayRate"] = animPlayRate,
+                            ["seqNodeKey"] = seqNodeKey,
+                        } : new Dictionary<string, object?> { ["seqNodeKey"] = seqNodeKey };
+                        nodes.Add(new NormalizedSceneNode(
+                            $"seq::{cur.Name}::{b.Id}", b.Name, "SequenceActor", b.Kind, "sequence", b.Parent,
+                            new NormalizedTransform(pos, rot, scl), geomKey, null, 0, null,
+                            new AssetProvenance(GameEngineKind.Unreal, null, null, b.Model, b.Model, "LevelSequenceActor"),
+                            ext));
+                    }
+                }
+            }
+
+            if (depth >= 4) return;
+            foreach (var tr in cur.Tracks.Where(t => t.Type == "shot"))
+            {
+                var matching = (winStart.HasValue && winEnd.HasValue
+                    ? tr.Sections.Where(s => s.End >= winStart.Value - 1e-4 && s.Start <= winEnd.Value + 1e-4 && !string.IsNullOrWhiteSpace(s.Sequence))
+                    : tr.Sections.Where(s => localTime >= s.Start - 1e-4 && localTime <= s.End + 1e-4 && !string.IsNullOrWhiteSpace(s.Sequence)))
+                    .ToList();
+                if (matching.Count == 0)
+                {
+                    var fallback = tr.Sections.FirstOrDefault(s => !string.IsNullOrWhiteSpace(s.Sequence));
+                    if (fallback != null) matching.Add(fallback);
+                }
+                foreach (var activeShot in matching)
+                {
+                    try
+                    {
+                        var child = sequenceReader?.Invoke(activeShot.Sequence!);
+                        if (child != null)
+                        {
+                            var pr = (activeShot.PlayRate ?? 1.0) <= 0 ? 1.0 : activeShot.PlayRate!.Value;
+                            var ovS = winStart.HasValue ? Math.Max(winStart.Value, activeShot.Start) : localTime;
+                            var ovE = winEnd.HasValue ? Math.Min(winEnd.Value, activeShot.End) : localTime;
+                            var sampleT = winStart.HasValue ? 0.5 * (ovS + ovE) : localTime;
+                            var childTime = child.Start + (sampleT - activeShot.Start) * pr + (activeShot.StartOffset ?? 0);
+                            double? childWs = winStart.HasValue ? child.Start + (ovS - activeShot.Start) * pr + (activeShot.StartOffset ?? 0) : null;
+                            double? childWe = winEnd.HasValue ? child.Start + (ovE - activeShot.Start) * pr + (activeShot.StartOffset ?? 0) : null;
+                            CollectSeqContent(child, childTime, depth + 1, childWs, childWe);
+                        }
+                    }
+                    catch { }
+                }
+            }
+        }
+
+        if (seq != null)
+            CollectSeqContent(seq, isVideoMode ? 0.5 * (vStart + vEnd) : evalTime, 0, isVideoMode ? vStart : null, isVideoMode ? vEnd : null);
+
+        float[]? stageCenter = null;
+        var nonZeroCams = cameras
+            .Select(cm => cm.Transform.PositionMetersYUp)
+            .Where(cp => cp[0] * cp[0] + cp[1] * cp[1] + cp[2] * cp[2] > 1f)
+            .ToArray();
+        if (nonZeroCams.Length > 0)
+        {
+            var xs = nonZeroCams.Select(p => p[0]).Order().ToArray();
+            var ys = nonZeroCams.Select(p => p[1]).Order().ToArray();
+            var zs = nonZeroCams.Select(p => p[2]).Order().ToArray();
+            var mid = nonZeroCams.Length / 2;
+            stageCenter = [xs[mid], ys[mid], zs[mid]];
+        }
+        if (stageCenter == null && env?.StageBounds?.Center is { Length: >= 3 } c && (c[0] * c[0] + c[1] * c[1] + c[2] * c[2] > 1.0))
+            stageCenter = [(float)c[0], (float)c[1], (float)c[2]];
+
+        NormalizedSceneGraph baseGraph;
+        if (env?.PrimaryMapPath is { Length: > 0 } mapPath)
+        {
+            baseGraph = BuildMultiCellWorldGraph(mapPath, env.SelectedCells, stageCenter, 700, bundleDir, ct);
+        }
+        else
+        {
+            baseGraph = new NormalizedSceneGraph(
+                SceneId: sequencePath,
+                Title: Path.GetFileNameWithoutExtension(sequencePath),
+                SourceEngine: GameEngineKind.Unreal,
+                EngineVersion: "UE 5.4",
+                BoundsMin: [-5, 0, -5],
+                BoundsMax: [5, 3, 5],
+                Nodes: [],
+                Geometries: [],
+                Materials: [],
+                Textures: [],
+                Cameras: [],
+                Lights: [],
+                VfxSystems: [],
+                TimelineTracks: tracks,
+                Warnings: ["No environment map resolved for sequence."]);
+        }
+
+        var mergedNodes = baseGraph.Nodes.ToList();
+        mergedNodes.AddRange(nodes);
+        foreach (var g in baseGraph.Geometries) geometries.TryAdd(g.MeshId, g);
+        foreach (var m in baseGraph.Materials) matList.TryAdd(m.MaterialId, m);
+        foreach (var tx in baseGraph.Textures) texList.TryAdd(tx.TextureId, tx);
+        var mergedWarnings = baseGraph.Warnings.Concat(warnings).Distinct().ToList();
+
+        object? sequenceTimeline = null;
+        if (isVideoMode && seq != null)
+        {
+            var camFrames = new List<object>(frameCount);
+            var actorFrames = new Dictionary<string, object?[]>(StringComparer.OrdinalIgnoreCase);
+
+            void SampleFrame(SequenceInfo cur, double localTime, int depth, int fi, List<(float[] Pos, float[] Rot, float Fov, bool IsCut)> fCams)
+            {
+                if (depth > 4) return;
+                var bMap = cur.Bindings.ToDictionary(b => b.Id, StringComparer.OrdinalIgnoreCase);
+                var lMats = new Dictionary<string, Matrix4x4>(StringComparer.OrdinalIgnoreCase);
+                Matrix4x4 EvalLocal(string bid)
+                {
+                    if (lMats.TryGetValue(bid, out var c)) return c;
+                    return lMats[bid] = EvalTrackTransformMatrix(cur, bid, localTime);
+                }
+                (float[] Pos, float[] Rot, float[] Scale) EvalWorld(string bid)
+                {
+                    var mat = Matrix4x4.Identity;
+                    var cid = bid;
+                    var g = 0;
+                    while (!string.IsNullOrWhiteSpace(cid) && g++ < 16)
+                    {
+                        mat = mat * EvalLocal(cid);
+                        cid = bMap.TryGetValue(cid, out var pb) ? pb.Parent : null;
+                    }
+                    if (Matrix4x4.Decompose(mat, out var sv, out var rq, out var tv))
+                        return ([tv.X, tv.Y, tv.Z], [rq.X, rq.Y, rq.Z, rq.W], [sv.X, sv.Y, sv.Z]);
+                    return ([0f, 0f, 0f], [0f, 0f, 0f, 1f], [1f, 1f, 1f]);
+                }
+
+                var cutId = cur.Tracks
+                    .Where(tr => tr.Type == "cameraCut")
+                    .SelectMany(tr => tr.Sections)
+                    .FirstOrDefault(s => localTime >= s.Start - 1e-4 && localTime <= s.End + 1e-4 && !string.IsNullOrWhiteSpace(s.Binding))
+                    ?.Binding;
+
+                foreach (var b in cur.Bindings)
+                {
+                    if (!IsSeqBindingVisible(cur, b.Id, localTime)) continue;
+                    if (b.Kind == "camera")
+                    {
+                        var (p, r, _) = EvalWorld(b.Id);
+                        var fovSec = cur.Tracks
+                            .Where(tr => tr.Type == "float" && string.Equals(tr.Binding, b.Id, StringComparison.OrdinalIgnoreCase) &&
+                                         tr.Name.Contains("FieldOfView", StringComparison.OrdinalIgnoreCase))
+                            .SelectMany(tr => tr.Sections)
+                            .FirstOrDefault(s => localTime >= s.Start - 1e-4 && localTime <= s.End + 1e-4);
+                        var fov = fovSec?.Channels?.Values.FirstOrDefault() is { } fk
+                            ? Math.Clamp(SampleSeqKeys(fk, localTime, 40f), 10f, 120f)
+                            : 40f;
+                        fCams.Add((p, r, fov, string.Equals(b.Id, cutId, StringComparison.OrdinalIgnoreCase)));
+                    }
+                    else if (!string.IsNullOrWhiteSpace(b.Model) && b.Model.EndsWith(".uasset", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var (p, r, s) = EvalWorld(b.Id);
+                        var key = $"{cur.Name}::{b.Id}";
+                        if (!actorFrames.TryGetValue(key, out var arr))
+                            actorFrames[key] = arr = new object?[frameCount];
+                        var animSecs = cur.Tracks
+                            .Where(tr => tr.Type == "animation" &&
+                                         (string.Equals(tr.Binding, b.Id, StringComparison.OrdinalIgnoreCase) ||
+                                          (!string.IsNullOrWhiteSpace(b.Parent) && string.Equals(tr.Binding, b.Parent, StringComparison.OrdinalIgnoreCase))))
+                            .SelectMany(tr => tr.Sections)
+                            .Where(sec => !string.IsNullOrWhiteSpace(sec.Anim))
+                            .ToList();
+                        var animSec = animSecs.LastOrDefault(sec => localTime >= sec.Start - 1e-4 && localTime <= sec.End + 1e-4)
+                            ?? animSecs.LastOrDefault(sec => localTime >= sec.End)
+                            ?? animSecs.FirstOrDefault();
+                        var animT = animSec != null
+                            ? Math.Max(0.0, (Math.Min(localTime, animSec.End) - animSec.Start) * ((animSec.PlayRate ?? 1.0) <= 0 ? 1.0 : animSec.PlayRate!.Value) + (animSec.StartOffset ?? 0.0))
+                            : -1.0;
+                        arr[fi] = new { visible = true, pos = p, rot = r, scale = s, animTime = animT };
+                    }
+                }
+
+                if (depth >= 4) return;
+                foreach (var tr in cur.Tracks.Where(t => t.Type == "shot"))
+                {
+                    foreach (var activeShot in tr.Sections.Where(s => localTime >= s.Start - 1e-4 && localTime <= s.End + 1e-4 && !string.IsNullOrWhiteSpace(s.Sequence)))
+                    {
+                        try
+                        {
+                            var child = sequenceReader?.Invoke(activeShot.Sequence!);
+                            if (child != null)
+                            {
+                                var pr = (activeShot.PlayRate ?? 1.0) <= 0 ? 1.0 : activeShot.PlayRate!.Value;
+                                var childTime = child.Start + (localTime - activeShot.Start) * pr + (activeShot.StartOffset ?? 0);
+                                SampleFrame(child, childTime, depth + 1, fi, fCams);
+                            }
+                        }
+                        catch { }
+                    }
+                }
+            }
+
+            for (var fi = 0; fi < frameCount; fi++)
+            {
+                ct.ThrowIfCancellationRequested();
+                var t = Math.Min(vEnd - 1e-4, vStart + fi / fps);
+                var fCams = new List<(float[] Pos, float[] Rot, float Fov, bool IsCut)>();
+                SampleFrame(seq, t, 0, fi, fCams);
+                var chosen = fCams.LastOrDefault(x => x.IsCut);
+                if (chosen.Pos == null && fCams.Count > 0) chosen = fCams[0];
+                if (chosen.Pos == null && cameras.Count > 0)
+                    chosen = (cameras[0].Transform.PositionMetersYUp, cameras[0].Transform.RotationQuatYUp, cameras[0].HorizontalFovDegrees, false);
+                if (chosen.Pos != null)
+                    camFrames.Add(new { t, pos = chosen.Pos, rot = chosen.Rot, fov = chosen.Fov });
+            }
+
+            sequenceTimeline = new
+            {
+                fps,
+                startSec = vStart,
+                endSec = vEnd,
+                frameCount = camFrames.Count,
+                cameraFrames = camFrames,
+                actorFrames,
+            };
+        }
+
+        return baseGraph with
+        {
+            SceneId = sequencePath,
+            Title = Path.GetFileNameWithoutExtension(sequencePath),
+            Nodes = mergedNodes,
+            Geometries = geometries.Values.ToArray(),
+            Materials = matList.Values.ToArray(),
+            Textures = texList.Values.ToArray(),
+            Cameras = cameras,
+            VfxSystems = vfxSystems,
+            TimelineTracks = tracks,
+            Warnings = mergedWarnings,
+            EngineExtensions = new Dictionary<string, object?>
+            {
+                ["environmentStatus"] = env?.ResolutionStatus ?? "none",
+                ["environmentMap"] = env?.PrimaryMapPath,
+                ["environmentMethod"] = env?.Method ?? "none",
+                ["evalTimeSeconds"] = evalTime,
+                ["sequenceTimeline"] = sequenceTimeline,
+            },
+        };
     }
 
     private static NormalizedVfx ToNormalizedVfx(NiagaraVfxSystemData data, string? attachSocket) =>
@@ -764,7 +1417,18 @@ public sealed class UnrealAssetAdapter(
             data.Renderers.Select(r => new NormalizedVfxRenderer(
                 r.RendererKind, r.RawType, r.Name, r.Material?.Name ?? r.MaterialFilePath ?? r.MaterialObjectPath,
                 r.MeshFilePath ?? r.MeshObjectPath, r.SubImageSize, r.SpawnRate,
-                r.LifetimeMin, r.LifetimeMax, r.InitialSize, r.Color, r.SimulationStatus, r.Warnings)).ToArray(),
+                r.LifetimeMin, r.LifetimeMax, r.InitialSize, r.Color, r.SimulationStatus, r.Warnings,
+                r.EmitterName, r.SimTarget, r.IsLooping, r.BurstCount,
+                new Dictionary<string, object?>
+                {
+                    ["emitterMode"] = r.EmitterMode,
+                    ["localSpace"] = r.LocalSpace,
+                    ["loopBehavior"] = r.LoopBehavior,
+                    ["loopDuration"] = r.LoopDuration,
+                    ["moduleCount"] = r.Modules?.Count ?? 0,
+                    ["curveCount"] = r.Curves?.Count ?? 0,
+                    ["features"] = r.Features,
+                })).ToArray(),
             new AssetProvenance(GameEngineKind.Unreal, null, null, data.AssetPath, data.AssetPath, data.Kind));
 
     internal string? ExportWorldMeshGlb(
@@ -787,7 +1451,8 @@ public sealed class UnrealAssetAdapter(
         Dictionary<string, NormalizedMaterial> matList,
         Dictionary<string, NormalizedTextureRef> texList,
         out (int Vertices, int Triangles, int Lods, float[]? BoundsMin, float[]? BoundsMax) meta,
-        Action<MeshData>? onMeshLoaded = null)
+        Action<MeshData>? onMeshLoaded = null,
+        string? animPath = null)
     {
         meta = (0, 0, 0, null, null);
         try
@@ -829,10 +1494,21 @@ public sealed class UnrealAssetAdapter(
                 RegisterMaterial(m, bundleDir, matList, texList);
 
             if (string.IsNullOrWhiteSpace(bundleDir)) return null;
-            var glbName = SanitizeName(meshId) + ".glb";
+            var meshStem = Path.GetFileNameWithoutExtension(filePath ?? meshId);
+            var animStem = !string.IsNullOrWhiteSpace(animPath) ? "_" + Path.GetFileNameWithoutExtension(animPath) : "";
+            var shortHash = Convert.ToHexString(System.Security.Cryptography.SHA1.HashData(System.Text.Encoding.UTF8.GetBytes(meshId)))[..8];
+            var glbName = !string.IsNullOrWhiteSpace(animPath)
+                ? SanitizeName($"{shortHash}_{meshStem}{animStem}") + ".glb"
+                : SanitizeName(meshId) + ".glb";
             var glbFull = Path.Combine(bundleDir, glbName);
             if (!File.Exists(glbFull))
             {
+                AnimData? animData = null;
+                if (!string.IsNullOrWhiteSpace(animPath) && mesh.Bones.Count > 0)
+                {
+                    try { animData = new AnimSequenceConverter(packages).Convert(animPath); }
+                    catch { animData = null; }
+                }
                 byte[]? TexPng(string texPath)
                 {
                     try
@@ -842,7 +1518,7 @@ public sealed class UnrealAssetAdapter(
                     }
                     catch { return null; }
                 }
-                var glb = GltfExport.ToGlb(mesh, TexPng);
+                var glb = GltfExport.ToGlb(mesh, TexPng, animData);
                 File.WriteAllBytes(glbFull, glb);
             }
             return glbName;

@@ -1,6 +1,6 @@
 declare global {
   /** Live viewer objects, read by the app's self test. */
-  interface Window { deducer?: Record<string, unknown> }
+  interface Window { deducer?: Record<string, unknown>; deducerCull?: { shown: number; hidden: number } }
 }
 
 export const cn = (...parts: (string | false | null | undefined)[]) => parts.filter(Boolean).join(' ')
@@ -27,9 +27,19 @@ export function cellText(value: unknown): string {
   return typeof value === 'object' ? JSON.stringify(value) : String(value)
 }
 
-export function download(href: string, name: string) {
+/** Save a base64 data URL (or regular URL) as a file. Chromium drops a download from a data URL over about 2 MB, so data URLs go as a blob. */
+export function download(data: string, name: string) {
   const link = document.createElement('a')
-  link.href = href
+  let revoke = false
+  if (data.startsWith('data:')) {
+    const [head, body] = data.split(',')
+    const bytes = Uint8Array.from(atob(body ?? ''), (c) => c.charCodeAt(0))
+    link.href = URL.createObjectURL(new Blob([bytes], { type: head.slice(5).split(';')[0] }))
+    revoke = true
+  } else {
+    link.href = data
+  }
   link.download = name
   link.click()
+  if (revoke) setTimeout(() => URL.revokeObjectURL(link.href), 60_000)
 }

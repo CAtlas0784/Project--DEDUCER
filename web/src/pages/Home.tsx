@@ -215,8 +215,8 @@ export default function Home() {
             value={data.fileAccounting ? num(data.fileAccounting.discoveredUniqueFiles) : num(data.assetsDiscovered)}
             sub={data.fileAccounting
               ? t(
-                  `Mount ${num(data.fileAccounting.discoveredUniqueFiles)} = แตก ${num(data.fileAccounting.mountedExtractedTotal ?? data.fileAccounting.extractedTotal)} + On-Demand/ไม่รองรับ ${num(data.fileAccounting.unsupportedTotal ?? 0)} (${num(data.fileAccounting.onDemandPreviewableTotal ?? 0)} ดูได้) + พลาด ${num(data.fileAccounting.failedTotal)} + รอ ${num(data.fileAccounting.pendingTotal ?? data.fileAccounting.pendingFullNonCoreFiles)} · TSV ล็อก ${num(data.fileAccounting.indexedKnownLocked)}`,
-                  `Mounted ${num(data.fileAccounting.discoveredUniqueFiles)} = Extracted ${num(data.fileAccounting.mountedExtractedTotal ?? data.fileAccounting.extractedTotal)} + Unsupported ${num(data.fileAccounting.unsupportedTotal ?? 0)} (${num(data.fileAccounting.onDemandPreviewableTotal ?? 0)} viewable) + Failed ${num(data.fileAccounting.failedTotal)} + Pending ${num(data.fileAccounting.pendingTotal ?? data.fileAccounting.pendingFullNonCoreFiles)} · TSV locked ${num(data.fileAccounting.indexedKnownLocked)}`,
+                  `Mount ${num(data.fileAccounting.discoveredUniqueFiles)} = แตก ${num(data.fileAccounting.mountedExtractedTotal ?? data.fileAccounting.extractedTotal)} + Sidecar ${num(data.fileAccounting.sidecarLinkedTotal ?? 0)} + ไม่รองรับ ${num(data.fileAccounting.unsupportedTotal ?? 0)} + พลาด ${num(data.fileAccounting.failedTotal)} + รอ ${num(data.fileAccounting.pendingTotal ?? data.fileAccounting.pendingFullNonCoreFiles)}`,
+                  `Mounted ${num(data.fileAccounting.discoveredUniqueFiles)} = Extracted ${num(data.fileAccounting.mountedExtractedTotal ?? data.fileAccounting.extractedTotal)} + Sidecars ${num(data.fileAccounting.sidecarLinkedTotal ?? 0)} + Unsupported ${num(data.fileAccounting.unsupportedTotal ?? 0)} + Failed ${num(data.fileAccounting.failedTotal)} + Pending ${num(data.fileAccounting.pendingTotal ?? data.fileAccounting.pendingFullNonCoreFiles)}`,
                 )
               : data.hasKnownIndex
                 ? t(`นำเข้าดัชนีแล้ว ${num(data.knownPathsTotal)} ชื่อ (เฉพาะชื่อที่ล็อก)`, `Imported ${num(data.knownPathsTotal)} known locked names`)
@@ -240,6 +240,9 @@ export default function Home() {
               {categories.map(([cat, count]) => (
                 <Badge key={cat} tone="blue">{cat}: {num(count)}</Badge>
               ))}
+              {(data.assetsSidecarLinked ?? 0) > 0 && (
+                <Badge tone="plain">{t('Sidecars (.ubulk)', 'Sidecars (.ubulk)')}: {num(data.assetsSidecarLinked!)}</Badge>
+              )}
               {(data.assetsSkippedUnchanged ?? 0) > 0 && (
                 <Badge tone="plain">{t('ข้ามไฟล์เดิมที่ไม่เปลี่ยน', 'Skipped unchanged')}: {num(data.assetsSkippedUnchanged!)}</Badge>
               )}
@@ -282,7 +285,11 @@ export default function Home() {
           <div className="font-semibold text-neutral-200">{t('เริ่มต้นใช้งานต่อ', 'Explore your game data')}</div>
           <div className="flex flex-wrap gap-2">
             <Button onClick={() => go('library')}>{t('เปิดคลังไฟล์ที่แตกแล้ว', 'Browse extracted library')}</Button>
-            <Button onClick={() => go('locked')}>{t('ค้นหาไฟล์ที่รู้ชื่อ (57,568+)', 'Search known locked paths')}</Button>
+            <Button onClick={() => go('locked')}>
+              {data.knownPathsTotal > 0
+                ? t(`ค้นหาไฟล์ที่รู้ชื่อ (${num(data.knownPathsTotal)})`, `Search known locked paths (${num(data.knownPathsTotal)})`)
+                : t('ค้นหาไฟล์ที่รู้ชื่อ', 'Search known locked paths')}
+            </Button>
             <Button onClick={() => go('models')}>{t('ดูโมเดล 3D', '3D Models')}</Button>
             <Button onClick={() => go('timeline')}>{t('เล่นไทม์ไลน์คัตซีน', 'Cutscene Timelines')}</Button>
             <Button onClick={() => go('tables')}>{t('อ่านตารางและข้อความ', 'Tables & Text')}</Button>
@@ -352,7 +359,7 @@ function MetricCard({ label, value, sub, tone = 'plain', onClick }: {
       className="flex flex-col gap-1 rounded-xl bg-card p-3.5 text-left transition-colors hover:bg-white/[.05]">
       <span className="text-[11px] text-neutral-400">{label}</span>
       <span className={cn('font-mono text-xl font-semibold', tone === 'green' ? 'text-emerald-300' : tone === 'amber' ? 'text-amber-300' : 'text-white')}>{value}</span>
-      <span className="truncate text-[11px] text-neutral-500">{sub}</span>
+      <span className="line-clamp-2 text-[11px] leading-tight text-neutral-500">{sub}</span>
     </button>
   )
 }

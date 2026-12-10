@@ -1,10 +1,14 @@
 import * as THREE from 'three'
-import { get, getBinary, type Binding, type CharacterInfo, type Key, type NiagaraVfxSystemData, type Section, type Sequence } from '@/lib/api'
+import { GeometryCacheMesh } from './geocache'
+import { get, getBinary, send, type Binding, type CharacterInfo, type Key, type NiagaraVfxSystemData, type Section, type Sequence } from '@/lib/api'
 import { Character, loadModel, type ModelFile } from './character'
+import type { MaterialInfo } from './binary'
 import { parseClip, type Clip } from './clip'
-import { tickAnimatedMaterials } from './material'
+import { buildMaterial, tickAnimatedMaterials } from './material'
 import type { TextureStore } from './textures'
+import type { EmitterRuntimeDiagnostics } from '@/ui/VfxDebugPanel'
 import { NiagaraVfxGroup } from './vfx'
+import { levelKey } from './world'
 
 const asNumber = (v: number | boolean) => Number(v)
 
@@ -37,6 +41,24 @@ export function sampleKeys(keys: Key[], time: number) {
 }
 
 type Sampler = (time: number) => number | undefined
+
+/**
+ * When the sequence first shows a possessed actor with a "shown" visibility key; null when it never does. Moving an
+ * actor without a visibility track proves nothing: in Cut020 clouds of an unloaded level are bound that way.
+ */
+function firstShown(actor: { visibility: Section[] }, toRoot: (t: number) => number | null = (t) => t): number | null {
+  let first: number | null = null
+  for (const s of actor.visibility) {
+    for (const keys of Object.values(s.channels ?? {})) {
+      const shownKeys = keys.length === 0 ? [{ t: s.start }] : keys.filter((k) => k.v === true || (typeof k.v === 'number' && k.v >= 0.5))
+      for (const k of shownKeys) {
+        const t = k.t >= s.end ? null : toRoot(Math.max(k.t, s.start))
+        if (t !== null && (first === null || t < first)) first = t
+      }
+    }
+  }
+  return first
+}
 
 /** Channel names ignore case and separators: "Location.X", "translation_x" and "tx" are the same channel. */
 function samplers(section: Section) {
@@ -81,15 +103,37 @@ function applyTransform(channels: Map<string, Sampler>, time: number, object: TH
 // An Unreal camera looks along +X; a three.js camera looks along -Z.
 const cameraTurn = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -Math.PI / 2)
 
-type FloatSampler = { kind: 'fov' | 'focal' | 'other'; sections: Section[] }
+type FloatSampler = { kind: 'fov' | 'focal' | 'other' | LensKey; sections: Section[] }
+/** What a sequence keys on its shot's lights, exposure volume and main-light trigger, in the component's own units. */
+export interface ShotKeys { intensity?: number; color?: [number, number, number]; bias?: number; main?: number }
+const lightKeys: Record<string, keyof ShotKeys | undefined> = { intensity: 'intensity', lightcolor: 'color', settingsautoexposurebias: 'bias', overridemainlightparamintensity: 'main' }
+/** The game camera's lens: focus distance (cm), f-stop, focal length and sensor width (mm), foreground blur cap (of view width). */
+const lensKeys = { lensfocus: 'focus', lensaperture: 'fstop', lensfocal: 'focal_mm', lenssensor: 'sensor', lensmaxforeground: 'maxForeground' } as const
+type LensKey = (typeof lensKeys)[keyof typeof lensKeys]
 type Actor = {
   binding: Binding; object: THREE.Group; character: Character | null; charKey: string | null; camera: THREE.PerspectiveCamera | null
   vfxGroup: NiagaraVfxGroup | null; vfxPath: string | null; isCharacterEffect: boolean
   transform: Section[]; animation: Section[]; visibility: Section[]; attach: Section[]; vfx: Section[]; floats: FloatSampler[]
+  geo: GeometryCacheMesh | null; geocache: Section[]
+  /** Niagara user parameters over time (a `Width` float track on the component), by parameter name. */
+  niagaraParams: { name: string; sections: Section[] }[]
+  /** The blueprint's `Status` over time, and the value last applied to the mesh. */
+  states: Section[]; shownState?: number; owner?: Actor
+  /** Material slots switched on or off by event keys (`ShowMaterialSection`): channels `slotN`, 1 shown, 0 hidden. */
+  slots: Section[]
+  /** Camera picture shape by property name (`SensorAspect`, `bConstrainAspectRatio`, ...); `constant` marks the component's own value. */
+  aspect: { name: string; constant: boolean; sections: Section[] }[]
+  keyed: { key: keyof ShotKeys; sections: Section[] }[]
 }
 type ActorSpec = { actor: Actor; key: string; modelPath: string; assemble: boolean; interval: [number, number] }
 type PoolEntry = { all: Character[]; free: Character[] }
-export type Level = { sequence: Sequence; actors: Map<string, Actor>; cuts: Section[]; shots: { section: Section; level: Level | null }[]; group: THREE.Group }
+export type Level = { sequence: Sequence; actors: Map<string, Actor>; cuts: Section[]; shots: { section: Section; level: Level | null }[]; group: THREE.Group; up: Level | null }
+
+/** An attach target is looked up in the sequence itself, then in the sequences above it: a shot's `MoveActor` attaches to the main sequence's anchor actor. */
+function findActor(level: Level, id: string): Actor | undefined {
+  for (let l: Level | null = level; l; l = l.up) { const a = l.actors.get(id); if (a) return a }
+  return undefined
+}
 export type Missing = { path: string; reason: string; status?: string | null; container?: string | null; detail?: string | null }
 
 function createLimiter(limit: number, signal?: AbortSignal) {
@@ -147,6 +191,52 @@ export class SequencePlayer {
   /** The game camera at the last evaluated time. */
   camera: THREE.PerspectiveCamera | null = null
   hidden = new Set<string>()
+  /** Actors placed in levels the environment did not load: the game cannot bind them, so they are not drawn. */
+  levelHidden = new Set<string>()
+  /** Levels (`levelKey`) the story graph has unloaded at the current time: their possessed actors are not drawn. */
+  storyHiddenLevels: ReadonlySet<string> = new Set<string>()
+  /** Level visibility sections of every (sub)sequence, in root time: sublevels shown or hidden while each runs. */
+  readonly levelVisibility: { start: number; end: number; levels: string[]; shown: boolean }[] = []
+  /** Fade sections in root time; `a`, `b` map root time back to the section's own (`local = (t - b) / a`). */
+  readonly fades: { start: number; end: number; keys: Key[]; color: [number, number, number]; a: number; b: number }[] = []
+  /** After each evaluate: `level|actor` → shown, for possessed map actors the player draws no model for. */
+  readonly mapActorShown = new Map<string, boolean>()
+  /**
+   * After each evaluate: `level|actor` of map actors an active shot is driving with its own model. Only then does the
+   * player's copy stand in for the level's; outside those shots the actor stays where the level placed it.
+   */
+  readonly possessedNow = new Set<string>()
+  /** After each evaluate: `level|actor` → object for actors placed in the active shot's own levels (its LGTMap
+   *  lights among them), or null while the shot hides them. */
+  readonly shotActors = new Map<string, THREE.Object3D | null>()
+  /** Keyed light values now, by `level|actor` of the shot's light level. */
+  readonly shotKeys = new Map<string, ShotKeys>()
+
+  /**
+   * Every possessed actor placed in a level, with whether the sequence draws a model for it and the first time it
+   * shows it, or null when it never does (Cut014 possesses 169 AmbientLight02 lights only to keep them hidden).
+   */
+  placedActors(): { id: string; level: string; actor: string; drawn: boolean; firstShown: number | null }[] {
+    const out: { id: string; level: string; actor: string; drawn: boolean; firstShown: number | null }[] = []
+    // `toRoot` turns a level's own time into the root sequence's, or null when that moment never plays.
+    const walk = (lv: Level | null | undefined, toRoot: (t: number) => number | null) => {
+      if (!lv) return
+      for (const a of lv.actors.values()) {
+        const b = a.binding
+        if (b.level && b.actor) out.push({ id: b.id, level: b.level, actor: b.actor, drawn: !!b.model && !b.missing, firstShown: firstShown(a, toRoot) })
+      }
+      for (const { section, level: child } of lv.shots) {
+        if (!child) continue
+        // The inverse of evaluateLevel's child time; a key before the shot's range holds from its start.
+        walk(child, (t) => {
+          const parent = section.start + (t - child.sequence.start - (section.startOffset ?? 0)) / (section.playRate || 1)
+          return parent >= section.end ? null : toRoot(Math.max(parent, section.start))
+        })
+      }
+    }
+    walk(this.root, (t) => t)
+    return out
+  }
   private channels = new WeakMap<Section, Map<string, Sampler>>()
   private firstChannel = new WeakMap<Section, { key: string; sample: Sampler } | null>()
   private clips = new Map<string, Promise<Clip | null>>()
@@ -157,6 +247,7 @@ export class SequencePlayer {
   private charPool = new Map<string, PoolEntry>()
   private attachedLevels = new WeakSet<Level>()
   private showingPreviewPool = false
+  private vfxLoading = new WeakSet<Actor>()
   private textures: TextureStore
   private signal: AbortSignal
 
@@ -174,9 +265,9 @@ export class SequencePlayer {
     const clipPaths = new Set<string>()
     const shotJobs: Promise<void>[] = []
 
-    const walk = (seq: Sequence, parent: THREE.Group, open: Set<string>, range: [number, number], scaleA: number, offsetB: number): Level => {
+    const walk = (seq: Sequence, parent: THREE.Group, up: Level | null, open: Set<string>, range: [number, number], scaleA: number, offsetB: number): Level => {
       for (const m of seq.missing ?? []) this.miss(m.path, m.reason, m.status, m.container, m.detail)
-      const level: Level = { sequence: seq, actors: new Map(), cuts: [], shots: [], group: new THREE.Group() }
+      const level: Level = { sequence: seq, actors: new Map(), cuts: [], shots: [], group: new THREE.Group(), up }
       parent.add(level.group)
       for (const binding of seq.bindings) {
         const actor: Actor = {
@@ -194,6 +285,13 @@ export class SequencePlayer {
           attach: [],
           vfx: [],
           floats: [],
+          geo: null,
+          geocache: [],
+          niagaraParams: [],
+          states: [],
+          slots: [],
+          aspect: [],
+          keyed: [],
         }
         level.actors.set(binding.id, actor)
         level.group.add(actor.object)
@@ -201,19 +299,34 @@ export class SequencePlayer {
           actor.camera = new THREE.PerspectiveCamera(40, 16 / 9, 0.02, 5000)
           actor.camera.quaternion.copy(cameraTurn)
           actor.object.add(actor.camera)
-        } else if (binding.kind === 'vfx') {
-          // Loaded lazily in the asset pass below
+        } else if (binding.kind === 'vfx' || binding.kind === 'geocache') {
+          // Loaded in the asset pass below
         } else if (binding.model && !binding.model.toLowerCase().endsWith('.umap')) {
           const assemble = binding.assemble !== false
-          specs.push({ actor, key: `${assemble ? 'a' : 'r'}:${binding.model}`, modelPath: binding.model, assemble, interval: range })
+          const mats = binding.materials?.some(Boolean) ? `|${binding.materials.join(',')}` : ''
+          specs.push({ actor, key: `${assemble ? 'a' : 'r'}:${binding.model}${mats}`, modelPath: binding.model, assemble, interval: range })
         } else if (binding.missing) {
-          this.miss(typeof binding.missing === 'string' ? binding.missing : binding.name, 'notFound')
+          const what = typeof binding.missing === 'string' ? binding.missing : binding.name
+          // "Map:PersistentLevel.Actor" = the map loaded but holds no actor by that name (often stripped at cook);
+          // a bare package name = the map itself could not be found.
+          this.miss(what, what.includes(':') ? 'actorNotInMap' : 'notFound')
         }
       }
       for (const t of seq.tracks) {
         const actor = t.binding ? level.actors.get(t.binding) : undefined
         if (t.type === 'cameraCut') level.cuts.push(...t.sections)
-        else if (t.type === 'shot') {
+        else if (t.type === 'levelVisibility') {
+          for (const s of t.sections) {
+            const start = Math.max(range[0], scaleA * s.start + offsetB), end = Math.min(range[1], scaleA * s.end + offsetB)
+            if (end > start && s.levels?.length) this.levelVisibility.push({ start, end, levels: s.levels.map(levelKey), shown: s.shown !== false })
+          }
+        } else if (t.type === 'fade') {
+          for (const s of t.sections) {
+            const start = Math.max(range[0], scaleA * s.start + offsetB), end = Math.min(range[1], scaleA * s.end + offsetB)
+            const ch = s.channels
+            if (end > start && ch?.value?.length) this.fades.push({ start, end, keys: ch.value, color: [Number(ch.r?.[0]?.v ?? 0), Number(ch.g?.[0]?.v ?? 0), Number(ch.b?.[0]?.v ?? 0)], a: scaleA, b: offsetB })
+          }
+        } else if (t.type === 'shot') {
           for (const section of t.sections) {
             const shot: Level['shots'][number] = { section, level: null }
             level.shots.push(shot)
@@ -227,31 +340,66 @@ export class SequencePlayer {
                   const childSeq = await get<Sequence>('sequence', { path: section.sequence }, this.signal)
                   const childA = scaleA / rate
                   const childB = scaleA * (section.start - (childSeq.start + (section.startOffset ?? 0)) / rate) + offsetB
-                  shot.level = walk(childSeq, level.group, new Set([...open, section.sequence!]), [cs, ce], childA, childB)
+                  shot.level = walk(childSeq, level.group, level, new Set([...open, section.sequence!]), [cs, ce], childA, childB)
                 } catch (error) {
                   if (!this.signal.aborted) this.miss(section.sequence!, error instanceof Error ? error.message : 'notFound')
                 }
               }).finally(tick))
             }
           }
-        } else if (actor && (t.type === 'transform' || t.type === 'animation' || t.type === 'visibility' || t.type === 'attach' || t.type === 'vfx')) {
+        } else if (actor && (t.type === 'transform' || t.type === 'animation' || t.type === 'visibility' || t.type === 'attach' || t.type === 'vfx' || t.type === 'geocache')) {
           actor[t.type].push(...t.sections)
           if (t.type === 'vfx' && !actor.vfxPath) {
             const firstVfx = t.sections.find((s) => s.vfx)?.vfx
             if (firstVfx) actor.vfxPath = firstVfx
           }
         }
-        else if (actor && t.type === 'float') {
+        else if (actor && t.type === 'state') actor.states.push(...t.sections)
+        else if (actor && t.type === 'slots') actor.slots.push(...t.sections)
+        else if (actor && t.type === 'aspect') actor.aspect.push({ name: t.name, constant: t.rawType === 'LevelCamera', sections: t.sections })
+        else if (actor && t.type === 'niagara') actor.niagaraParams.push({ name: t.name, sections: t.sections })
+        else if (actor && t.type === 'color') {
+          if (/lightcolor$/i.test(t.name)) actor.keyed.push({ key: 'color', sections: t.sections })
+        } else if (actor && t.type === 'float') {
           const name = t.name.toLowerCase().replace(/[^a-z]/g, '')
-          const kind = name.includes('fieldofview') || name === 'fov' ? 'fov' : name.includes('focallength') ? 'focal' : 'other'
+          const light = lightKeys[name]
+          if (light) actor.keyed.push({ key: light, sections: t.sections })
+          const kind: FloatSampler['kind'] = (lensKeys as Record<string, LensKey | undefined>)[name] ?? (name.includes('fieldofview') || name === 'fov' ? 'fov' : name.includes('focallength') ? 'focal' : 'other')
           if (kind !== 'other') actor.floats.push({ kind, sections: t.sections })
         }
         if (t.type === 'animation') for (const s of t.sections) if (s.anim) clipPaths.add(s.anim)
       }
+      // A geometry cache's playback track may be on its component's binding; the actor draws it.
+      for (const actor of level.actors.values()) {
+        const parentActor = actor.geocache.length && actor.binding.parent ? level.actors.get(actor.binding.parent) : undefined
+        if (parentActor?.binding.kind === 'geocache') parentActor.geocache.push(...actor.geocache)
+      }
+      // A component's states follow its actor's `Status` track.
+      for (const actor of level.actors.values()) if (actor.binding.hidden && actor.binding.parent) actor.owner = level.actors.get(actor.binding.parent)
+      // A light's keys are on its component's binding; the actor says which light it is.
+      for (const actor of level.actors.values()) if (actor.keyed.length && actor.binding.parent) actor.owner ??= level.actors.get(actor.binding.parent)
+      // Picture-shape keys sit on the CameraComponent binding; the camera actor holds the component's own values.
+      for (const actor of level.actors.values()) {
+        const up = actor.binding.parent ? level.actors.get(actor.binding.parent) : undefined
+        if (up && up !== actor && actor.aspect.some((x) => !x.constant)) up.aspect.push(...actor.aspect.filter((x) => !x.constant))
+      }
+      // Deduplicate child NiagaraComponent* bindings that mirror their parent VFX actor
+      for (const actor of level.actors.values()) {
+        if (!actor.vfxPath || !actor.binding.parent) continue
+        const parentActor = level.actors.get(actor.binding.parent)
+        if (parentActor?.vfxPath && parentActor.vfxPath.toLowerCase() === actor.vfxPath.toLowerCase()) {
+          if (actor.vfx.length) parentActor.vfx.push(...actor.vfx)
+          // The component's parameter tracks drive the effect its actor plays.
+          if (actor.niagaraParams.length) parentActor.niagaraParams.push(...actor.niagaraParams)
+          if (!parentActor.visibility.length && actor.visibility.length) parentActor.visibility.push(...actor.visibility)
+          if (!parentActor.attach.length && actor.attach.length) parentActor.attach.push(...actor.attach)
+          actor.vfxPath = null
+        }
+      }
       return level
     }
 
-    this.root = walk(sequence, this.group, new Set([sequence.path]), [-Infinity, Infinity], 1, 0)
+    this.root = walk(sequence, this.group, null, new Set([sequence.path]), [-Infinity, Infinity], 1, 0)
     for (let i = 0; i < shotJobs.length; i++) await shotJobs[i]
     this.signal.throwIfAborted()
 
@@ -264,7 +412,50 @@ export class SequencePlayer {
     total += byKey.size + clipPaths.size
     progress(done, Math.max(total, 1))
 
+    // Every effect is built before Play: a shot can be shorter than one effect takes to fetch and build
+    // (Cut020's Shot028a lasts 0.76 s), and an effect still loading when its shot ends was never seen.
+    const vfxActors: Actor[] = []
+    const collect = (lv: Level | null) => {
+      if (!lv) return
+      for (const a of lv.actors.values()) if (a.vfxPath) vfxActors.push(a)
+      for (const s of lv.shots) collect(s.level)
+    }
+    collect(this.root)
+    total += vfxActors.length
+    const geoActors: Actor[] = []
+    const collectGeo = (lv: Level | null) => {
+      if (!lv) return
+      for (const a of lv.actors.values()) if (a.binding.kind === 'geocache' && a.binding.model) geoActors.push(a)
+      for (const s of lv.shots) collectGeo(s.level)
+    }
+    collectGeo(this.root)
+    total += geoActors.length
+
     const jobs: Promise<unknown>[] = []
+    for (const actor of vfxActors) jobs.push(assetRun(async () => {
+      if (actor.vfxGroup || this.vfxLoading.has(actor)) return
+      this.vfxLoading.add(actor)
+      try {
+        const vfx = await NiagaraVfxGroup.load(actor.vfxPath!, this.textures, this.signal).catch(() => null)
+        if (!vfx) return
+        if (this.signal.aborted) { vfx.dispose(); return }
+        vfx.group.visible = false
+        actor.vfxGroup = vfx
+        actor.isCharacterEffect ||= vfx.isCharacterEffect
+      } finally {
+        this.vfxLoading.delete(actor)
+      }
+    }).finally(tick))
+    for (const actor of geoActors) jobs.push(assetRun(async () => {
+      try {
+        const geo = await GeometryCacheMesh.load(actor.binding.model!, await this.geometryMaterial(actor.binding.materials?.[0]), this.signal)
+        if (this.signal.aborted) { geo.dispose(); return }
+        actor.geo = geo
+        actor.object.add(geo.mesh)
+      } catch (error) {
+        if (!this.signal.aborted) this.miss(actor.binding.model!, error instanceof Error ? error.message : 'notFound')
+      }
+    }).finally(tick))
     for (const path of clipPaths) jobs.push(assetRun(() => this.loadClip(path)).finally(tick))
     for (const [key, group] of byKey) {
       const { modelPath, assemble } = group[0]
@@ -290,34 +481,46 @@ export class SequencePlayer {
           if (fatal && !this.signal.aborted) this.miss(modelPath, fatal instanceof Error ? fatal.message : 'notFound')
           return
         }
+        const overrides = group[0].actor.binding.materials
+        if (overrides?.some(Boolean)) await this.applyOverrides(pool, overrides)
         this.charPool.set(key, { all: pool, free: [...pool] })
         for (const s of group) s.actor.charKey = key
-      }).finally(tick))
-    }
-    const vfxActors: Actor[] = []
-    const collectVfx = (lv: Level) => {
-      for (const a of lv.actors.values()) if (a.vfxPath) vfxActors.push(a)
-      for (const s of lv.shots) if (s.level) collectVfx(s.level)
-    }
-    collectVfx(this.root)
-    for (const a of vfxActors) {
-      jobs.push(assetRun(async () => {
-        try {
-          const vfx = await NiagaraVfxGroup.load(a.vfxPath!, this.textures, this.signal)
-          if (vfx) {
-            a.vfxGroup = vfx
-            a.isCharacterEffect ||= vfx.isCharacterEffect
-            a.object.add(vfx.group)
-          }
-        } catch {
-          // Optional VFX failure must not block sequence playback
-        }
       }).finally(tick))
     }
     await Promise.all(jobs)
     this.files.clear()
     this.characterInfos.clear()
     this.signal.throwIfAborted()
+  }
+
+  private async geometryMaterial(path: string | null | undefined): Promise<THREE.Material> {
+    if (path) {
+      const infos = await send<Record<string, MaterialInfo>>('POST', 'world/materials', { paths: [path] }).catch(() => ({}) as Record<string, MaterialInfo>)
+      if (infos[path]) return buildMaterial(infos[path], this.textures)
+      this.miss(path, 'notFound')
+    }
+    return new THREE.MeshStandardMaterial({ color: 0x808080, roughness: 0.6 })
+  }
+
+  /** A component's OverrideMaterials replace the mesh's own per slot (light cards are basic Planes set this way). */
+  private async applyOverrides(pool: Character[], overrides: (string | null)[]) {
+    const wanted = overrides.filter((m): m is string => !!m)
+    let infos: Record<string, MaterialInfo> = {}
+    try { infos = await send<Record<string, MaterialInfo>>('POST', 'world/materials', { paths: wanted }) } catch { return }
+    const built = new Map<number, THREE.Material>()
+    for (let i = 0; i < overrides.length; i++) {
+      const info = overrides[i] ? infos[overrides[i]!] : undefined
+      if (info) built.set(i, await buildMaterial(info, this.textures))
+      else if (overrides[i]) this.miss(overrides[i]!, 'notFound')
+    }
+    if (!built.size) return
+    for (const ch of pool) ch.group.traverse((o) => {
+      const mesh = o as THREE.Mesh
+      if (!mesh.isMesh) return
+      const list = Array.isArray(mesh.material) ? [...mesh.material] : [mesh.material]
+      for (const [slot, mat] of built) if (slot < list.length) list[slot] = mat
+      mesh.material = list.length === 1 ? list[0] : list
+    })
   }
 
   private miss(path: string, reason: string, status?: string | null, container?: string | null, detail?: string | null) {
@@ -392,17 +595,19 @@ export class SequencePlayer {
   vfxFilter = { show: true, character: true, environment: true, particles: true }
   private activeCameraRef?: THREE.Camera
 
-  activeVfx(): { data: NiagaraVfxSystemData; attachSocket?: string | null; visible: boolean; isCharacter: boolean }[] {
-    const out: { data: NiagaraVfxSystemData; attachSocket?: string | null; visible: boolean; isCharacter: boolean }[] = []
+  activeVfx(): { data: NiagaraVfxSystemData; attachSocket?: string | null; visible: boolean; isCharacter: boolean; runtimeStats?: EmitterRuntimeDiagnostics[] }[] {
+    const out: { data: NiagaraVfxSystemData; attachSocket?: string | null; visible: boolean; isCharacter: boolean; runtimeStats?: EmitterRuntimeDiagnostics[] }[] = []
     const walk = (lv: Level | undefined) => {
       if (!lv) return
       for (const a of lv.actors.values()) {
-        if (a.vfxGroup) {
+        // Preloaded effects of shots not playing now are detached; only those in the scene count.
+        if (a.vfxGroup?.group.parent) {
           out.push({
             data: a.vfxGroup.data,
             attachSocket: a.vfxGroup.attachSocket,
             visible: a.vfxGroup.group.visible,
             isCharacter: a.isCharacterEffect,
+            runtimeStats: a.vfxGroup.getDiagnostics(),
           })
         }
       }
@@ -410,6 +615,25 @@ export class SequencePlayer {
     }
     walk(this.root)
     return out
+  }
+
+  /**
+   * `levelKey` → shown for every level a level visibility section names: what a running section sets (the later one
+   * wins), else `base` (the story graph's state) or the opposite of what its sections set: Unreal restores a level
+   * when its section ends, and the shot sublevels (`…_ANIMap`, `_LGTMap`, `_FXMap`) are only shown while their shot runs.
+   */
+  levelVisibilityAt(time: number, base?: ReadonlyMap<string, boolean> | null): Map<string, boolean> {
+    const out = new Map<string, boolean>()
+    for (const s of this.levelVisibility) for (const key of s.levels) if (!out.has(key)) out.set(key, base?.get(key) ?? !s.shown)
+    for (const s of [...this.levelVisibility].sort((a, b) => a.start - b.start))
+      if (time >= s.start && time < s.end) for (const key of s.levels) out.set(key, s.shown)
+    return out
+  }
+
+  /** The screen fade at `time` (amount 0-1 and linear colour), or null when no fade section runs. */
+  fadeAt(time: number): { amount: number; color: [number, number, number] } | null {
+    const f = this.fades.find((s) => time >= s.start && time < s.end)
+    return f ? { amount: Math.min(1, Math.max(0, sampleKeys(f.keys, (time - f.b) / f.a) ?? 0)), color: f.color } : null
   }
 
   evaluate(time: number, camera?: THREE.Camera) {
@@ -420,6 +644,10 @@ export class SequencePlayer {
       for (const pool of this.charPool.values()) pool.all[0]?.group.removeFromParent()
     }
     this.camera = null
+    this.mapActorShown.clear()
+    this.possessedNow.clear()
+    this.shotActors.clear()
+    this.shotKeys.clear()
     this.releaseInactive(this.root, time, true)
     this.evaluateLevel(this.root, time)
   }
@@ -429,7 +657,8 @@ export class SequencePlayer {
     const channel = visible ? this.firstSampler(visible) : null
     const value = channel ? channel.sample(time) ?? 1 : 1
     // A channel named "hidden" is inverted.
-    return !this.hidden.has(actor.binding.id) && (channel?.key.includes('hidden') ? value < 0.5 : value >= 0.5)
+    return !this.hidden.has(actor.binding.id) && !this.levelHidden.has(actor.binding.id)
+      && !(actor.binding.level && this.storyHiddenLevels.size && this.storyHiddenLevels.has(levelKey(actor.binding.level))) && (channel?.key.includes('hidden') ? value < 0.5 : value >= 0.5)
   }
 
   private releaseCharacter(actor: Actor) {
@@ -448,6 +677,11 @@ export class SequencePlayer {
       level.group.visible = false
       for (const a of level.actors.values()) {
         if (a.character) this.releaseCharacter(a)
+        // Kept for the next time the shot plays (setTime rebuilds its state from the shot time); disposed with the player.
+        if (a.vfxGroup) {
+          a.vfxGroup.group.visible = false
+          a.vfxGroup.group.removeFromParent()
+        }
         if (a.object.parent) a.object.removeFromParent()
       }
       for (const s of level.shots) if (s.level) this.releaseInactive(s.level, 0, false)
@@ -462,10 +696,31 @@ export class SequencePlayer {
     }
   }
 
+  private sampleKeys(actor: Actor, time: number) {
+    const b = (actor.owner ?? actor).binding
+    if (!b.level || !b.actor || !/\/SeqRes\//i.test(b.level)) return
+    const key = `${levelKey(b.level)}|${b.actor.toLowerCase()}`
+    const values = this.shotKeys.get(key) ?? {}
+    for (const track of actor.keyed) {
+      const section = at(track.sections, time) ?? lastEnded(track.sections, time) ?? track.sections[0]
+      if (!section) continue
+      if (track.key === 'color') {
+        const c = this.read(section), r = c.get('r'), g = c.get('g'), bl = c.get('b')
+        const red = r?.(time), green = g?.(time), blue = bl?.(time)
+        if (red !== undefined && green !== undefined && blue !== undefined) values.color = [red, green, blue]
+      } else {
+        const v = this.firstSampler(section)?.sample(time)
+        if (v !== undefined) values[track.key] = v
+      }
+    }
+    this.shotKeys.set(key, values)
+  }
+
   private evaluateLevel(level: Level, time: number) {
     this.attachedLevels.add(level)
     level.group.visible = true
     for (const actor of level.actors.values()) this.evaluateActor(actor, level, time)
+    for (const actor of level.actors.values()) if (actor.keyed.length) this.sampleKeys(actor, time)
     const cut = at(level.cuts, time)
     if (cut?.binding) this.camera = level.actors.get(cut.binding)?.camera ?? this.camera
     for (const { section, level: child } of level.shots) {
@@ -478,35 +733,117 @@ export class SequencePlayer {
     }
   }
 
+  /** Characters whose parts a state has hidden; they are pooled, so the next user shows them again. */
+  private readonly stated = new WeakSet<Character>()
+
+  /** Hides what the blueprint hides in the actor's `Status` now, such as a weapon that is put away. */
+  private applyState(actor: Actor, character: Character, time: number) {
+    const { hidden, state, model } = actor.binding
+    if (!hidden && !actor.slots.length && !this.stated.has(character)) return
+    const sections = actor.states.length ? actor.states : actor.owner?.states ?? []
+    const section = at(sections, time) ?? lastEnded(sections, time)
+    const value = Math.round((section && this.firstSampler(section)?.sample(time)) ?? state ?? 0)
+    // -1 is the blueprint's `else` branch.
+    const off = new Set(hidden?.[String(value)] ?? hidden?.['-1'] ?? [])
+    // Event keys that switch single slots act from their first key on, over the state's choice.
+    for (const s of actor.slots) {
+      for (const [name, keys] of Object.entries(s.channels ?? {})) {
+        if (!keys.length || time < keys[0].t) continue
+        const index = Number(name.slice(4)), shown = (sampleKeys(keys, time) ?? 1) >= 0.5
+        if (shown) off.delete(index)
+        else off.add(index)
+      }
+    }
+    const part = character.parts.find((p) => p.path === model) ?? character.parts[0]
+    for (const slot of part.slots) {
+      const material = part.materials[slot.index]
+      material.visible = !off.has(slot.index)
+      const through = material.userData.seeThrough as THREE.Material | undefined
+      if (through) through.visible = material.visible
+    }
+    this.stated.add(character)
+  }
+
+  /** Hands the component's parameter tracks to the effect's simulation; `offset` turns the effect's time into the sequence's. */
+  private driveNiagaraParams(actor: Actor, offset: number) {
+    const vm = actor.vfxGroup?.vm
+    if (!vm || !actor.niagaraParams.length) return
+    for (const { name, sections } of actor.niagaraParams) {
+      const value = (t: number) => {
+        const section = at(sections, t) ?? lastEnded(sections, t) ?? sections[0]
+        return [section ? this.firstSampler(section)?.sample(t) ?? 0 : 0]
+      }
+      const read = (local: number) => value(local + offset)
+      vm.userAnim.set(name, read)
+      vm.userAnim.set(`User.${name}`, read)
+    }
+  }
+
   private evaluateActor(actor: Actor, level: Level, time: number) {
     const { object, camera } = actor
     const isVisible = this.isActorVisible(actor, time)
     object.visible = isVisible
+    const b = actor.binding
+    if (b.level && b.actor && !/\/SeqRes\//i.test(b.level)) {
+      const key = `${levelKey(b.level)}|${b.actor.toLowerCase()}`
+      if (!b.model || b.missing) this.mapActorShown.set(key, (this.mapActorShown.get(key) ?? true) && isVisible)
+      else this.possessedNow.add(key)
+    }
     if (!isVisible && !camera) {
+      if (b.level && b.actor && /\/SeqRes\//i.test(b.level)) this.shotActors.set(`${levelKey(b.level)}|${b.actor.toLowerCase()}`, null)
       if (object.parent) object.removeFromParent()
       return
     }
     const attach = at(actor.attach, time)
-    const attachTarget = attach?.binding ? level.actors.get(attach.binding) : undefined
-    const parent = attachTarget?.object || level.group
+    const attachTarget = attach?.binding ? findActor(level, attach.binding) : undefined
+    const parentTarget = attachTarget ?? (actor.binding.parent ? level.actors.get(actor.binding.parent) : undefined)
+    const parent = parentTarget?.object || level.group
     if (object.parent !== parent && parent !== object) parent.add(object)
     // Sections keep their last value after they end, like Unreal's "keep state".
     const transform = at(actor.transform, time) ?? lastEnded(actor.transform, time) ?? actor.transform[0]
     if (transform) applyTransform(this.read(transform), time, object)
-    if (actor.vfxGroup) {
+    if (b.level && b.actor && /\/SeqRes\//i.test(b.level)) this.shotActors.set(`${levelKey(b.level)}|${b.actor.toLowerCase()}`, object)
+    if (actor.geo) {
+      // Without a playback section the cache runs from its shot's start, as the component plays by itself.
+      const play = at(actor.geocache, time) ?? lastEnded(actor.geocache, time)
+      actor.geo.setTime(play ? (time - play.start) * (play.playRate || 1) + (play.startOffset ?? 0) : time - level.sequence.start)
+    }
+    if (actor.vfxPath) {
       const vfxSec = actor.vfx.length ? at(actor.vfx, time) : null
       const spawnActive = actor.vfx.length === 0 || !!vfxSec
       const isChar = actor.isCharacterEffect || !!attachTarget?.character || !!actor.binding.parent
       const filterOk = this.vfxFilter.show && this.vfxFilter.particles && (isChar ? this.vfxFilter.character : this.vfxFilter.environment)
       const vfxVisible = isVisible && spawnActive && filterOk
-      actor.vfxGroup.group.visible = vfxVisible
-      if (vfxVisible) {
-        actor.vfxGroup.attachSocket = attach?.socket ?? null
-        if (attachTarget?.character && attach?.socket) {
-          actor.vfxGroup.syncAttachment(attachTarget.character)
+      if (vfxVisible && !actor.vfxGroup && !this.vfxLoading.has(actor)) {
+        this.vfxLoading.add(actor)
+        void NiagaraVfxGroup.load(actor.vfxPath, this.textures, this.signal)
+          .then((vfx) => {
+            if (!vfx || this.signal.aborted) {
+              vfx?.dispose()
+              return
+            }
+            actor.vfxGroup = vfx
+            actor.isCharacterEffect ||= vfx.isCharacterEffect
+            actor.object.add(vfx.group)
+            const localT = vfxSec ? Math.max(0, time - vfxSec.start + (vfxSec.startOffset ?? 0)) : time
+            this.driveNiagaraParams(actor, time - localT)
+            vfx.setTime(localT, this.activeCameraRef)
+          })
+          .catch(() => {})
+          .finally(() => this.vfxLoading.delete(actor))
+      }
+      if (actor.vfxGroup) {
+        if (vfxVisible && actor.vfxGroup.group.parent !== actor.object) actor.object.add(actor.vfxGroup.group)
+        actor.vfxGroup.group.visible = vfxVisible
+        if (vfxVisible) {
+          actor.vfxGroup.attachSocket = attach?.socket ?? null
+          if (attachTarget?.character && attach?.socket) {
+            actor.vfxGroup.syncAttachment(attachTarget.character)
+          }
+          const localT = vfxSec ? Math.max(0, time - vfxSec.start + (vfxSec.startOffset ?? 0)) : time
+          this.driveNiagaraParams(actor, time - localT)
+          actor.vfxGroup.setTime(localT, this.activeCameraRef)
         }
-        const localT = vfxSec ? Math.max(0, time - vfxSec.start + (vfxSec.startOffset ?? 0)) : time
-        actor.vfxGroup.setTime(localT, this.activeCameraRef)
       }
     }
     if (actor.charKey && isVisible) {
@@ -519,6 +856,7 @@ export class SequencePlayer {
         }
       }
       if (actor.character) {
+        this.applyState(actor, actor.character, time)
         const section = at(actor.animation, time) ?? lastEnded(actor.animation, time)
         const clip = section?.anim ? this.ready.get(section.anim) : undefined
         if (section && clip && clip.duration > 0) {
@@ -530,15 +868,35 @@ export class SequencePlayer {
       }
     }
     if (camera) {
+      // A keyed value wins while its section runs; otherwise the component's own.
+      const shape = (name: string) => {
+        for (const constant of [false, true])
+          for (const a of actor.aspect) {
+            if (a.name !== name || a.constant !== constant) continue
+            const section = at(a.sections, time) ?? (constant ? a.sections[0] : undefined)
+            const v = section && this.firstSampler(section)?.sample(time)
+            if (v !== undefined) return v
+          }
+        return undefined
+      }
+      const sensor = shape('SensorAspect') ?? 16 / 9
+      const constrain = (shape('bConstrainAspectRatio') ?? 0) >= 0.5
+      // EAspectRatioAxisConstraint: 0 keep vertical FOV, 1 keep horizontal (the default), 2 keep the major axis.
+      const axis = (shape('bOverrideAspectRatioAxisConstraint') ?? 0) >= 0.5 ? Math.round(shape('AspectRatioAxisConstraint') ?? 1) : 1
+      // The aspect the horizontal FOV is spread over: with a letterbox the picture is the sensor's shape inside the canvas.
+      const spread = constrain ? Math.min(camera.aspect, sensor) : axis === 0 || (axis === 2 && camera.aspect < 1) ? sensor : camera.aspect
+      camera.userData.letterbox = constrain ? sensor : null
       let fovChanged = false
+      const lens: Partial<Record<LensKey, number>> = {}
       for (const track of actor.floats) {
         const section = at(track.sections, time) ?? track.sections[0]
         const v = section && this.firstSampler(section)?.sample(time)
         if (v === undefined) continue
+        if (track.kind !== 'fov' && track.kind !== 'focal' && track.kind !== 'other') { lens[track.kind] = v; continue }
         // Unreal's field of view is horizontal; focal lengths assume its default 24.89 mm wide sensor.
         const horizontal = track.kind === 'fov' ? v : (2 * Math.atan(24.89 / (2 * v))) / degrees
         if (horizontal) {
-          const nextFov = (2 * Math.atan(Math.tan((horizontal * degrees) / 2) / camera.aspect)) / degrees
+          const nextFov = (2 * Math.atan(Math.tan((horizontal * degrees) / 2) / spread)) / degrees
           if (Math.abs(nextFov - camera.fov) > 1e-4) {
             camera.fov = nextFov
             fovChanged = true
@@ -546,6 +904,8 @@ export class SequencePlayer {
         }
       }
       if (fovChanged) camera.updateProjectionMatrix()
+      // Read by the viewport for depth of field.
+      camera.userData.lens = lens.focus && lens.fstop && lens.focal_mm && lens.sensor ? lens : null
     }
   }
 
@@ -595,7 +955,7 @@ export class SequencePlayer {
     this.releaseAll()
     const disposeVfx = (lv?: Level) => {
       if (!lv) return
-      for (const a of lv.actors.values()) a.vfxGroup?.dispose()
+      for (const a of lv.actors.values()) { a.vfxGroup?.dispose(); a.geo?.dispose() }
       for (const s of lv.shots) disposeVfx(s.level ?? undefined)
     }
     disposeVfx(this.root)

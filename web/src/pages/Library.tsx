@@ -24,6 +24,7 @@ export default function Library({ params }: Partial<PageProps> = {}) {
   const [className, setClassName] = useState('')
   const [status, setStatus] = useState('')
   const [selected, setSelected] = useState<ExtractedAssetRecord | null>(null)
+  const [detailMode, setDetailMode] = useState<'output' | 'inspect'>('output')
   const [selectedUnsup, setSelectedUnsup] = useState<UnsupportedExtractionItem | null>(null)
   const [selectedFailed, setSelectedFailed] = useState<FailedExtractionItem | null>(null)
   const [inspectOverride, setInspectOverride] = useState<string | null>(null)
@@ -128,6 +129,9 @@ export default function Library({ params }: Partial<PageProps> = {}) {
   const openViewer = (item: ExtractedAssetRecord) => {
     const p = item.sourcePath
     if (item.outputPath.endsWith('.seq.json')) go('timeline', { path: p })
+    else if (item.category === 'Animations' || item.outputPath.endsWith('.anim.json')) go('models', { anim: p })
+    else if (item.category === 'Worlds' || p.endsWith('.umap')) go('world', { path: p })
+    else if (item.format === 'ttf' || item.format === 'otf') setDetailMode('inspect')
     else if (item.format === 'json' && p.endsWith('.data')) go('tables', { path: p })
     else if (item.format === 'proto' || p.endsWith('.proto')) go('protocol', { path: p })
     else if (item.format === 'wav') go('audio', { path: p })
@@ -169,13 +173,13 @@ export default function Library({ params }: Partial<PageProps> = {}) {
                 <option value="">{t('ทุกหมวด', 'All categories')}</option>
                 {(meta.data?.categories?.length
                   ? meta.data.categories.map((c) => c.name)
-                  : ['Textures', 'Models', 'Audio', 'Video', 'Tables', 'Cutscenes', 'Localization', 'Protocol', 'Text', 'Other']).map((c) => <option key={c} value={c}>{c}</option>)}
+                  : ['Textures', 'Models', 'Animations', 'Materials', 'Curves', 'VFX', 'Physics', 'Worlds', 'Audio', 'Video', 'Tables', 'Cutscenes', 'Scripts', 'Fonts', 'Blueprints', 'Localization', 'Protocol', 'Shaders', 'EngineAsset', 'Text', 'Other']).map((c) => <option key={c} value={c}>{c}</option>)}
               </Select>
               <Select className="!h-8" value={format} onChange={(e) => setFormat(e.target.value)} aria-label={t('รูปแบบ', 'Format')}>
                 <option value="">{t('ทุกรูปแบบ', 'All formats')}</option>
                 {(meta.data?.formats?.length
                   ? meta.data.formats.map((f) => f.name)
-                  : ['json', 'proto', 'png', 'svg', 'glb', 'wav', 'webm', 'text']).map((f) => <option key={f} value={f}>{f}</option>)}
+                  : ['json', 'proto', 'png', 'svg', 'glb', 'wav', 'webm', 'ttf', 'otf', 'text']).map((f) => <option key={f} value={f}>{f}</option>)}
               </Select>
               <Select className="!h-8" value={status} onChange={(e) => setStatus(e.target.value)} aria-label={t('สถานะ', 'Status')}>
                 <option value="">{t('ทุกสถานะ', 'All verification')}</option>
@@ -191,70 +195,95 @@ export default function Library({ params }: Partial<PageProps> = {}) {
                 <Button variant="primary" onClick={() => go('home')}>{t('ไปหน้าหลัก', 'Go to Home')}</Button>
               </Panel>
             ) : (
-              <Grid columns={columns} data={extracted} onSelect={(i) => setSelected(extracted.row(i) ?? null)} isSelected={(r) => r.outputPath === selected?.outputPath} />
+              <Grid columns={columns} data={extracted} onSelect={(i) => { setSelected(extracted.row(i) ?? null); setInspectOverride(null) }} isSelected={(r) => r.outputPath === selected?.outputPath} />
             )}
           </div>
 
           {selected && (
-            <Panel className="w-88 shrink-0 !gap-3">
-              <div className="font-semibold break-all">{baseName(selected.outputPath)}</div>
-              <div className="flex flex-wrap gap-1.5">
-                <Badge tone={selected.status === 'EXTRACTED_VERIFIED' ? 'green' : 'amber'}>{selected.status}</Badge>
-                <Badge tone="blue">{selected.format}</Badge>
-                <Badge>{bytes(selected.sizeBytes)}</Badge>
+            <div className="flex shrink-0 flex-col gap-1.5">
+              <div className="flex items-center justify-between gap-1.5 rounded-lg bg-card p-1">
+                <Button variant={detailMode === 'output' ? 'primary' : 'ghost'} onClick={() => setDetailMode('output')}>
+                  {t('ไฟล์ผลลัพธ์', 'Output file')}
+                </Button>
+                <Button variant={detailMode === 'inspect' ? 'primary' : 'ghost'} onClick={() => setDetailMode('inspect')}>
+                  {t('ตัววิเคราะห์เชิงลึก', 'Rich inspector')}
+                </Button>
               </div>
-              <div className="text-[11px] text-neutral-300">{selected.verificationReason}</div>
-              {(selected.format === 'png' || selected.format === 'svg') && badImgPath !== selected.outputPath && (
-                <div className="flex h-40 items-center justify-center rounded-lg bg-well bg-[repeating-conic-gradient(#222_0_25%,#181818_0_50%)] bg-size-[16px_16px] p-2">
-                  <img
-                    src={url('library/file', { path: selected.outputPath })}
-                    alt={baseName(selected.outputPath)}
-                    className="max-h-full max-w-full object-contain"
-                    onError={() => setBadImgPath(selected.outputPath)}
+              {detailMode === 'inspect' ? (
+                <div className="flex min-h-0 flex-1 flex-col gap-1.5">
+                  {inspectOverride && inspectOverride !== selected.sourcePath && (
+                    <Button onClick={() => setInspectOverride(null)}>
+                      ← {t('กลับไปไฟล์ที่เลือก', 'Back to selected')}: {baseName(selected.sourcePath)}
+                    </Button>
+                  )}
+                  <AssetInspectorPanel
+                    key={inspectOverride ?? selected.sourcePath}
+                    path={inspectOverride ?? selected.sourcePath}
+                    onNavigateAsset={(nextPath) => setInspectOverride(nextPath)}
                   />
                 </div>
-              )}
-              {selected.format === 'wav' && (
-                <audio controls className="w-full" src={url('library/file', { path: selected.outputPath })} />
-              )}
-              {selected.format === 'webm' && (
-                <video controls className="max-h-48 w-full rounded bg-black" src={url('library/file', { path: selected.outputPath })} />
-              )}
-              {['json', 'proto', 'text'].includes(selected.format) && textPreview?.path === selected.outputPath && (
-                <pre className="max-h-52 overflow-auto rounded-lg bg-well p-2 font-mono text-[10px] leading-relaxed whitespace-pre-wrap text-neutral-200">{textPreview.content}</pre>
-              )}
-              <div className="flex flex-col gap-1 rounded-lg bg-well p-2 text-[11px]">
-                <span className="text-neutral-500">{t('ไฟล์ต้นทางในเกม', 'Source path')}</span>
-                <span className="font-mono break-all text-neutral-300">{selected.sourcePath}</span>
-                {(selected.sourceContainerPath || provenance.data?.containerName) && (
-                  <>
-                    <span className="mt-1 text-neutral-500">{t('คอนเทนเนอร์ / Key Provenance', 'Container / Key provenance')}</span>
-                    <span className="font-mono break-all text-neutral-300">
-                      {provenance.data?.containerName ?? selected.sourceContainerPath}
-                      {provenance.data?.containerType ? ` (${provenance.data.containerType})` : ''}
-                      {provenance.data?.keyGuid ? ` · GUID ${provenance.data.keyGuid}` : ''}
-                    </span>
-                    {provenance.data && (
-                      <span className="text-neutral-400">
-                        {provenance.data.keyOrigin} · {provenance.data.keyStatus} ({provenance.data.keySource})
-                      </span>
+              ) : (
+                <Panel className="w-88 shrink-0 !gap-3 overflow-y-auto">
+                  <div className="font-semibold break-all">{baseName(selected.outputPath)}</div>
+                  <div className="flex flex-wrap gap-1.5">
+                    <Badge tone={selected.status === 'EXTRACTED_VERIFIED' ? 'green' : 'amber'}>{selected.status}</Badge>
+                    <Badge tone="blue">{selected.format}</Badge>
+                    <Badge>{bytes(selected.sizeBytes)}</Badge>
+                  </div>
+                  <div className="text-[11px] text-neutral-300">{selected.verificationReason}</div>
+                  {(selected.format === 'png' || selected.format === 'svg') && badImgPath !== selected.outputPath && (
+                    <div className="flex h-40 items-center justify-center rounded-lg bg-well bg-[repeating-conic-gradient(#222_0_25%,#181818_0_50%)] bg-size-[16px_16px] p-2">
+                      <img
+                        src={url('library/file', { path: selected.outputPath })}
+                        alt={baseName(selected.outputPath)}
+                        className="max-h-full max-w-full object-contain"
+                        onError={() => setBadImgPath(selected.outputPath)}
+                      />
+                    </div>
+                  )}
+                  {selected.format === 'wav' && (
+                    <audio controls className="w-full" src={url('library/file', { path: selected.outputPath })} />
+                  )}
+                  {selected.format === 'webm' && (
+                    <video controls className="max-h-48 w-full rounded bg-black" src={url('library/file', { path: selected.outputPath })} />
+                  )}
+                  {['json', 'proto', 'text'].includes(selected.format) && textPreview?.path === selected.outputPath && (
+                    <pre className="max-h-52 overflow-auto rounded-lg bg-well p-2 font-mono text-[10px] leading-relaxed whitespace-pre-wrap text-neutral-200">{textPreview.content}</pre>
+                  )}
+                  <div className="flex flex-col gap-1 rounded-lg bg-well p-2 text-[11px]">
+                    <span className="text-neutral-500">{t('ไฟล์ต้นทางในเกม', 'Source path')}</span>
+                    <span className="font-mono break-all text-neutral-300">{selected.sourcePath}</span>
+                    {(selected.sourceContainerPath || provenance.data?.containerName) && (
+                      <>
+                        <span className="mt-1 text-neutral-500">{t('คอนเทนเนอร์ / Key Provenance', 'Container / Key provenance')}</span>
+                        <span className="font-mono break-all text-neutral-300">
+                          {provenance.data?.containerName ?? selected.sourceContainerPath}
+                          {provenance.data?.containerType ? ` (${provenance.data.containerType})` : ''}
+                          {provenance.data?.keyGuid ? ` · GUID ${provenance.data.keyGuid}` : ''}
+                        </span>
+                        {provenance.data && (
+                          <span className="text-neutral-400">
+                            {provenance.data.keyOrigin} · {provenance.data.keyStatus} ({provenance.data.keySource})
+                          </span>
+                        )}
+                      </>
                     )}
-                  </>
-                )}
-                <span className="mt-1 text-neutral-500">{t('ตำแหน่งไฟล์ปลายทาง', 'Output path')}</span>
-                <span className="font-mono break-all text-neutral-300">{selected.fullOutputPath}</span>
-                <span className="mt-1 text-neutral-500">SHA-256</span>
-                <span className="font-mono break-all text-[10px] text-neutral-400">{selected.sha256}</span>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <Button variant="primary" icon={<FolderOpen />} onClick={() => reveal(selected.fullOutputPath)}>
-                  {t('เปิดที่เก็บไฟล์', 'Show in Explorer')}
-                </Button>
-                <Button icon={<ExternalLink />} onClick={() => openViewer(selected)}>
-                  {t('เปิดดูในแอป', 'Open in viewer')}
-                </Button>
-              </div>
-            </Panel>
+                    <span className="mt-1 text-neutral-500">{t('ตำแหน่งไฟล์ปลายทาง', 'Output path')}</span>
+                    <span className="font-mono break-all text-neutral-300">{selected.fullOutputPath}</span>
+                    <span className="mt-1 text-neutral-500">SHA-256</span>
+                    <span className="font-mono break-all text-[10px] text-neutral-400">{selected.sha256}</span>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <Button variant="primary" icon={<FolderOpen />} onClick={() => reveal(selected.fullOutputPath)}>
+                      {t('เปิดที่เก็บไฟล์', 'Show in Explorer')}
+                    </Button>
+                    <Button icon={<ExternalLink />} onClick={() => openViewer(selected)}>
+                      {t('เปิดดูในแอป', 'Open in viewer')}
+                    </Button>
+                  </div>
+                </Panel>
+              )}
+            </div>
           )}
         </>
       ) : tab === 'unsupported' ? (

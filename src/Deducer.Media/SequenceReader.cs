@@ -30,6 +30,8 @@ public sealed class SequenceReader(ISequenceSource source)
         private readonly Dictionary<string, ISequenceExports?> _packages = new(StringComparer.OrdinalIgnoreCase);
         /// <summary>The actor or component each binding stands for.</summary>
         private readonly Dictionary<string, Node> _targets = new();
+        /// <summary>Level package and actor name of each possessable placed in a level, found or not.</summary>
+        private readonly Dictionary<string, (string Level, string Actor)> _placedIn = new();
         private readonly Dictionary<string, double> _sensors = new();
         private SequenceCurves _curves = null!;
         private double _tick, _fps, _start, _end;
@@ -72,11 +74,65 @@ public sealed class SequenceReader(ISequenceSource source)
 
             // The level's own values count only where the sequence does not animate them.
             var animated = tracks.Where(t => t.Sections.Any(s => s.Channels is { Count: > 0 } || s.Binding != null)).Select(t => (t.Binding, t.Type)).ToHashSet();
-            tracks.AddRange(fromLevel.Where(t => !animated.Contains((t.Binding, t.Type))));
+            tracks.AddRange(fromLevel.Where(t => t.Name.StartsWith("Lens", StringComparison.Ordinal) || !animated.Contains((t.Binding, t.Type))));
             foreach (var track in tracks.Where(t => t is { Type: "transform", RawType: not "LevelTransform" }))
                 FillTransform(track, fromLevel.FirstOrDefault(t => t.Type == "transform" && t.Binding == track.Binding));
             AddCameraAngles(tracks, bindings);
+            EventCallsToStates(tracks, bindings);
+            AddShotFxMap(bindings, tracks);
             return new SequenceInfo(path, System.IO.Path.GetFileNameWithoutExtension(path), _fps, _start, _end, bindings, tracks, _missing);
+        }
+
+        /// <summary>
+        /// A shot's effects level (`ShotXXX/FX/&lt;shot&gt;_FXMap`) is streamed in with the shot, and the Niagara actors placed
+        /// in it auto-activate there without any binding: Cut020's Shot028a shatters its glass this way. Each one becomes
+        /// an effect of this shot sequence at its level placement, unless a sequence of the shot (its FXSEQ) binds it.
+        /// </summary>
+        private void AddShotFxMap(List<SequenceBinding> bindings, List<SequenceTrack> tracks)
+        {
+            const string suffix = "_SHOTSEQ";
+            var name = System.IO.Path.GetFileNameWithoutExtension(path);
+            var file = path.Replace('\\', '/');
+            var at = file.IndexOf("/Content/", StringComparison.OrdinalIgnoreCase);
+            var shotSeq = file.LastIndexOf('/');
+            if (!name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase) || at < 0 || shotSeq < 0) return;
+            var shotDir = file[..shotSeq];
+            shotDir = shotDir[..shotDir.LastIndexOf('/')];
+            var fxName = name[..^suffix.Length] + "_FXMap";
+            var level = $"/Game/{shotDir[(at + "/Content/".Length)..]}/FX/{fxName}";
+            if (source.FilePath($"{level}.{fxName}") == null) return;
+            var map = Load($"{level}.{fxName}");
+            if (map == null) return;
+
+            // Actors this shot's own sequences already bind (the FXSEQ is a sub-sequence of the SHOTSEQ).
+            var bound = new HashSet<string>(_placedIn.Values.Where(p => p.Level.Equals(level, StringComparison.OrdinalIgnoreCase)).Select(p => p.Actor), StringComparer.OrdinalIgnoreCase);
+            foreach (var section in tracks.Where(t => t.Type == "shot").SelectMany(t => t.Sections))
+            {
+                if (section.Sequence is not { } child || source.OpenExports(child) is not { } childExports) continue;
+                var childSeq = childExports.FindType("LevelSequence");
+                if (childSeq < 0) continue;
+                foreach (var r in Items(Props(childExports[childSeq]!)["BindingReferences"]?["SortedReferences"]))
+                    foreach (var f in Items(r["Locator"]?["Fragments"]))
+                    {
+                        var loc = f["FragmentStruct"]?["RuntimePath"] ?? f["FragmentStruct"]?["Path"];
+                        if (Text(loc?["AssetPathName"]) is { } asset && asset.Contains(fxName, StringComparison.OrdinalIgnoreCase)
+                            && Text(loc?["SubPathString"]) is { Length: > 0 } inside) bound.Add(inside.Split('.')[^1]);
+                    }
+            }
+
+            for (var i = 0; i < map.Count; i++)
+            {
+                var actor = new Node(map, i);
+                if (Type(actor.Value) != "NiagaraActor" || Reference(actor.Value["Outer"])?.Index is not { } outer || Type(map[outer] ?? new JObject()) != "Level") continue;
+                var actorName = Text(actor.Value["Name"]) ?? $"NiagaraActor{i}";
+                if (bound.Contains(actorName) || NiagaraOf(actor) is not { } ns) continue;
+                if (Locate(actor["RootComponent"]) is { } root && (IsFalse(root["bAutoActivate"]) || IsFalse(root["bVisible"]))) continue;
+                var nsFile = source.FilePath(ns.Path);
+                if (nsFile == null) { Miss(ns.Path); continue; }
+                var id = $"fxmap:{actorName}";
+                bindings.Add(new SequenceBinding(id, System.IO.Path.GetFileNameWithoutExtension(nsFile), "vfx", null, nsFile, "level", null, true, level, actorName));
+                tracks.AddRange(LevelTracks(id, null, actor, false));
+            }
         }
 
         /// <summary>A channel without keys keeps the level's value.</summary>
@@ -119,7 +175,51 @@ public sealed class SequenceReader(ISequenceSource source)
                     (model, from) = vfxRef;
                     isVfxBinding = true;
                 }
-                if (model == null && source.ModelByName(Text(item["Name"]) ?? "") is { } guess) (model, from) = (guess, "name");
+                // A prop rig in a cinematic map: an empty pivot the sequence moves, with the mesh actors attached to it.
+                var rigged = model == null && target is { } pivot && _placedIn.TryGetValue(id, out var home) && home.Level.Contains("/SeqRes/", StringComparison.OrdinalIgnoreCase)
+                    ? AttachedMeshes(pivot).ToArray() : [];
+                foreach (var (part, partModel) in rigged)
+                {
+                    var partId = $"{id}/{Text(part.Value["Outer"]?["ObjectName"])?.Split(':')[^1].Split('.')[^1].TrimEnd('\'') ?? part.Index.ToString()}";
+                    var partFile = source.FilePath(partModel);
+                    if (partFile == null) Miss(partModel);
+                    bindings.Add(new SequenceBinding(partId, Text(part.Value["Outer"]?["ObjectName"])?.Split('.')[^1] ?? partId, "actor", id, partFile,
+                        partFile == null ? null : "level", partFile == null ? Packages.PackageName(partModel) : null, false));
+                    var local = Placement(part, false);
+                    if (Matrix4x4.Decompose(local, out var ps, out var pq, out var pt))
+                        fromLevel.Add(Constant(partId, "transform", "LevelTransform", "Transform", new()
+                        {
+                            ["tx"] = pt.X, ["ty"] = pt.Y, ["tz"] = pt.Z, ["qx"] = pq.X, ["qy"] = pq.Y, ["qz"] = pq.Z, ["qw"] = pq.W, ["sx"] = ps.X, ["sy"] = ps.Y, ["sz"] = ps.Z,
+                        }));
+                }
+                // A blueprint prop made of several static meshes (a lamp: body plus glass): Model() takes only a single
+                // mesh, so each mesh component is drawn as a part of the actor, placed below its root component.
+                var ownParts = model == null && rigged.Length == 0 && target is { } owner && !spawnable
+                    && !possessables.Any(p => Guid(p["ParentGuid"]) == id)
+                    ? Components(owner).Where(c => Type(c.Value).Contains("StaticMeshComponent") && MeshOf(c) != null).ToArray() : [];
+                if (ownParts.Length > 1 && target is { } holder)
+                {
+                    var root = Locate(holder["RootComponent"]);
+                    foreach (var part in ownParts)
+                    {
+                        var partModel = MeshOf(part)!.Value.Path;
+                        var partId = $"{id}/{Text(part.Value["Name"]) ?? part.Index.ToString()}";
+                        var partFile = source.FilePath(partModel);
+                        if (partFile == null) Miss(partModel);
+                        bindings.Add(new SequenceBinding(partId, Text(part.Value["Name"]) ?? partId, "actor", id, partFile,
+                            partFile == null ? null : "level", partFile == null ? Packages.PackageName(partModel) : null, false, Materials: OverridesOf(part)));
+                        if (Matrix4x4.Decompose(BelowRoot(part, root), out var ps, out var pq, out var pt))
+                            fromLevel.Add(Constant(partId, "transform", "LevelTransform", "Transform", new()
+                            {
+                                ["tx"] = pt.X, ["ty"] = pt.Y, ["tz"] = pt.Z, ["qx"] = pq.X, ["qy"] = pq.Y, ["qz"] = pq.Z, ["qw"] = pq.W, ["sx"] = ps.X, ["sy"] = ps.Y, ["sz"] = ps.Z,
+                            }));
+                    }
+                }
+                if (model == null && rigged.Length == 0 && ownParts.Length <= 1 && source.ModelByName(Text(item["Name"]) ?? "") is { } guess) (model, from) = (guess, "name");
+                // A geometry cache actor (animated Alembic mesh, the liquid silver). Its component may be bound too;
+                // the actor draws it, and the component's playback track is applied to the actor by the viewer.
+                var geometry = target is { } g && Type(MeshComponentOf(g).Value).Contains("GeometryCache");
+                if (geometry && parent != null) model = null;
                 var file = model == null ? null : source.FilePath(model);
                 var missing = lost.GetValueOrDefault(id);
                 if (model != null && file == null)
@@ -129,9 +229,13 @@ public sealed class SequenceReader(ISequenceSource source)
                 }
                 var camera = target is { } c && Type(c.Value).Contains("CameraActor");
                 var single = target is not { } actor || Components(actor).Count(x => MeshOf(x) != null) <= 1;
-                var kind = camera ? "camera" : isVfxBinding ? "vfx" : spawnable ? "spawnable" : "actor";
+                var kind = camera ? "camera" : isVfxBinding ? "vfx" : geometry && file != null ? "geocache" : spawnable ? "spawnable" : "actor";
+                var placedAt = _placedIn.TryGetValue(id, out var where) ? where : default;
+                var states = file != null && target is { } holderOfStates ? StatesOf(holderOfStates, parent, file) : null;
                 bindings.Add(new SequenceBinding(id, labels.GetValueOrDefault(id) ?? Text(item["Name"]) ?? id,
-                    kind, parent, file, file == null ? null : from, missing, parent == null && single));
+                    kind, parent, file, file == null ? null : from, missing, parent == null && single, placedAt.Level, placedAt.Actor,
+                    file != null && kind is "actor" or "spawnable" or "geocache" && target is { } meshOwner ? OverridesOf(MeshComponentOf(meshOwner)) : null,
+                    states?.Hidden, states?.State ?? 0));
                 if (target is { } placed) fromLevel.AddRange(LevelTracks(id, parent, placed, camera));
             }
             return (bindings, fromLevel);
@@ -145,6 +249,7 @@ public sealed class SequenceReader(ISequenceSource source)
                 if (Text(location?["AssetPathName"]) is not { } asset || Text(location?["SubPathString"]) is not { Length: > 0 } inside) continue;
                 var level = Load(asset);
                 var name = inside.Split('.')[^1];
+                _placedIn[id] = (Packages.PackageName(asset), name);
                 var index = level == null ? -1 : level.FindActor(name);
                 if (index >= 0) _targets[id] = new Node(level!, index);
                 else lost[id] = level == null ? Packages.PackageName(asset) : $"{Packages.PackageName(asset)}:{inside}";
@@ -159,6 +264,19 @@ public sealed class SequenceReader(ISequenceSource source)
                 if (Text(component.Value["Name"]) == wanted.Split('.')[^1]) _targets[id] = component;
         }
 
+        /// <summary>Mesh components of other actors in the same level that hang on one of this actor's components.</summary>
+        private IEnumerable<(Node Component, string Model)> AttachedMeshes(Node actor)
+        {
+            var own = Components(actor).Select(c => c.Index).ToHashSet();
+            if (own.Count == 0) yield break;
+            for (var i = 0; i < actor.Exports.Count; i++)
+            {
+                var c = new Node(actor.Exports, i);
+                if (own.Contains(i) || Locate(c["AttachParent"]) is not { } above || !ReferenceEquals(above.Exports, actor.Exports) || !own.Contains(above.Index)) continue;
+                if (MeshOf(c) is { } mesh) yield return (c, mesh.Path);
+            }
+        }
+
         /// <summary>Exports owned by an actor. An owner is always in the same package.</summary>
         private static IEnumerable<Node> Components(Node actor) =>
             actor.Exports.Children(actor.Index).Select(i => new Node(actor.Exports, i));
@@ -170,13 +288,28 @@ public sealed class SequenceReader(ISequenceSource source)
             return meshes.Length == 1 ? meshes[0] : (null, null);
         }
 
+        /// <summary>The blueprint's states of the mesh a binding draws, with the actor's current state.</summary>
+        private (IReadOnlyDictionary<int, int[]> Hidden, int State)? StatesOf(Node target, string? parent, string mesh)
+        {
+            if ((parent == null ? target : Locate(target.Value["Outer"])) is not { } actor) return null;
+            var component = parent == null ? MeshComponentOf(target) : target;
+            if (Regex.Match(Text(actor.Value["Class"]) ?? "", @"BlueprintGeneratedClass'(/Game/[^.']+)\.") is not { Success: true } match) return null;
+            if (source.States(match.Groups[1].Value, Text(component.Value["Name"]) ?? "", mesh) is not { } states) return null;
+            return (states.Hidden, actor["Status"] is { } status ? (int)Number(status, states.Default) : states.Default);
+        }
+
+        private static bool IsFalse(JToken? value) => value?.Type == JTokenType.Boolean && !(bool)value;
+
         /// <summary>Mesh of a component, or of the blueprint template it was made from.</summary>
         private (string Path, string From)? MeshOf(Node component)
         {
             Node? current = component;
+            // The game never draws a component kept out of the main pass or hidden in game: an LGTMap "Fake_Shadow"
+            // plane (bRenderInMainPass and bRenderInDepthPass False) only casts a shadow.
+            if (IsFalse(component["bRenderInMainPass"]) || IsFalse(component["bVisible"]) || component["bHiddenInGame"]?.Type == JTokenType.Boolean && (bool)component["bHiddenInGame"]!) return null;
             for (var depth = 0; current is { } c && depth < 8; depth++)
             {
-                foreach (var name in (string[])["SkeletalMeshAsset", "SkeletalMesh", "SkinnedAsset", "StaticMesh"])
+                foreach (var name in (string[])["SkeletalMeshAsset", "SkeletalMesh", "SkinnedAsset", "StaticMesh", "GeometryCache"])
                     if (Reference(c[name]) is { } mesh) return (mesh.Package, depth == 0 ? "level" : "blueprint");
                 current = Locate(c.Value["Template"]);
             }
@@ -227,6 +360,32 @@ public sealed class SequenceReader(ISequenceSource source)
             {
                 if (c["FieldOfView"] is { } fov) yield return Constant(id, "float", "LevelCamera", "FieldOfView", new() { ["value"] = Number(fov, 90) });
                 if (c["Filmback"] is JObject filmback) _sensors[id] = Number(filmback["SensorWidth"], 24.89);
+                // Picture shape. A cine camera letterboxes to its sensor unless told not to (UCineCameraComponent sets
+                // bConstrainAspectRatio); a cooked filmback without a height is taken as 16:9.
+                var back = c["Filmback"] as JObject;
+                var sensorAspect = back?["SensorHeight"] is { } sh && Number(sh, 0) > 0 ? Number(back["SensorWidth"], 24.89) / Number(sh, 1)
+                    : Number(back?["SensorAspectRatio"] ?? c["AspectRatio"], 16.0 / 9);
+                var constrain = c["bConstrainAspectRatio"] is { Type: JTokenType.Boolean } b ? (bool)b : Type(c.Value).Contains("CineCameraComponent");
+                yield return Constant(id, "aspect", "LevelCamera", "SensorAspect", new() { ["value"] = sensorAspect });
+                yield return Constant(id, "aspect", "LevelCamera", "bConstrainAspectRatio", new() { ["value"] = constrain ? 1 : 0 });
+                if (!Type(c.Value).Contains("CineCameraComponent")) continue;
+                // The lens, for depth of field; keyed values replace these in AddCameraAngles. Defaults are Unreal's.
+                var focus = c["FocusSettings"] as JObject;
+                var method = Text(focus?["FocusMethod"]) ?? "";
+                if (method.EndsWith("Disable") || method.EndsWith("DoNotOverride")) continue;
+                var lens = c["LensSettings"] as JObject;
+                foreach (var (name, value) in new[]
+                {
+                    ("LensFocus", Number(focus?["ManualFocusDistance"], 100000)),
+                    ("LensAperture", Number(c["CurrentAperture"], 2.8)),
+                    ("LensFocal", Number(c["CurrentFocalLength"], 35)),
+                    ("LensSensor", _sensors.GetValueOrDefault(id, 24.89)),
+                    ("LensMaxForeground", Number(c["LensSettings"]?["MaxForegroundRadius"] ?? lens?["MaxForegroundRadius"], 0.025)),
+                })
+                    yield return new SequenceTrack($"level-{name}-{id}", id, "float", "LevelCamera", name, [new SequenceSection
+                    {
+                        Start = _start, End = _end, Channels = new() { ["value"] = [new SequenceKey(_start, value, "constant")] },
+                    }]);
             }
         }
 
@@ -254,23 +413,124 @@ public sealed class SequenceReader(ISequenceSource source)
             return m;
         }
 
+        /// <summary>The component that holds an actor's mesh: the actor itself, or its only mesh component.</summary>
+        private Node MeshComponentOf(Node actor)
+        {
+            if (MeshOf(actor) != null) return actor;
+            var withMesh = Components(actor).Where(c => MeshOf(c) != null).ToArray();
+            return withMesh.Length == 1 ? withMesh[0] : actor;
+        }
+
+        /// <summary>
+        /// A mesh component's OverrideMaterials as file paths per slot, null when it sets none. A light card is a
+        /// basic Plane whose material is set here (MI_SFC_N_SmoothRadi, MI_Fake_Cloud_Static…); without it the plane
+        /// draws as an opaque default-material wall.
+        /// </summary>
+        private IReadOnlyList<string?>? OverridesOf(Node component)
+        {
+            // Static meshes and geometry caches only: character parts keep their own materials (built per part).
+            if (!Type(component.Value).Contains("StaticMesh") && !Type(component.Value).Contains("GeometryCache")) return null;
+            var list = Items(Inherited(component, "OverrideMaterials")).Select(m => Reference(m) is { } r ? source.FilePath(r.Package) : null).ToArray();
+            return list.Any(m => m != null) ? list : null;
+        }
+
+        /// <summary>A component's property, or its blueprint template's when the instance does not override it.</summary>
+        private JToken? Inherited(Node component, string name)
+        {
+            Node? current = component;
+            for (var depth = 0; current is { } c && depth < 8; depth++)
+            {
+                if (c[name] is { } value) return value;
+                current = Locate(c.Value["Template"]);
+            }
+            return null;
+        }
+
+        /// <summary>Placement of a component relative to its actor's root component (the root itself left out).</summary>
+        private Matrix4x4 BelowRoot(Node component, Node? root)
+        {
+            var m = Matrix4x4.Identity;
+            Node? current = component;
+            for (var depth = 0; current is { } c && depth < 16; depth++)
+            {
+                if (root is { } r && ReferenceEquals(c.Exports, r.Exports) && c.Index == r.Index) break;
+                var parent = Locate(Inherited(c, "AttachParent"));
+                if (parent == null && depth > 0) break; // the template's own root
+                m *= Skeleton.Local(new MeshBone("", -1, Location(Inherited(c, "RelativeLocation")), Rotation(Inherited(c, "RelativeRotation")), Scale(Inherited(c, "RelativeScale3D"))));
+                current = parent;
+            }
+            return m;
+        }
+
         /// <summary>A focal length belongs to the camera component. The view angle is added to the camera itself.</summary>
         private void AddCameraAngles(List<SequenceTrack> tracks, List<SequenceBinding> bindings)
         {
             foreach (var b in bindings.Where(b => b.Parent != null && bindings.Any(p => p.Id == b.Parent && p.Kind == "camera")))
             {
+                // Keyed lens values of the component replace the camera's level values.
+                SequenceTrack? Keyed(string suffix) => tracks.FirstOrDefault(t => t.Binding == b.Id && t.Type == "float"
+                    && t.Name.EndsWith(suffix, StringComparison.Ordinal) && t.Sections.Any(s => s.Channels is { Count: > 0 }));
+                foreach (var (suffix, name) in new[] { ("ManualFocusDistance", "LensFocus"), ("CurrentAperture", "LensAperture"),
+                    ("CurrentFocalLength", "LensFocal"), ("SensorWidth", "LensSensor"), ("MaxForegroundRadius", "LensMaxForeground") })
+                {
+                    if (Keyed(suffix) is not { } keyed || tracks.All(t => !(t.Binding == b.Parent && t.Name == name))) continue;
+                    tracks.RemoveAll(t => t.Binding == b.Parent && t.Name == name);
+                    tracks.Add(new SequenceTrack($"lens-{keyed.Id}", b.Parent!, "float", keyed.RawType, name, keyed.Sections));
+                }
                 var angles = tracks.Where(t => t.Binding == b.Id && t.Type == "float" && t.Name is "CurrentFocalLength" or "FieldOfView"
                                                && t.Sections.Any(s => s.Channels != null)).ToArray();
                 // The engine derives the angle from the focal length, so that one wins.
                 if (angles.OrderBy(t => t.Name).FirstOrDefault() is not { } track) continue;
-                var sensor = _sensors.GetValueOrDefault(b.Parent!, 24.89);
+                var sensor = Keyed("SensorWidth")?.Sections.SelectMany(s => s.Channels?.Values.SelectMany(k => k) ?? []).Select(k => (double?)k.V).FirstOrDefault()
+                    ?? _sensors.GetValueOrDefault(b.Parent!, 24.89);
                 double Angle(double v) => track.Name == "FieldOfView" ? v : v > 0 ? 360 / Math.PI * Math.Atan(sensor / (2 * v)) : 0;
-                tracks.RemoveAll(t => t.Binding == b.Parent && t.RawType == "LevelCamera");
+                tracks.RemoveAll(t => t.Binding == b.Parent && t.RawType == "LevelCamera" && t.Name == "FieldOfView");
                 tracks.Add(new SequenceTrack($"fov-{track.Id}", b.Parent, "float", track.RawType, "FieldOfView", track.Sections.Select(s => new SequenceSection
                 {
                     Start = s.Start, End = s.End,
                     Channels = s.Channels?.ToDictionary(c => c.Key, c => c.Value.Select(k => k with { V = Angle(k.V) }).ToList()),
                 }).ToList()));
+            }
+        }
+
+        /// <summary>
+        /// Event keys that switch a blueprint's state (<c>StatSwitch(n)</c>, spelled <c>StatSwich</c> in some blueprints)
+        /// become state keys on the bound actor, which the player already applies. An event track plays only when every
+        /// call is understood; otherwise it stays grey ("other") with its calls in its name.
+        /// </summary>
+        private static void EventCallsToStates(List<SequenceTrack> tracks, List<SequenceBinding> bindings)
+        {
+            for (var i = 0; i < tracks.Count; i++)
+            {
+                var track = tracks[i];
+                if (track.Type != "call") continue;
+                var calls = track.Sections.SelectMany(s => (s.Calls ?? []).Select(c => (s, c))).ToList();
+                var understood = true;
+                foreach (var group in calls.GroupBy(x => x.c.Bound ?? ""))
+                {
+                    var binding = bindings.FirstOrDefault(b => b.Name.Equals(group.Key, StringComparison.OrdinalIgnoreCase))?.Id ?? track.Binding;
+                    var keys = new List<SequenceKey>();
+                    var slots = new Dictionary<string, List<SequenceKey>>();
+                    foreach (var (_, c) in group)
+                    {
+                        if (c.Function is "StatSwitch" or "StatSwich" && c.Args.Count == 1 && int.TryParse(c.Args[0], out var n) && binding != null)
+                            keys.Add(new SequenceKey(c.T, n, "constant"));
+                        // USkinnedMeshComponent::ShowMaterialSection(MaterialID, SectionIndex, bShow, LODIndex): one material slot on or off.
+                        else if (c.Function == "ShowMaterialSection" && c.Args.Count >= 3 && int.TryParse(c.Args[0], out var slot) && c.Args[2] is "true" or "false" && binding != null)
+                            (slots.TryGetValue($"slot{slot}", out var list) ? list : slots[$"slot{slot}"] = []).Add(new SequenceKey(c.T, c.Args[2] == "true" ? 1 : 0, "constant"));
+                        else understood = false;
+                    }
+                    if (slots.Count > 0)
+                        tracks.Add(new SequenceTrack($"{track.Id}-slots-{binding}", binding, "slots", track.RawType, "ShowMaterialSection",
+                            [new SequenceSection { Start = slots.Values.SelectMany(k => k).Min(k => k.T), End = group.Max(x => x.s.End),
+                                Channels = slots.ToDictionary(kv => kv.Key, kv => kv.Value.OrderBy(k => k.T).ToList()) }]));
+                    if (keys.Count == 0) continue;
+                    var end = group.Max(x => x.s.End);
+                    tracks.Add(new SequenceTrack($"{track.Id}-state-{binding}", binding, "state", track.RawType, "Status",
+                        [new SequenceSection { Start = keys.Min(k => k.T), End = end, Channels = new() { ["value"] = keys.OrderBy(k => k.T).ToList() } }]));
+                }
+                var label = string.Join(", ", calls.Select(x => $"{x.c.Function}({string.Join(",", x.c.Args)})").Distinct().Take(6));
+                tracks[i] = track with { Type = understood && calls.Count > 0 ? "call" : "other", Name = calls.Count > 0 ? label : track.Name };
             }
         }
 
@@ -284,8 +544,20 @@ public sealed class SequenceReader(ISequenceSource source)
             "MovieScene3DAttachTrack" => "attach",
             "MovieSceneFloatTrack" or "MovieSceneDoubleTrack" => "float",
             "MovieSceneNiagaraSystemTrack" => "vfx",
+            // A user parameter of a Niagara component driven over time (named by its Parameter, e.g. "Width").
+            "MovieSceneNiagaraFloatParameterTrack" => "niagara",
+            "MovieSceneGeometryCacheTrack" => "geocache",
+            "MovieSceneColorTrack" => "color",
             // The game's own track: numbered keys that start dialogue nodes, which hold the voices.
             "SPSequenceEventTrack" => "event",
+            // Shows or hides whole sublevels while a section runs (59 of 70 audited cuts).
+            "MovieSceneLevelVisibilityTrack" => "levelVisibility",
+            // A full-screen fade to FadeColor by a 0-1 curve.
+            "MovieSceneFadeTrack" => "fade",
+            // Calls functions of the Director blueprint on a bound actor at its keys (see DirectorCalls).
+            "MovieSceneEventTrack" => "call",
+            // The game's own track: which shot maps (LGT/FX/ANIMap) are loaded over which time range.
+            "SPLevelPrestreamingTrack" => "prestream",
             _ => "other",
         };
 
@@ -295,10 +567,27 @@ public sealed class SequenceReader(ISequenceSource source)
             var type = TrackType(raw);
             var property = track["PropertyBinding"];
             var name = Text(property?["PropertyPath"]) ?? Text(property?["PropertyName"]) ?? Regex.Replace(raw, "^MovieScene|Track$", "");
+            // A character blueprint's state, which hides or shows parts of its meshes.
+            if (name == "Status" && raw is "MovieSceneIntegerTrack" or "MovieSceneByteTrack") type = "state";
+            // The camera's picture shape: letterbox on/off and which field of view is kept (see the camera constants below).
+            if (raw == "MovieSceneBoolTrack" && name is "bConstrainAspectRatio" or "bOverrideAspectRatioAxisConstraint"
+                || raw == "MovieSceneByteTrack" && name == "AspectRatioAxisConstraint") type = "aspect";
+            if (type == "niagara" && Text(track["Parameter"]?["Name"]) is { Length: > 0 } parameterName) name = parameterName;
             var sections = new[] { "Sections", "AnimationSections", "ConstraintSections" }.SelectMany(list => Items(track[list])).Select(Follow).OfType<Node>()
-                .Where(s => s["bIsActive"]?.Value<bool>() != false).Select(s => Section(s, type, raw)).OrderBy(s => s.Start).ToList();
+                .Where(s => s["bIsActive"]?.Value<bool>() != false)
+                .SelectMany(s => type == "prestream" ? Prestream(s) : [Section(s, type, raw)]).OrderBy(s => s.Start).ToList();
             return new SequenceTrack(Text(track.Value["Name"]) ?? raw, binding, type, raw, name, sections);
         }
+
+        /// <summary>One section per <c>LevelKeyframes</c> entry: the levels it names, loaded (Shown) or released.</summary>
+        private IEnumerable<SequenceSection> Prestream(Node section) =>
+            Items(section["LevelKeyframes"]).Select(k => new SequenceSection
+            {
+                Start = Number(k["StartFrameNumber"]?["Value"], 0) / _tick,
+                End = Number(k["EndFrameNumber"]?["Value"], 0) / _tick,
+                Shown = k["bIsRelease"]?.Type != JTokenType.Boolean || !(bool)k["bIsRelease"]!,
+                Levels = Items(k["Entries"]).Select(e => Text(e["LevelName"])).OfType<string>().Where(n => n.Length > 0 && n != "None").ToArray(),
+            });
 
         private SequenceSection Section(Node section, string type, string raw)
         {
@@ -326,9 +615,10 @@ public sealed class SequenceReader(ISequenceSource source)
                     result.StartOffset = offset == 0 ? 0 : offset / InnerTick(result.Sequence);
                     break;
                 case "visibility":
-                    // A visibility track stores "hidden".
-                    var spawn = raw == "MovieSceneSpawnTrack";
-                    result.Channels = new() { ["visible"] = _curves.Bools(section["BoolCurve"], spawn).Select(k => spawn ? k : k with { V = 1 - k.V }).ToList() };
+                    // Both curves store "shown" (UE applies SetActorHiddenInGame(!value) for visibility). Their class
+                    // default is true, so a cooked section only carries DefaultValue when an artist set it to False,
+                    // which hides the actor for the section: Cut022 hides the hall doors while the ANIMap's prop door opens.
+                    result.Channels = new() { ["visible"] = _curves.Bools(section["BoolCurve"], true) };
                     break;
                 case "attach":
                     result.Binding = Guid(section["ConstraintBindingID"]?["Guid"]);
@@ -339,8 +629,62 @@ public sealed class SequenceReader(ISequenceSource source)
                     var ids = Items(section["EventChannel"]?["KeyValues"]).Select(k => Number(k["EventID"], -1));
                     result.Channels = new() { ["event"] = times.Zip(ids, (t, id) => new SequenceKey(t, id, "constant")).Where(k => k.V >= 0).ToList() };
                     break;
+                case "aspect" when section["BoolCurve"] is { } boolCurve:
+                    result.Channels = new() { ["value"] = _curves.Bools(boolCurve, false) };
+                    break;
+                case "state":
+                case "aspect":
+                    var channel = section["IntegerCurve"] ?? section["ByteCurve"];
+                    var at = Items(channel?["Times"]).Select(k => Number(k["Value"], 0) / _tick).ToArray();
+                    var values = Items(channel?["Values"]).Select(v => Number(v, 0)).ToArray();
+                    var keys_ = at.Zip(values, (t, v) => new SequenceKey(t, v, "constant")).ToList();
+                    if (keys_.Count == 0 && channel?["DefaultValue"] is { } fixedValue) keys_.Add(new SequenceKey(start, Number(fixedValue, 0), "constant"));
+                    if (keys_.Count > 0) result.Channels = new() { ["value"] = keys_ };
+                    break;
+                case "color":
+                    // Linear RGB, as the sequencer keys colours.
+                    var rgb = new (string Name, JToken? Curve)[] { ("r", section["RedCurve"]), ("g", section["GreenCurve"]), ("b", section["BlueCurve"]) };
+                    var colour = rgb.Select(c => (c.Name, Keys: _curves.Keys(c.Curve, null))).Where(c => c.Keys is { Count: > 0 }).ToDictionary(c => c.Name, c => c.Keys!);
+                    if (colour.Count == 3) result.Channels = colour;
+                    break;
                 case "float":
+                case "niagara":
                     if (_curves.Keys(section["FloatCurve"] ?? section["DoubleCurve"], null) is { Count: > 0 } keys) result.Channels = new() { ["value"] = keys };
+                    break;
+                case "geocache":
+                    var playback = section["Params"];
+                    result.StartOffset = Number(playback?["StartFrameOffset"]?["Value"], 0) / _tick;
+                    result.PlayRate = PlayRate(playback?["PlayRate"]);
+                    break;
+                case "fade":
+                    if (_curves.Keys(section["FloatCurve"], null) is { Count: > 0 } fade)
+                    {
+                        var tint = section["FadeColor"];
+                        result.Channels = new() { ["value"] = fade };
+                        foreach (var (c, name) in new[] { ("r", "R"), ("g", "G"), ("b", "B") })
+                            result.Channels[c] = [new SequenceKey(start, Number(tint?[name], 0), "constant")];
+                    }
+                    break;
+                case "call":
+                    var callTimes = Items(section["EventChannel"]?["KeyTimes"]).Select(k => Number(k["Value"] ?? k, 0) / _tick).ToArray();
+                    var callValues = Items(section["EventChannel"]?["KeyValues"]).ToArray();
+                    result.Calls = [];
+                    for (var i = 0; i < Math.Min(callTimes.Length, callValues.Length); i++)
+                    {
+                        var ptrs = callValues[i]["Ptrs"];
+                        var bound = Text(ptrs?["BoundObjectProperty"]) ?? Text(ptrs?["BoundObjectProperty"]?["Path"]?.FirstOrDefault());
+                        var name = Text(ptrs?["Function"]?["ObjectName"]);
+                        var entry = name?.Split(':').LastOrDefault()?.TrimEnd((char)39);
+                        var package = Reference(ptrs?["Function"]) is { } fn ? source.FilePath(fn.Package) : null;
+                        var calls = package != null && entry != null ? source.DirectorCalls(package, entry) : null;
+                        if (calls is not { Count: > 0 }) result.Calls.Add(new SequenceEventCall(callTimes[i], bound, entry ?? "?", []));
+                        else foreach (var c in calls) result.Calls.Add(new SequenceEventCall(callTimes[i], bound, c.Function, c.Args));
+                    }
+                    break;
+                case "levelVisibility":
+                    // UMovieSceneLevelVisibilitySection: Visibility (ELevelVisibility, Visible when unset) and LevelNames.
+                    result.Shown = Text(section["Visibility"])?.EndsWith("Hidden", StringComparison.Ordinal) != true;
+                    result.Levels = Items(section["LevelNames"]).Select(n => Text(n)).OfType<string>().Where(n => n.Length > 0 && n != "None").ToArray();
                     break;
                 case "vfx":
                     result.Vfx = Asset(section["System"] ?? section["NiagaraSystem"] ?? section["Asset"]);

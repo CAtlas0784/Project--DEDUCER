@@ -52,7 +52,13 @@ internal sealed class Backend : IDisposable
         string? SkyMode = null,
         int RingCount = 0,
         float HalfExtentMeters = 64f,
-        bool RequireLiveRender = false);
+        bool RequireLiveRender = false,
+        float? TimeSec = null,
+        bool OpenInEditor = false,
+        bool RenderVideo = false,
+        float? StartSec = null,
+        float? EndSec = null,
+        float? Fps = null);
     private sealed record PipelineStartRequest(string? Scope = null, bool Force = false, bool RetryFailedOnly = false);
     private sealed record TsvImportRequest(string Path, string? SourceBuild = null, bool ConfirmReplace = false);
     private sealed record KeyImportRequest(string? Guid = null, string? Key = null, string? FilePath = null);
@@ -86,6 +92,7 @@ internal sealed class Backend : IDisposable
     private Func<string?, string?>? _pickFolder;
     private Func<string?, string?, string?>? _pickFile;
     private readonly System.Threading.Timer _memoryTimer;
+    private readonly SemaphoreSlim _ueRenderGate = new(1, 1);
     private long _lastActivityTicks = Environment.TickCount64;
     private long _lastAutoTrimTicks;
     private int _trimming;
@@ -106,6 +113,18 @@ internal sealed class Backend : IDisposable
     {
         _pickFolder = pickFolder;
         _pickFile = pickFile;
+    }
+
+    /// <summary>
+    /// A texture that is already on disk, answered without the worker pool: those workers are often all blocked behind
+    /// conversions, and a cached texture then waited 1.4 s in the queue for a 10 ms read. Null when it is not cached.
+    /// </summary>
+    public Reply? TryCachedTexture(Request request)
+    {
+        if (request.Method != "GET" || request.Path != "api/texture" || CurrentServices() is not { } services) return null;
+        if (!request.Query.TryGetValue("path", out var path) || string.IsNullOrEmpty(path)) return null;
+        var max = request.Query.TryGetValue("maxSize", out var m) && int.TryParse(m, out var n) && n >= 0 ? n : 0;
+        return services.Media.TryCachedTexture(path, max) is { } bytes ? Reply.Bytes(bytes) : null;
     }
 
     public async Task<Reply> Handle(Request request, string route)
@@ -636,6 +655,8 @@ internal sealed class Backend : IDisposable
                     ".wav" => "audio/wav",
                     ".webm" => "video/webm",
                     ".glb" => "model/gltf-binary",
+                    ".ttf" => "font/ttf",
+                    ".otf" => "font/otf",
                     _ => "application/octet-stream",
                 };
                 var fileBytes = File.ReadAllBytes(safeFull);
@@ -783,11 +804,29 @@ internal sealed class Backend : IDisposable
             case ("GET", "physics/preview"):
                 return Reply.Json(s.Media.PreviewPhysics(Need("path")));
             case ("GET", "vfx"):
-                return s.Media.ReadVfx(Need("path")) is { } vfxData
-                    ? Reply.Json(vfxData)
+            {
+                var vfxPath = Need("path");
+                return s.Media.CachedVfxJson("vfx-json", vfxPath, () => s.Media.ReadVfx(vfxPath), Reply.JsonOptions) is { } vfxJson
+                    ? Reply.Bytes(vfxJson, "application/json; charset=utf-8")
                     : Reply.Error(404, "Niagara VFX asset not found or unsupported");
+            }
+            case ("GET", "vfx/field"):
+                return s.Media.VectorField(Need("path")) is { Length: > 0 } voxels ? Reply.Bytes(voxels) : Reply.Error(404, "Not a 32³ vector field");
+            case ("GET", "vfx/vm"):
+            {
+                var vmPath = Need("path");
+                return s.Media.CachedVfxJson("vfx-vm-json", vmPath, () => s.Media.ReadVfxVm(vmPath), Reply.JsonOptions) is { } vmJson
+                    ? Reply.Bytes(vmJson, "application/json; charset=utf-8")
+                    : Reply.Error(404, "Not a Niagara system");
+            }
+            case ("GET", "vfx/gpu-shader"):
+                return s.Media.ReadVfxGpuShader(Need("hash")) is { Length: > 0 } gpuJs
+                    ? Reply.Bytes(gpuJs, "text/javascript; charset=utf-8")
+                    : Reply.Error(404, "GPU shader module unavailable");
             case ("GET", "vfx/catalog"):
                 return Reply.Json(s.Media.ListVfxCatalog(q, Text("char"), offset, Number("limit") ?? 100));
+            case ("GET", "vfx/coverage"):
+                return Reply.Json(s.Media.GetVfxCoverage(Number("sample") ?? 200));
             case ("GET", "world/maps"):
                 return Reply.Json(s.Media.ListWorldMaps(
                     q,
@@ -797,6 +836,16 @@ internal sealed class Backend : IDisposable
                     Number("limit") ?? 150));
             case ("GET", "world/overview"):
                 return Reply.Json(s.Media.ReadWorldOverview(Need("path")));
+            case ("GET", "world/lights"):
+                return Reply.Json(Text("dump") is "1" ? s.Media.DumpMapLights(Need("path")) : s.Media.ReadMapLights(Need("path")));
+            case ("GET", "geocache"):
+                return Reply.Bytes(s.Media.GeometryCache(Need("path")));
+            case ("GET", "world/cubemap"):
+            {
+                var tint = (Text("tint") ?? "1,1,1").Split(',').Select(v => float.Parse(v, System.Globalization.CultureInfo.InvariantCulture)).ToArray();
+                var angle = float.Parse(Text("angle") ?? "0", System.Globalization.CultureInfo.InvariantCulture);
+                return Reply.Bytes(s.Media.ReflectionMap(Need("path"), tint, angle, Text("sky") is "1"));
+            }
             case ("GET", "world/scene"):
                 return Reply.Json(s.Media.ReadWorldScene(Need("path"), offset, Number("limit") ?? 250));
             case ("POST", "world/materials"):
@@ -872,55 +921,153 @@ internal sealed class Backend : IDisposable
                     reg.GetRenderer(b.Id)?.ShutdownAsync().GetAwaiter().GetResult();
                 return Reply.Json(new { cancelled = true });
             }
+            case ("GET", "engine/render-image"):
+            {
+                var imgPath = Need("path");
+                var rendersRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(s.Settings.OutputDir, "renders")));
+                var fullImg = Path.GetFullPath(imgPath);
+                if (!fullImg.StartsWith(rendersRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
+                    !fullImg.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
+                {
+                    return Reply.Error(403, "Only rendered PNG files inside output renders folder can be viewed.");
+                }
+                if (!File.Exists(fullImg)) return Reply.Error(404, "Rendered image not found.");
+                return Reply.Bytes(File.ReadAllBytes(fullImg), "image/png");
+            }
+            case ("GET", "engine/render-frame"):
+            {
+                var dirPath = Need("dir");
+                var frameIdx = Number("index") ?? 0;
+                var rendersRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(s.Settings.OutputDir, "renders")));
+                var fullDir = Path.GetFullPath(dirPath);
+                if (!fullDir.StartsWith(rendersRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                    return Reply.Error(403, "Only frames inside output renders folder can be read.");
+                var frameFile = Path.Combine(fullDir, $"frame_{frameIdx:00000}.png");
+                if (!File.Exists(frameFile)) return Reply.Error(404, $"Frame {frameIdx} not found.");
+                return Reply.Bytes(File.ReadAllBytes(frameFile), "image/png");
+            }
+            case ("GET", "engine/render-video"):
+            {
+                var vidPath = Need("path");
+                var rendersRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(s.Settings.OutputDir, "renders")));
+                var fullVid = Path.GetFullPath(vidPath);
+                if (!fullVid.StartsWith(rendersRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
+                    !fullVid.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase))
+                {
+                    return Reply.Error(403, "Only rendered MP4 files inside output renders folder can be streamed.");
+                }
+                if (!File.Exists(fullVid)) return Reply.Error(404, "Rendered video not found.");
+                return Reply.Bytes(File.ReadAllBytes(fullVid), "video/mp4");
+            }
             case ("POST", "engine/native-render"):
             {
-                var reg = EnsureEngineRegistry(s);
-                var req = Body<EngineRenderRequest>();
-                var profile = reg.GetProfile(reg.ActiveProfileId)!;
-                var adapter = reg.GetAdapter(profile.AdapterId) ?? throw new InvalidOperationException("No adapter for active profile.");
-                var rendererId = string.IsNullOrWhiteSpace(req.BackendId) ? reg.ActiveRendererId : req.BackendId;
-                var renderer = reg.GetRenderer(rendererId) ?? throw new ArgumentException($"Unknown renderer backend: {rendererId}");
-
-                var probe = renderer.ProbeRuntime();
-                if (probe.Availability is Deducer.Core.Engine.RendererAvailability.MissingRuntime or Deducer.Core.Engine.RendererAvailability.NotValidated)
+                if (!_ueRenderGate.Wait(0))
+                    return Reply.Error(409, "UE 5.4 render/export is already running. Please wait for it to finish.");
+                try
                 {
-                    return Reply.Json(new Deducer.Core.Engine.RenderResult(
-                        false, rendererId, "Blocked", null, null, 0, 0, 0,
-                        $"Renderer '{rendererId}' is {probe.Availability}: {probe.Detail}",
-                        ["No silent fallback performed."], probe.Detail), 422);
+                    var reg = EnsureEngineRegistry(s);
+                    var req = Body<EngineRenderRequest>();
+                    var profile = reg.GetProfile(reg.ActiveProfileId)!;
+                    var adapter = reg.GetAdapter(profile.AdapterId) ?? throw new InvalidOperationException("No adapter for active profile.");
+                    var rendererId = string.IsNullOrWhiteSpace(req.BackendId) ? reg.ActiveRendererId : req.BackendId;
+                    var renderer = reg.GetRenderer(rendererId) ?? throw new ArgumentException($"Unknown renderer backend: {rendererId}");
+
+                    var probe = renderer.ProbeRuntime();
+                    if (probe.Availability is Deducer.Core.Engine.RendererAvailability.MissingRuntime or Deducer.Core.Engine.RendererAvailability.NotValidated)
+                    {
+                        return Reply.Json(new Deducer.Core.Engine.RenderResult(
+                            false, rendererId, "Blocked", null, null, 0, 0, 0,
+                            $"Renderer '{rendererId}' is {probe.Availability}: {probe.Detail}",
+                            ["No silent fallback performed."], probe.Detail), 422);
+                    }
+
+                    var outRoot = Path.Combine(s.Settings.OutputDir, "renders", DateTimeOffset.UtcNow.ToString("yyyyMMdd_HHmmss"));
+                    Directory.CreateDirectory(outRoot);
+                    var w = req.Width > 0 ? req.Width : s.Settings.DefaultRenderWidth;
+                    var h = req.Height > 0 ? req.Height : s.Settings.DefaultRenderHeight;
+                    var samples = req.Samples > 0 ? req.Samples : s.Settings.DefaultRenderSamples;
+
+                    var scene = adapter.BuildNormalizedSceneAsync(new Deducer.Core.Engine.AssetAdapterQuery(
+                        req.AssetPath,
+                        req.Kind,
+                        MaxNodes: req.RingCount > 0 ? 1500 : 400,
+                        BundleExportDir: outRoot,
+                        HalfExtentMeters: req.HalfExtentMeters > 0 ? req.HalfExtentMeters : 64f,
+                        MaxCells: req.RingCount > 0 ? Math.Max(12, (req.RingCount + 1) * 4) : 6,
+                        RingCount: req.RingCount,
+                        RingStepMeters: req.HalfExtentMeters > 0 ? req.HalfExtentMeters : 64f,
+                        IncludeLandscape: true,
+                        EvalTimeSeconds: req.TimeSec,
+                        VideoStartSeconds: req.RenderVideo ? req.StartSec : null,
+                        VideoEndSeconds: req.RenderVideo ? req.EndSec : null,
+                        VideoFps: req.RenderVideo ? req.Fps : null)).GetAwaiter().GetResult();
+                    var outPng = Path.Combine(outRoot, "render.png");
+                    var outMp4 = Path.Combine(outRoot, "render.mp4");
+                    var opts = new Dictionary<string, object?>
+                    {
+                        ["gameProfile"] = string.IsNullOrWhiteSpace(req.GameProfile)
+                            ? (req.Kind.Equals("world", StringComparison.OrdinalIgnoreCase) ? "silver-palace-world" : "silver-palace")
+                            : req.GameProfile,
+                        ["skyMode"] = string.IsNullOrWhiteSpace(req.SkyMode)
+                            ? (req.Kind.Equals("world", StringComparison.OrdinalIgnoreCase) ? "daytime" : "studio")
+                            : req.SkyMode,
+                        ["requireLiveRender"] = req.RequireLiveRender,
+                        ["openInEditor"] = req.OpenInEditor,
+                        ["renderVideo"] = req.RenderVideo,
+                        ["outputVideoPath"] = outMp4,
+                    };
+                    var result = renderer.RenderSceneAsync(new Deducer.Core.Engine.RenderRequest(
+                        Guid.NewGuid().ToString("N")[..8], scene, outRoot, outPng,
+                        w, h, samples, req.QualityMode, EngineOptions: opts)).GetAwaiter().GetResult();
+                    if (req.OpenInEditor && result.Success && string.Equals(rendererId, "unreal-native", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var ueDir = Deducer.Media.Engine.UnrealRendererBackend.FindUnreal54Directory();
+                        var uproject = Deducer.Media.Engine.UnrealRendererBackend.FindUprojectPath(_root);
+                        var ueEditor = ueDir != null ? Path.Combine(ueDir, "Engine", "Binaries", "Win64", "UnrealEditor.exe") : null;
+                        if (ueEditor != null && File.Exists(ueEditor) && uproject != null)
+                        {
+                            string? savedLevel = null;
+                            var candidates = new List<string> { Path.Combine(outRoot, "ue54_capture_report.json") };
+                            if (result.BundleManifestPath != null)
+                                candidates.Add(Path.Combine(Path.GetDirectoryName(result.BundleManifestPath)!, "ue54_capture_report.json"));
+                            foreach (var capRep in candidates)
+                            {
+                                if (!File.Exists(capRep)) continue;
+                                try
+                                {
+                                    using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(capRep));
+                                    if (doc.RootElement.TryGetProperty("savedLevelPath", out var sl))
+                                        savedLevel = sl.GetString();
+                                    if (!string.IsNullOrWhiteSpace(savedLevel)) break;
+                                }
+                                catch { }
+                            }
+                            var umapExists = false;
+                            if (!string.IsNullOrWhiteSpace(savedLevel) && savedLevel.StartsWith("/Game/", StringComparison.OrdinalIgnoreCase))
+                            {
+                                var rel = savedLevel["/Game/".Length..].Replace('/', Path.DirectorySeparatorChar) + ".umap";
+                                var diskPath = Path.Combine(Path.GetDirectoryName(uproject)!, "Content", rel);
+                                umapExists = File.Exists(diskPath) && new FileInfo(diskPath).Length > 1024;
+                            }
+                            if (!umapExists)
+                            {
+                                return Reply.Json(result with
+                                {
+                                    Success = false,
+                                    Status = "Failed",
+                                    Error = $"UE 5.4 level was not saved on disk ({savedLevel ?? "null"}); aborted launching empty Editor.",
+                                }, 422);
+                            }
+                            var edArgs = $"\"{uproject}\" \"{savedLevel}\"";
+                            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(ueEditor, edArgs) { UseShellExecute = true });
+                        }
+                    }
+                    return Reply.Json(result, result.Success ? 200 : 422);
                 }
-
-                var outRoot = Path.Combine(s.Settings.OutputDir, "renders", DateTimeOffset.UtcNow.ToString("yyyyMMdd_HHmmss"));
-                Directory.CreateDirectory(outRoot);
-                var w = req.Width > 0 ? req.Width : s.Settings.DefaultRenderWidth;
-                var h = req.Height > 0 ? req.Height : s.Settings.DefaultRenderHeight;
-                var samples = req.Samples > 0 ? req.Samples : s.Settings.DefaultRenderSamples;
-
-                var scene = adapter.BuildNormalizedSceneAsync(new Deducer.Core.Engine.AssetAdapterQuery(
-                    req.AssetPath,
-                    req.Kind,
-                    MaxNodes: req.RingCount > 0 ? 1500 : 600,
-                    BundleExportDir: outRoot,
-                    HalfExtentMeters: req.HalfExtentMeters > 0 ? req.HalfExtentMeters : 64f,
-                    MaxCells: req.RingCount > 0 ? Math.Max(12, (req.RingCount + 1) * 4) : 6,
-                    RingCount: req.RingCount,
-                    RingStepMeters: req.HalfExtentMeters > 0 ? req.HalfExtentMeters : 64f,
-                    IncludeLandscape: true)).GetAwaiter().GetResult();
-                var outPng = Path.Combine(outRoot, "render.png");
-                var opts = new Dictionary<string, object?>
+                finally
                 {
-                    ["gameProfile"] = string.IsNullOrWhiteSpace(req.GameProfile)
-                        ? (req.Kind.Equals("world", StringComparison.OrdinalIgnoreCase) ? "silver-palace-world" : "silver-palace")
-                        : req.GameProfile,
-                    ["skyMode"] = string.IsNullOrWhiteSpace(req.SkyMode)
-                        ? (req.Kind.Equals("world", StringComparison.OrdinalIgnoreCase) ? "daytime" : "studio")
-                        : req.SkyMode,
-                    ["requireLiveRender"] = req.RequireLiveRender,
-                };
-                var result = renderer.RenderSceneAsync(new Deducer.Core.Engine.RenderRequest(
-                    Guid.NewGuid().ToString("N")[..8], scene, outRoot, outPng,
-                    w, h, samples, req.QualityMode, EngineOptions: opts)).GetAwaiter().GetResult();
-                return Reply.Json(result, result.Success ? 200 : 422);
+                    _ueRenderGate.Release();
+                }
             }
             case ("GET", "anims"):
             {
@@ -980,6 +1127,11 @@ internal sealed class Backend : IDisposable
                 var (start, fps, events) = s.Media.SequenceEvents(sequence);
                 return Reply.Json(s.Audio.SequenceCues(sequence, events.Select(e => new SequenceEvent(e.Time, e.Id)).ToArray(), start, fps,
                     Text("voice"), Text("text") ?? s.Settings.Language));
+
+            case ("GET", "story/levels"):
+                var levelSequence = s.Library.Get(Need("path")).Path;
+                var (levelStart, levelFps, levelEvents) = s.Media.SequenceEvents(levelSequence);
+                return Reply.Json(s.Audio.SequenceLevels(levelSequence, levelEvents.Select(e => new SequenceEvent(e.Time, e.Id)).ToArray(), levelStart, levelFps));
 
             // A recorded timeline, sent in pieces because it can be hundreds of megabytes.
             case ("POST", "video"):
@@ -1087,6 +1239,7 @@ internal sealed class Backend : IDisposable
     public void Dispose()
     {
         _memoryTimer.Dispose();
+        _ueRenderGate.Dispose();
         _orchestrator.Dispose();
     }
 

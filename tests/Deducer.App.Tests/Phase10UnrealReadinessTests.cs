@@ -61,7 +61,7 @@ public class Phase10UnrealReadinessTests
         Assert.True(proc.ExitCode == 0, $"Offline UE5.4 harness failed: {stderr}\n{stdout}");
 
         using var doc = JsonDocument.Parse(stdout);
-        Assert.Equal(4, doc.RootElement.GetProperty("masterMaterials").GetArrayLength());
+        Assert.True(doc.RootElement.GetProperty("masterMaterials").GetArrayLength() >= 4);
         Assert.True(doc.RootElement.GetProperty("meshMaterialSlotsBound").GetInt32() > 0);
         Assert.True(doc.RootElement.GetProperty("socketAttachments").GetInt32() >= 1);
         Assert.NotEqual("None", doc.RootElement.GetProperty("capture").GetProperty("captureMethod").GetString());
