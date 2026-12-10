@@ -40,6 +40,12 @@ _Grey timeline tracks, as a class (roadmap L17): which types exist, which now pl
 - **Why the view reloads is now written down (`MainForm.cs`)**: every WebView2 failure that reloads the page (and with it the map and the shaders) is appended to `%LOCALAPPDATA%\DEDUCERiew-failures.log` with its kind (GPU process gone, renderer unresponsive or out of memory). The cause of the freezes is not found yet.
 - Measured, not fixed yet: 202 exact duplicate meshes of 69,688 in Cut011_H (141 the same mesh in two cells), too few to be all of the flicker; 160 cells loaded where the cutscene names 16. Checked: Debug selftest on Cut011_H; Release not rebuilt (DEDUCER was open).
 
+### 0.7.17.8 (2026-12-10)
+- **Cutscenes with no game camera fell back to the free camera (`SequenceReader.cs`)**: a camera whose level was not found was read as an "actor", so the camera cut that names it had no camera (Act017c, whole cut). A binding a camera cut names is a camera now; Act017c has a camera in all 94 samples. Sequence cache `sequence-v25`.
+- **A camera cut could only use a camera of its own sequence (`sequence.ts`)**: binding IDs may name a binding in a parent sequence (`ResolveParentIndex`) or in a sibling shot sequence (an FXSEQ cutting to its ANISEQ's camera; 5 cuts in the audit of 6,882 sequences). Camera cuts and attachments now look in the parents, then in their other shot sequences.
+- **Found, not fixed: shots placed by a run-time anchor**. In Chapter000 Cut004 the shots from 32 s are attached to `MainAnchorActor`, a spawnable whose only transform section is empty: its place is set by the game when the cutscene starts (the sequence also carries an empty `SPPlayerLITransitionAssetUserData`). Those shots play around 0,0,0. Chapter800 Cut020/Cut020_H open `LI_LD_PD_AbandonedOffice` at its own origin for the same kind of reason (the game places the level instance; 29 of its 134 meshes match nearby SP_OW_Main cells, without one agreed offset). No position is guessed.
+- Checked: Debug selftests (camera trace of Act017c and Cut004; audit of 192 cuts and 6,882 sequences for camera cuts, attachments and maps). Release not rebuilt (DEDUCER was open).
+
 ## 0.7.16 (2026-12-10) — Time of day of open-world maps
 
 _Which sun, sky light and exposure a map with the game's sky manager uses (roadmap L15)._

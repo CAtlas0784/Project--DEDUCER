@@ -77,6 +77,11 @@ public sealed class SequenceReader(ISequenceSource source)
             tracks.AddRange(fromLevel.Where(t => t.Name.StartsWith("Lens", StringComparison.Ordinal) || !animated.Contains((t.Binding, t.Type))));
             foreach (var track in tracks.Where(t => t is { Type: "transform", RawType: not "LevelTransform" }))
                 FillTransform(track, fromLevel.FirstOrDefault(t => t.Type == "transform" && t.Binding == track.Binding));
+            // A binding a camera cut points at is a camera, even when its actor's level was not found (Act017c Shot001a's
+            // CineCameraActor0): it used to stay an "actor", so the cut had no camera and the view fell back to the free one.
+            var cutTargets = tracks.Where(t => t.Type == "cameraCut").SelectMany(t => t.Sections).Select(x => x.Binding).OfType<string>().ToHashSet();
+            for (var i = 0; i < bindings.Count; i++)
+                if (cutTargets.Contains(bindings[i].Id) && bindings[i].Kind is "actor" or "spawnable") bindings[i] = bindings[i] with { Kind = "camera" };
             AddCameraAngles(tracks, bindings);
             EventCallsToStates(tracks, bindings);
             AddShotFxMap(bindings, tracks);

@@ -130,8 +130,15 @@ type PoolEntry = { all: Character[]; free: Character[] }
 export type Level = { sequence: Sequence; actors: Map<string, Actor>; cuts: Section[]; shots: { section: Section; level: Level | null }[]; group: THREE.Group; up: Level | null }
 
 /** An attach target is looked up in the sequence itself, then in the sequences above it: a shot's `MoveActor` attaches to the main sequence's anchor actor. */
+/**
+ * A binding ID (FMovieSceneObjectBindingID) can name a binding in a parent sequence (ResolveParentIndex) or in a
+ * sibling shot sequence: an FXSEQ cuts to the camera of its shot's ANISEQ. Look up the parents first, then their
+ * other shot sequences.
+ */
 function findActor(level: Level, id: string): Actor | undefined {
   for (let l: Level | null = level; l; l = l.up) { const a = l.actors.get(id); if (a) return a }
+  for (let l: Level | null = level.up; l; l = l.up)
+    for (const { level: child } of l.shots) { const a = child && child !== level ? child.actors.get(id) : undefined; if (a) return a }
   return undefined
 }
 export type Missing = { path: string; reason: string; status?: string | null; container?: string | null; detail?: string | null }
@@ -722,7 +729,7 @@ export class SequencePlayer {
     for (const actor of level.actors.values()) this.evaluateActor(actor, level, time)
     for (const actor of level.actors.values()) if (actor.keyed.length) this.sampleKeys(actor, time)
     const cut = at(level.cuts, time)
-    if (cut?.binding) this.camera = level.actors.get(cut.binding)?.camera ?? this.camera
+    if (cut?.binding) this.camera = findActor(level, cut.binding)?.camera ?? this.camera
     for (const { section, level: child } of level.shots) {
       if (!child) continue
       if (time >= section.start && time < section.end) {
