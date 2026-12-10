@@ -11,8 +11,10 @@ public sealed record LevelToggle(double Time, long Id, bool Shown, string How, l
 /// <param name="Before">Earlier cuts of the same dungeon whose level changes give the state the sequence starts in.</param>
 /// <param name="Start">Shown or hidden for every level of <paramref name="Levels"/> when the sequence starts.</param>
 /// <param name="Toggles">The sequence's own changes, by time.</param>
+/// <param name="Foreign">Sublevel files the table gives to another world: a persistent map may list other places'
+/// levels (<c>Dun_Airship_P</c> lists the Cemetery's), which the game streams only there.</param>
 public sealed record StoryLevels(string? Graph, long World, IReadOnlyList<StoryLevel> Levels, IReadOnlyList<string> Before,
-    IReadOnlyDictionary<long, bool> Start, IReadOnlyList<LevelToggle> Toggles, int Unresolved);
+    IReadOnlyDictionary<long, bool> Start, IReadOnlyList<LevelToggle> Toggles, int Unresolved, IReadOnlyList<string>? Foreign = null);
 
 /// <summary>
 /// Which sublevels of a dungeon are loaded during a sequence. Dungeon sublevels are <c>LevelStreamingDynamic</c>
@@ -78,7 +80,10 @@ public sealed partial class AudioService
             if (timeOf(n.Node) is not { } when) { unresolved++; continue; }
             toggles.AddRange(n.Changes.Where(c => state.ContainsKey(c.Id)).Select(c => new LevelToggle(when.Time, c.Id, c.Shown, when.How, n.Node)));
         }
-        return new StoryLevels(name, world, levels, before, state, toggles.OrderBy(t => t.Time).ThenBy(t => t.Node).ToArray(), unresolved);
+        var mine = levels.Select(l => l.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var foreign = sublevels.Values.Where(l => l.World != world && !mine.Contains(l.Level.Path)).Select(l => l.Level.Path)
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        return new StoryLevels(name, world, levels, before, state, toggles.OrderBy(t => t.Time).ThenBy(t => t.Node).ToArray(), unresolved, foreign);
     }
 
     /// <summary>Nodes of a graph that load or unload levels; a node unloads after it loads, as listed.</summary>

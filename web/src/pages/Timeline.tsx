@@ -275,7 +275,11 @@ export default function Timeline({ params }: PageProps) {
   // restarts the shader warm-up. Reset when the cutscene or the map changes.
   const [envFirstPass, setEnvFirstPass] = useState('')
   const envKey = `${path}|${effectiveEnvMap}`
-  if (envStats && !envStats.loading && envFirstPass !== envKey) setEnvFirstPass(envKey)
+  // Only this cutscene's own load counts: the streamer also reports between loads (culling, the previous scene),
+  // and a "not loading" from before the load starts would release Play over an empty set.
+  const envSawLoading = useRef('')
+  if (envStats?.loading) envSawLoading.current = envKey
+  if (envStats && !envStats.loading && envStats.overview && envSawLoading.current === envKey && envFirstPass !== envKey) setEnvFirstPass(envKey)
   const envReady = envFirstPass === envKey
   // The map's own lights, read once the map and its sublevels are known.
   useEffect(() => {

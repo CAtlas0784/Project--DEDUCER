@@ -11,6 +11,8 @@ export interface StoryLevels {
   start: Record<string, boolean>
   toggles: { time: number; id: number; shown: boolean; how: string; node: number }[]
   unresolved: number
+  /** Sublevel files the game's table gives to another world (another place listed by the same persistent map). */
+  foreign?: string[] | null
 }
 
 /**
@@ -43,6 +45,11 @@ export function levelStateAt(data: StoryLevels, firstShown: ReadonlyMap<string, 
     if (t.time > time) break
     const key = keyOf.get(t.id)
     if (key) state.set(key, t.shown)
+  }
+  // Other places' levels stay out, unless the sequence itself shows one of their actors.
+  for (const path of data.foreign ?? []) {
+    const key = levelKey(path)
+    if (!state.has(key) && !firstShown.has(key)) state.set(key, false)
   }
   return state
 }
