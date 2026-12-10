@@ -104,6 +104,8 @@
 
 - **Later**: `0.7.17.4` prestreaming (LGTMaps per range from the game's track), checks owed by .2/.3 run, full audit 98.5 % of 237,337 tracks. L17 group 1 done; tag `v0.7.17.4` (asked by the user). Next: group 2.
 
+- **2026-12-10 evening (Claude Sonnet 5.5, asked by the user)**: fixes 0.7.17.5-0.7.17.8 (CI tests, release notes from tag, overview/cues cache, monotonic loading %, river water colour, view-failure log, camera cuts). Tags v0.7.17.4 and v0.7.17.5 pushed; v0.7.17.5 CI passed. **State**: 0.7.17.8 committed, NOT pushed (Gitea auth failed; user pushes). Release not rebuilt (DEDUCER was open): rebuild Release + web/dist first. **Open**: run-time anchor shots (Cut004 `MainAnchorActor` empty transform) and LI_LD_PD_AbandonedOffice placement: ask the user (leave at origin with a warning, or estimate); flicker in open world (202 duplicates only, cause not found); 16 vs 160 cells (frustum check was broken); freezes: read `%LOCALAPPDATA%\DEDUCERiew-failures.log`; L17 groups 2-4.
+
 ## START HERE (next session) — 0.7.x order, written 2026-12-10 by Claude (Sonnet 5.5)
 
 The previous chat was too long to continue cheaply; a new chat should read `AGENTS.md`, `docs/ROADMAP.md` (L1-L17) and this list, and work it top to bottom without asking before each item. Save state here after each item (2-3 lines), one commit per category, push at the end of a block.
