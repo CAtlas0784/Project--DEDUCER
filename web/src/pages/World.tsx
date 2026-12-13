@@ -128,7 +128,7 @@ export default function World({ params }: PageProps) {
         cullAccum = 0
         lastCullPos.copy(vp.camera.position)
         lastCullDir.copy(curDir)
-        streamer.updateCulling(vp.camera.position, 1600, undefined, vp.camera)
+        streamer.updateCulling(vp.camera.position, 1600, undefined, vp.camera, vp.renderer.shadowMap.enabled)
         if (
           autoStream
           && (vp.orbit.target.distanceToSquared(lastStreamTargetRef.current) > 80 * 80 || curDir.dot(lastStreamDir) < 0.82)
@@ -217,7 +217,7 @@ export default function World({ params }: PageProps) {
       vp.orbit.update()
       vp.nav.setHome()
       lastStreamTargetRef.current.copy(target)
-      streamer.updateCulling(vp.camera.position, 2400, undefined, vp.camera)
+      streamer.updateCulling(vp.camera.position, 2400, undefined, vp.camera, vp.renderer.shadowMap.enabled)
       return
     }
 
@@ -245,7 +245,7 @@ export default function World({ params }: PageProps) {
       framedOnceRef.current = true
       vp.frame(box)
       lastStreamTargetRef.current.copy(vp.orbit.target)
-      streamer.updateCulling(vp.camera.position, 2400, undefined, vp.camera)
+      streamer.updateCulling(vp.camera.position, 2400, undefined, vp.camera, vp.renderer.shadowMap.enabled)
     }
   }, [stats?.renderables, stats?.streamedCells, stats?.loading])
 

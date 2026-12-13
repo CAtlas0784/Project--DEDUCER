@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.7.20 (2026-12-13) — Full multi-stage culling pipeline
+
+_Every rendering and simulation system now participates in culling: Hi-Z occlusion, per-instance culling and LOD, shadows, lights, effects, DoF, characters, and geometry caches (roadmap L5)._
+- **Software Hi-Z occlusion culling (`occlusion.ts`, `world.ts`)**: `OcclusionCuller` rasterizes up to `48` large opaque single-sided occluders (`<= 2,500` tris each, `8,000` tri budget) into a `64×36` 4-level max-depth pyramid with depth-proportional conservative bias and skips occluded non-terrain nodes and `InstancedMesh` instances beyond `12 m`.
+- **Per-instance culling & dynamic LOD (`world.ts`)**: `InstancedMesh` nodes compact visible instance matrices per frame (skipping distance, screen-size, frustum, and occluded instances) and switch `inst.geometry` LOD by nearest visible instance distance (`UnrealLod` `ScreenSize` formula).
+- **Shadow-caster & light culling (`world.ts`, `mapLights.ts`, `vfxLights.ts`)**: `WorldSceneStreamer` culls `castShadow` on nodes beyond `55 m` or tiny props (`r < 0.35 m` beyond `18 m`) while preserving near-camera frustum-edge casters (`<= 25 m`, `r >= 1.5 m`) when shadows are enabled; `MapLightRig` and `VfxLightPool` cull lights whose bounding spheres lie outside the camera frustum. `levelOff` / `userHidden` nodes short-circuit before distance/frustum work.
+- **Effects, DoF, characters & geometry caches (`vfx.ts`, `dof.ts`, `mapEffects.ts`, `character.ts`, `geocache.ts`, `sequence.ts`, `viewport.ts`, `Timeline.tsx`, `World.tsx`, `util.ts`)**: `MapEffects` replaces the behind-camera dot check with full `THREE.Frustum` + distance culling; `NiagaraVfxGroup` exposes `boundingRadiusMeters` and `hasActiveParticles` so `SequencePlayer` skips off-screen VFX simulation and `DofPass` skips empty `vfx:` groups in its late composite pass; `Character` adds `worldSphere` frustum culling and distance animation LOD (`25 m` / `50 m`); `GeometryCacheMesh` precomputes `localSphere`/`worldSphere` to skip off-screen Alembic frame uploads. `warmUp` temporarily disables sequence culling so every shot compiles shaders cleanly.
+- **Verified**: `web/mock/check-culling.ts` (wall, side/above/front, `12 m` bubble, open-arch doorway tests), `web/mock/check-vfx.ts`, `npm run build` (`720ms`), `Deducer.App -c Release` (`0` errors), `Deducer.Media.Tests` (`60/60`), `ConfigTests` (`24/24`). Release `--selftest` on CBT `1.0.63.6`:
+  - `Cut011_H` (`SP_OW_Main`): `streamedCells: 96`, `cullMs: 3.9–5.7 ms`, Shot 2 `occlusionCulled: 155` with **A/B pixel diff `meanRgbDiff = 0`, `pctOver10 = 0`** (zero visible holes), `instancesCulled: 146–915`, `charsCulled: 8–14`, live playback `avgMs: 36.86 ms`.
+  - `Chapter000 Cut020_H` (`t = 51 s`): `shown: 567`, `frustumCulled: 1,334`, `occlusionCulled: 2`, `distanceCulled: 1,127`, `instancesCulled: 50`, `shadowCastersCulled: 2,651`, `seqCull` (`charsCulled: 2`, `vfxCulled: 6`), `mapEffects.culling.distanceCulled: 18`, `cullMs: 1.8 ms`.
+  - `Chapter000 Cut004` (`t = 35 s`): `occlusionCulled: 136`, `frustumCulled: 602`, `instancesCulled: 67`, `shadowCastersCulled: 3,542`, `charsCulled: 29`, `domWarn35: true`.
+
 ## 0.7.19 (2026-12-13) — Multi-build cache preservation (Beta 1.05 prep)
 
 _Keep per-build media caches and keys side-by-side when switching between CBT and Beta 1.05._

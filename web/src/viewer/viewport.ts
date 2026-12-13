@@ -255,6 +255,10 @@ export class Viewport {
   /** Draws one frame now through the same path as the render loop (canvas or bloom composer). */
   renderNow() { this.render() }
 
+  get dofStats() {
+    return this.dofPass ? { lateCount: this.dofPass.lastLateCount, lateSkipped: this.dofPass.lastLateSkipped } : null
+  }
+
   private bars?: HTMLDivElement[]
   private barsKey = 'none'
 

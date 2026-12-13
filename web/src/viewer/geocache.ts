@@ -10,12 +10,32 @@ type Frame = { time: number; position: Float32Array; normal: Int8Array; index: U
 export class GeometryCacheMesh {
   readonly mesh: THREE.Mesh
   readonly duration: number
+  readonly localSphere: THREE.Sphere
   private shown = -1
   private readonly frames: Frame[]
 
   private constructor(frames: Frame[], material: THREE.Material) {
     this.frames = frames
     this.duration = frames[frames.length - 1].time
+    let minX = Infinity, minY = Infinity, minZ = Infinity
+    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity
+    for (const f of frames) {
+      const p = f.position
+      for (let i = 0; i < p.length; i += 3) {
+        if (p[i] < minX) minX = p[i]
+        if (p[i] > maxX) maxX = p[i]
+        if (p[i + 1] < minY) minY = p[i + 1]
+        if (p[i + 1] > maxY) maxY = p[i + 1]
+        if (p[i + 2] < minZ) minZ = p[i + 2]
+        if (p[i + 2] > maxZ) maxZ = p[i + 2]
+      }
+    }
+    const cx = Number.isFinite(minX) ? (minX + maxX) * 0.5 : 0
+    const cy = Number.isFinite(minY) ? (minY + maxY) * 0.5 : 0
+    const cz = Number.isFinite(minZ) ? (minZ + maxZ) * 0.5 : 0
+    const r = Number.isFinite(minX) ? Math.max(0.5, Math.hypot(maxX - minX, maxY - minY, maxZ - minZ) * 0.5) : 1
+    this.localSphere = new THREE.Sphere(new THREE.Vector3(cx, cy, cz), r)
+
     const vertices = Math.max(...frames.map((f) => f.position.length / 3))
     const indices = Math.max(...frames.map((f) => f.index.length))
     const geometry = new THREE.BufferGeometry()
@@ -24,10 +44,15 @@ export class GeometryCacheMesh {
     geometry.setAttribute('position', position)
     geometry.setAttribute('normal', new THREE.InterleavedBufferAttribute(normals, 3, 0, true))
     geometry.setIndex(new THREE.BufferAttribute(new Uint32Array(indices), 1).setUsage(THREE.DynamicDrawUsage))
+    geometry.boundingSphere = this.localSphere.clone()
     this.mesh = new THREE.Mesh(geometry, material)
     // The bounds change every frame and are not worth recomputing.
     this.mesh.frustumCulled = false
     this.setTime(0)
+  }
+
+  worldSphere(out: THREE.Sphere): THREE.Sphere {
+    return out.copy(this.localSphere).applyMatrix4(this.mesh.matrixWorld)
   }
 
   static async load(path: string, material: THREE.Material, signal?: AbortSignal) {

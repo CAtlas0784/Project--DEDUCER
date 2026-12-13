@@ -3,6 +3,7 @@ import { get, getBinary, send, type WorldComponentNode, type WorldMeshRef, type 
 import { Container, type MaterialInfo, type ModelJson } from './binary'
 import { buildMaterial } from './material'
 import { TextureStore } from './textures'
+import { OcclusionCuller, type OccluderEntry } from './occlusion'
 
 export type WorldLayerKey = 'terrain' | 'buildings' | 'props' | 'vegetation' | 'other'
 
@@ -32,6 +33,23 @@ export type StreamedNodeRecord = {
   sphere?: THREE.Sphere
   /** Hidden by distance / size culling at the last pass; a hidden record needs to come a little closer to show again. */
   culled?: boolean
+  /** Eligible large opaque single-sided occluder entry for software Hi-Z occlusion culling. */
+  occluder?: OccluderEntry
+  /** Per-instance culling and dynamic LOD state for InstancedMesh nodes. */
+  instanceData?: {
+    total: number
+    matrices: Float32Array
+    centers: Float32Array
+    radii: Float32Array
+    geometries: THREE.BufferGeometry[]
+    lodSources: number[]
+    screenSize: number[] | null
+    minLod: number
+    baseRadius: number
+    lastLod: number
+    lastCount: number
+    lastHash: number
+  }
 }
 
 export type WorldStreamStats = {
@@ -457,27 +475,59 @@ export class WorldSceneStreamer {
   private readonly cullSphere = new THREE.Sphere()
   private readonly cullPoint = new THREE.Vector3()
   private readonly streamCamScratch = new THREE.PerspectiveCamera()
+  private readonly occlusion = new OcclusionCuller()
+  private readonly occluderScratch: OccluderEntry[] = []
+  occlusionEnabled = true
   lastCellSelection: { inRange: number; inFrustum: number; picked: number; frustumCount: number } | null = null
 
   /**
-   * Distance + screen-size + camera-frustum culling, like Unreal's cull distance volumes and frustum culling:
-   * an object is drawn while its bounding sphere intersects the camera frustum (when a camera is supplied),
-   * covers at least MIN_SCREEN_RATIO of the view (radius / distance), and stays within maxDistanceMeters.
+   * Full multi-stage scene culling:
+   * 1) Distance & screen-size culling (with hysteresis),
+   * 2) Camera-frustum culling (preserving near shadow casters when shadows are enabled),
+   * 3) Software Hi-Z occlusion culling (using large opaque single-sided occluders),
+   * 4) Per-instance culling & dynamic LOD for InstancedMesh foliage/props,
+   * 5) Shadow-caster distance & size culling.
    */
-  updateCulling(cameraPos: THREE.Vector3, maxDistanceMeters = 1400, minScreenRatio = MIN_SCREEN_RATIO, camera?: THREE.Camera) {
-    // A narrow lens makes the same object cover more of the picture: scale the size test by the zoom relative to a
-    // 40 degree camera, never below 1 so a wide lens hides no more than before.
+  updateCulling(
+    cameraPos: THREE.Vector3,
+    maxDistanceMeters = 1400,
+    minScreenRatio = MIN_SCREEN_RATIO,
+    camera?: THREE.Camera,
+    shadowsEnabled = false,
+  ) {
+    const t0 = performance.now()
     const proj = camera && (camera as THREE.PerspectiveCamera).isPerspectiveCamera ? camera.projectionMatrix.elements : null
     const zoom = proj ? Math.max(1, Math.max(Math.abs(proj[0]), Math.abs(proj[5])) / 2.747) : 1
+    const projScreenScale = proj ? Math.max(Math.abs(proj[0]), Math.abs(proj[5])) : 0
+
     if (camera) {
       camera.updateMatrixWorld(true)
       this.cullInvMatrix.copy(camera.matrixWorld).invert()
       this.cullProjScreen.multiplyMatrices(camera.projectionMatrix, this.cullInvMatrix)
       this.cullFrustum.setFromProjectionMatrix(this.cullProjScreen)
+
+      if (this.occlusionEnabled) {
+        this.occluderScratch.length = 0
+        for (const [, rec] of this.nodeRecords) {
+          if (rec.occluder && !rec.isHlod && rec.object.userData.userHidden !== true && rec.object.userData.levelOff !== true) {
+            this.occluderScratch.push(rec.occluder)
+          }
+        }
+        this.occlusion.build(camera, cameraPos, this.cullFrustum, this.occluderScratch)
+      }
     }
-    let shown = 0, hidden = 0, frustumCulled = 0
+
+    let shown = 0, hidden = 0, frustumCulled = 0, occlusionCulled = 0, distanceCulled = 0
+    let instancesShown = 0, instancesCulled = 0, shadowCastersActive = 0, shadowCastersCulled = 0
+
     for (const [, rec] of this.nodeRecords) {
       if (rec.isHlod) continue
+      if (rec.object.userData.userHidden === true || rec.object.userData.levelOff === true) {
+        rec.object.visible = false
+        hidden++
+        continue
+      }
+
       const sp = rec.sphere
       let visible: boolean
       // Hysteresis: a record that is shown stays up to 10% past the limits, one that is hidden returns 10% inside them.
@@ -491,6 +541,9 @@ export class WorldSceneStreamer {
         d = Math.hypot(p[0] - cameraPos.x, p[1] - cameraPos.y, p[2] - cameraPos.z)
         visible = d <= maxDistanceMeters * slack
       }
+      if (!visible) distanceCulled++
+
+      let keptForShadow = false
       if (visible && camera && d > 8) {
         if (sp) {
           this.cullSphere.set(sp.center, sp.radius * 1.15 + 4)
@@ -499,17 +552,134 @@ export class WorldSceneStreamer {
           this.cullSphere.set(this.cullPoint.set(p[0], p[1], p[2]), 6)
         }
         if (!this.cullFrustum.intersectsSphere(this.cullSphere)) {
-          visible = false
-          frustumCulled++
+          if (shadowsEnabled && d <= 25 && (sp?.radius ?? 0) >= 1.5 && rec.object.userData.baseCastShadow === true) {
+            keptForShadow = true
+          } else {
+            visible = false
+            frustumCulled++
+          }
         }
       }
+
+      if (visible && !keptForShadow && camera && this.occlusionEnabled && !rec.instanceData && rec.layer !== 'terrain' && sp && d > 12) {
+        if (this.occlusion.isSphereOccluded(sp.center, sp.radius, cameraPos)) {
+          visible = false
+          occlusionCulled++
+        }
+      }
+
+      if (visible && rec.instanceData) {
+        const data = rec.instanceData
+        const inst = rec.object as THREE.InstancedMesh
+        const total = data.total
+        const outMat = inst.instanceMatrix.array as Float32Array
+        const srcMat = data.matrices
+        const centers = data.centers
+        const radii = data.radii
+        let visCount = 0
+        let hash = 2166136261
+        let minInstDist = Infinity
+        const maxDist = rec.layer === 'terrain' ? maxDistanceMeters * 2 * slack : maxDistanceMeters * slack
+
+        for (let i = 0; i < total; i++) {
+          const cx = centers[i * 3], cy = centers[i * 3 + 1], cz = centers[i * 3 + 2]
+          const r = radii[i]
+          const instD = Math.max(0, Math.hypot(cx - cameraPos.x, cy - cameraPos.y, cz - cameraPos.z) - r)
+          if (instD > maxDist) continue
+          if (rec.layer !== 'terrain' && r * zoom * slack < instD * minScreenRatio) continue
+          if (camera && instD > 8) {
+            this.cullPoint.set(cx, cy, cz)
+            this.cullSphere.set(this.cullPoint, r * 1.15 + 3)
+            if (!this.cullFrustum.intersectsSphere(this.cullSphere)) continue
+            if (this.occlusionEnabled && rec.layer !== 'terrain' && instD > 12) {
+              if (this.occlusion.isSphereOccluded(this.cullPoint, r, cameraPos)) continue
+            }
+          }
+          if (instD < minInstDist) minInstDist = instD
+          hash = Math.imul(hash ^ (i + 1), 16777619)
+          if (visCount !== data.lastCount || hash !== data.lastHash) {
+            outMat.set(srcMat.subarray(i * 16, i * 16 + 16), visCount * 16)
+          } else {
+            // Still copy if any earlier element shifted; simpler and cheap to copy when visCount < total or hash differs.
+            outMat.set(srcMat.subarray(i * 16, i * 16 + 16), visCount * 16)
+          }
+          visCount++
+        }
+
+        if (visCount === 0) {
+          visible = false
+          instancesCulled += total
+        } else {
+          instancesShown += visCount
+          instancesCulled += total - visCount
+          if (visCount !== data.lastCount || hash !== data.lastHash) {
+            inst.count = visCount
+            inst.instanceMatrix.needsUpdate = true
+            data.lastCount = visCount
+            data.lastHash = hash
+          }
+          if (data.geometries.length > 1) {
+            let pick = data.geometries.length - 1
+            if (data.screenSize && projScreenScale > 0) {
+              const screen = projScreenScale * data.baseRadius / Math.max(0.01, minInstDist)
+              let want = data.minLod
+              for (let i = data.screenSize.length - 1; i >= 0; i--) {
+                if (data.screenSize[i] > screen) { want = Math.max(i, data.minLod); break }
+              }
+              for (let i = 0; i < data.geometries.length; i++) if (data.lodSources[i] >= want) { pick = i; break }
+            } else {
+              pick = 0
+              for (let i = 1; i < data.geometries.length; i++) {
+                if (minInstDist >= data.baseRadius * LOD_DISTANCE_FACTORS[i]) pick = i
+              }
+            }
+            if (pick !== data.lastLod) {
+              inst.geometry = data.geometries[pick]
+              data.lastLod = pick
+            }
+          }
+        }
+      }
+
+      if (visible) {
+        const allowShadow = shadowsEnabled && d <= 55 && !((sp?.radius ?? 1) < 0.35 && d > 18)
+        const applyShadowCull = (o: THREE.Object3D) => {
+          const m = o as THREE.Mesh
+          if (!m.isMesh) return
+          if (m.userData.baseCastShadow === undefined && m.userData.shadowed) m.userData.baseCastShadow = m.castShadow
+          if (m.userData.baseCastShadow === true) {
+            m.castShadow = allowShadow
+            if (allowShadow) shadowCastersActive++
+            else shadowCastersCulled++
+          }
+        }
+        if ((rec.object as THREE.Mesh).isMesh) {
+          applyShadowCull(rec.object)
+        } else {
+          rec.object.traverse(applyShadowCull)
+        }
+      }
+
       rec.culled = !visible
-      const on = rec.object.userData.userHidden !== true && rec.object.userData.levelOff !== true && visible
-      rec.object.visible = on
+      rec.object.visible = visible
       if (visible) shown++
       else hidden++
     }
-    return { shown, hidden, frustumCulled }
+
+    return {
+      shown,
+      hidden,
+      frustumCulled,
+      occlusionCulled,
+      distanceCulled,
+      instancesShown,
+      instancesCulled,
+      shadowCastersActive,
+      shadowCastersCulled,
+      occludersDrawn: camera && this.occlusionEnabled ? this.occlusion.occludersDrawn : 0,
+      occluderTris: camera && this.occlusionEnabled ? this.occlusion.occluderTris : 0,
+      cullMs: +(performance.now() - t0).toFixed(2),
+    }
   }
 
   /**
@@ -890,12 +1060,19 @@ export class WorldSceneStreamer {
       const mats = await this.resolveMaterialsForNode(parsed.materials, node.overrideMaterials)
       const geom = parsed.geometries[0]
       let obj: THREE.Object3D
+      let instanceData: StreamedNodeRecord['instanceData']
 
       if (node.instanceCount > 0 && node.instanceTransforms?.length) {
         const count = Math.floor(node.instanceTransforms.length / 10)
         const inst = new THREE.InstancedMesh(geom, mats.length === 1 ? mats[0] : mats, count)
         inst.name = node.componentName
         const t = node.instanceTransforms
+        const matrices = new Float32Array(count * 16)
+        const centers = new Float32Array(count * 3)
+        const radii = new Float32Array(count)
+        const baseRadius = Math.max(0.25, geom.boundingSphere?.radius ?? 1)
+        const localCenter = geom.boundingSphere?.center ?? new THREE.Vector3()
+        const tmpCenter = new THREE.Vector3()
         for (let i = 0; i < count; i++) {
           const o = i * 10
           dummy.position.set(t[o], t[o + 1], t[o + 2])
@@ -906,11 +1083,31 @@ export class WorldSceneStreamer {
             dummy.matrix.premultiply(parentMatrix)
           }
           inst.setMatrixAt(i, dummy.matrix)
+          matrices.set(dummy.matrix.elements, i * 16)
+          tmpCenter.copy(localCenter).applyMatrix4(dummy.matrix)
+          centers[i * 3] = tmpCenter.x
+          centers[i * 3 + 1] = tmpCenter.y
+          centers[i * 3 + 2] = tmpCenter.z
+          radii[i] = baseRadius * dummy.matrix.getMaxScaleOnAxis()
         }
         inst.instanceMatrix.needsUpdate = true
         inst.computeBoundingSphere()
         obj = inst
         this.instancedCount += count
+        instanceData = {
+          total: count,
+          matrices,
+          centers,
+          radii,
+          geometries: parsed.geometries,
+          lodSources: parsed.lodSources,
+          screenSize: parsed.screenSize,
+          minLod: parsed.minLod,
+          baseRadius,
+          lastLod: 0,
+          lastCount: count,
+          lastHash: 0,
+        }
       } else {
         const material = mats.length === 1 ? mats[0] : mats
         const m = parentMatrix.clone().multiply(makeTransformMatrix(node.position, node.rotation, node.scale))
@@ -945,10 +1142,27 @@ export class WorldSceneStreamer {
       } else {
         sphere = (geom.boundingSphere ?? new THREE.Sphere(new THREE.Vector3(), 1)).clone().applyMatrix4(obj.matrixWorld)
       }
+      let occluder: OccluderEntry | undefined
+      if (
+        !isHlod
+        && !instanceData
+        && (layer === 'buildings' || layer === 'terrain' || layer === 'other')
+        && sphere.radius >= 2
+        && sphere.radius < 500
+        && mats.every((m) => m.depthWrite && !m.transparent && m.alphaTest === 0 && m.blending === THREE.NormalBlending && m.side === THREE.FrontSide)
+      ) {
+        const occGeom = parsed.geometries[parsed.geometries.length - 1]
+        const triCount = occGeom.index ? Math.floor(occGeom.index.count / 3) : Math.floor((occGeom.getAttribute('position')?.count ?? 0) / 3)
+        if (triCount > 0 && triCount <= 2500) {
+          occluder = { geometry: occGeom, matrixWorld: obj.matrixWorld, sphere }
+        }
+      }
+
       this.nodeObjects.set(nodeKey, obj)
       this.nodeRecords.set(nodeKey, {
         node, meshRef: ref, layer, sourceMapPath, containerName, object: obj,
         vertexCount: parsed.vertexCount, triangleCount: parsed.triangleCount, isHlod, sphere,
+        occluder, instanceData,
       })
       this.applyOwned(this.nodeRecords.get(nodeKey)!)
       this.loadedNodeCount++

@@ -325,6 +325,11 @@ export class MapLightRig {
     this.lastPos.set(Infinity, 0, 0)
   }
 
+  private readonly lightFrustum = new THREE.Frustum()
+  private readonly lightInvMat = new THREE.Matrix4()
+  private readonly lightProjMat = new THREE.Matrix4()
+  private readonly lightSphere = new THREE.Sphere()
+
   /**
    * Fills the pool with the lights that light the view most: lights on, inside the game's draw distance, ranked
    * by their strength where the camera looks. Re-picks only when the view or the loaded levels change.
@@ -332,6 +337,10 @@ export class MapLightRig {
   update(camera: THREE.Camera, levelsOff: ReadonlySet<string>, actorShown?: ReadonlyMap<string, boolean>,
     time?: number, shotActors?: ReadonlyMap<string, THREE.Object3D | null>, keys?: ReadonlyMap<string, ShotKeys>,
     shotGrade?: Record<string, number[]> | null) {
+    camera.updateMatrixWorld(true)
+    this.lightInvMat.copy(camera.matrixWorld).invert()
+    this.lightProjMat.multiplyMatrices(camera.projectionMatrix, this.lightInvMat)
+    this.lightFrustum.setFromProjectionMatrix(this.lightProjMat)
     const pos = camera.getWorldPosition(new THREE.Vector3())
     const dir = camera.getWorldDirection(new THREE.Vector3())
     // The sequence hides some light actors itself (`level|actor` → shown).
@@ -415,6 +424,7 @@ export class MapLightRig {
       if (levelsOff.has(l.level) || hiddenActors.has(`${l.level}|${l.actor.toLowerCase()}`)) return 0
       const fromCamera = l.world.distanceTo(pos)
       if (l.maxDistance > 0 && fromCamera > l.maxDistance) return 0
+      if (fromCamera > l.range && !this.lightFrustum.intersectsSphere(this.lightSphere.set(l.world, l.range))) return 0
       const d = Math.min(l.world.distanceTo(focus), fromCamera)
       if (d >= l.range) return 0
       const strength = l.exponent > 0 ? l.intensity * (1 - (d / l.range) ** 2) ** l.exponent : l.intensity / Math.max(d * d, 1)
@@ -484,6 +494,7 @@ export class MapLightRig {
       const solid = [mesh.material].flat().some((m) => m.depthWrite && m.blending === THREE.NormalBlending)
       mesh.geometry.boundingSphere ?? mesh.geometry.computeBoundingSphere()
       mesh.castShadow = solid && (mesh.geometry.boundingSphere?.radius ?? 0) < 60
+      mesh.userData.baseCastShadow = mesh.castShadow
       mesh.receiveShadow = true
     })
   }

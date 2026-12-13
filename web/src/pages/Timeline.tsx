@@ -359,6 +359,7 @@ export default function Timeline({ params }: PageProps) {
     const canvas = v.renderer.domElement
     canvas.style.visibility = 'hidden'
     v.suspended = true
+    player.cullingEnabled = false
     void warmUp(v.renderer, v.scene, times, (t) => {
       const camera = applyTimeRef.current!(t)
       if (camera !== v.camera && (camera as PerspectiveCamera).isPerspectiveCamera && (camera as PerspectiveCamera).aspect !== v.camera.aspect) {
@@ -366,12 +367,13 @@ export default function Timeline({ params }: PageProps) {
         ;(camera as PerspectiveCamera).updateProjectionMatrix()
       }
       camera.getWorldPosition(cullPos)
-      envStreamerRef.current?.updateCulling(cullPos, 1400, 0.002, camera)
+      envStreamerRef.current?.updateCulling(cullPos, 1400, 0.002, camera, v.renderer.shadowMap.enabled)
       v.activeCamera = c.gameCamera ? player.camera : null
       return camera
     }, (camera) => v.sceneTarget(camera), () => v.renderNow(), setWarming, abort.signal)
       .catch(() => {})
       .finally(() => {
+        player.cullingEnabled = true
         canvas.style.visibility = ''
         v.suspended = false
         warmingRef.current = false
@@ -563,7 +565,7 @@ export default function Timeline({ params }: PageProps) {
               lastCullPos.copy(cullPos)
               lastCullDir.copy(cullDir)
               lastCullFov = fov
-              window.deducerCull = streamer.updateCulling(cullPos, 1400, 0.002, cam)
+              window.deducerCull = streamer.updateCulling(cullPos, 1400, 0.002, cam, v.renderer.shadowMap.enabled)
             }
             if (!c.gameCamera && !streamer.isLoading) {
               const now = performance.now()

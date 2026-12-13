@@ -1,6 +1,22 @@
 declare global {
   /** Live viewer objects, read by the app's self test. */
-  interface Window { deducer?: Record<string, unknown>; deducerCull?: { shown: number; hidden: number; frustumCulled?: number } }
+  interface Window {
+    deducer?: Record<string, unknown>
+    deducerCull?: {
+      shown: number
+      hidden: number
+      frustumCulled?: number
+      occlusionCulled?: number
+      distanceCulled?: number
+      instancesShown?: number
+      instancesCulled?: number
+      shadowCastersActive?: number
+      shadowCastersCulled?: number
+      occludersDrawn?: number
+      occluderTris?: number
+      cullMs?: number
+    }
+  }
 }
 
 export const cn = (...parts: (string | false | null | undefined)[]) => parts.filter(Boolean).join(' ')

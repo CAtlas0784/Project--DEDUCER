@@ -146,6 +146,7 @@ type Actor = {
   keyed: { key: keyof ShotKeys; sections: Section[] }[]
   castShadow: Section[]
   emptyAnchor: boolean
+  lastAnimEvalTime?: number
 }
 type ActorSpec = { actor: Actor; key: string; modelPath: string; assemble: boolean; interval: [number, number] }
 type PoolEntry = { all: Character[]; free: Character[] }
@@ -248,6 +249,16 @@ export class SequencePlayer {
   runtimeAnchor: { anchor: string; path: string } | null = null
   private cameraActor: { actor: Actor; level: Level; time: number } | null = null
   private fallbackAnchor: { anchor: string; path: string } | null = null
+  cullingEnabled = true
+  cullStats = { charsDrawn: 0, charsCulled: 0, charsAnimLodSkipped: 0, vfxDrawn: 0, vfxCulled: 0, geoDrawn: 0, geoCulled: 0 }
+  private readonly evalFrustum = new THREE.Frustum()
+  private readonly evalInvMat = new THREE.Matrix4()
+  private readonly evalProjMat = new THREE.Matrix4()
+  private readonly evalCamScratch = new THREE.PerspectiveCamera()
+  private readonly evalCamPos = new THREE.Vector3()
+  private readonly evalSphere = new THREE.Sphere()
+  private readonly evalPos = new THREE.Vector3()
+  private hasEvalFrustum = false
 
   /**
    * Every possessed actor placed in a level, with whether the sequence draws a model for it and the first time it
@@ -714,6 +725,28 @@ export class SequencePlayer {
 
   evaluate(time: number, camera?: THREE.Camera) {
     this.activeCameraRef = camera ?? this.activeCameraRef
+    this.cullStats = { charsDrawn: 0, charsCulled: 0, charsAnimLodSkipped: 0, vfxDrawn: 0, vfxCulled: 0, geoDrawn: 0, geoCulled: 0 }
+    const cullCam = this.cullingEnabled && !this.showingPreviewPool ? (camera ?? this.activeCameraRef) : undefined
+    if (cullCam) {
+      cullCam.updateMatrixWorld(true)
+      cullCam.getWorldPosition(this.evalCamPos)
+      this.evalInvMat.copy(cullCam.matrixWorld).invert()
+      if ((cullCam as THREE.PerspectiveCamera).isPerspectiveCamera) {
+        const pCam = cullCam as THREE.PerspectiveCamera
+        this.evalCamScratch.fov = Math.min(130, Math.max(15, pCam.fov) * 1.1)
+        this.evalCamScratch.aspect = pCam.aspect > 0 ? pCam.aspect : 16 / 9
+        this.evalCamScratch.near = pCam.near
+        this.evalCamScratch.far = pCam.far
+        this.evalCamScratch.updateProjectionMatrix()
+        this.evalProjMat.multiplyMatrices(this.evalCamScratch.projectionMatrix, this.evalInvMat)
+      } else {
+        this.evalProjMat.multiplyMatrices(cullCam.projectionMatrix, this.evalInvMat)
+      }
+      this.evalFrustum.setFromProjectionMatrix(this.evalProjMat)
+      this.hasEvalFrustum = true
+    } else {
+      this.hasEvalFrustum = false
+    }
     tickAnimatedMaterials(time)
     if (this.showingPreviewPool) {
       this.showingPreviewPool = false
@@ -762,6 +795,8 @@ export class SequencePlayer {
 
     const frustums: THREE.Frustum[] = []
     const prevVfx = this.vfxFilter
+    const prevCull = this.cullingEnabled
+    this.cullingEnabled = false
     this.vfxFilter = { show: false, character: false, environment: false, particles: false }
     const tmpCam = new THREE.PerspectiveCamera()
     const inv = new THREE.Matrix4()
@@ -783,6 +818,7 @@ export class SequencePlayer {
       }
     } finally {
       this.vfxFilter = prevVfx
+      this.cullingEnabled = prevCull
       if (restoreTime !== undefined) {
         this.evaluate(clamp(restoreTime))
         this.group.updateMatrixWorld(true)
@@ -995,9 +1031,23 @@ export class SequencePlayer {
     if (transform) applyTransform(this.read(transform), time, object)
     if (b.level && b.actor && /\/SeqRes\//i.test(b.level)) this.shotActors.set(`${levelKey(b.level)}|${b.actor.toLowerCase()}`, object)
     if (actor.geo) {
-      // Without a playback section the cache runs from its shot's start, as the component plays by itself.
-      const play = at(actor.geocache, time) ?? lastEnded(actor.geocache, time)
-      actor.geo.setTime(play ? (time - play.start) * (play.playRate || 1) + (play.startOffset ?? 0) : time - level.sequence.start)
+      let geoVisible = true
+      if (this.hasEvalFrustum) {
+        object.updateMatrixWorld(true)
+        actor.geo.worldSphere(this.evalSphere)
+        this.evalSphere.radius = this.evalSphere.radius * 1.25 + 2
+        const dist = Math.max(0, this.evalSphere.center.distanceTo(this.evalCamPos) - this.evalSphere.radius)
+        if (dist > 10 && !this.evalFrustum.intersectsSphere(this.evalSphere)) geoVisible = false
+      }
+      actor.geo.mesh.visible = geoVisible
+      if (geoVisible) {
+        this.cullStats.geoDrawn++
+        // Without a playback section the cache runs from its shot's start, as the component plays by itself.
+        const play = at(actor.geocache, time) ?? lastEnded(actor.geocache, time)
+        actor.geo.setTime(play ? (time - play.start) * (play.playRate || 1) + (play.startOffset ?? 0) : time - level.sequence.start)
+      } else {
+        this.cullStats.geoCulled++
+      }
     }
     if (actor.vfxPath) {
       const vfxSec = actor.vfx.length ? at(actor.vfx, time) : null
@@ -1025,8 +1075,20 @@ export class SequencePlayer {
       }
       if (actor.vfxGroup) {
         if (vfxVisible && actor.vfxGroup.group.parent !== actor.object) actor.object.add(actor.vfxGroup.group)
-        actor.vfxGroup.group.visible = vfxVisible
-        if (vfxVisible) {
+        let drawVfx = vfxVisible
+        if (drawVfx && this.hasEvalFrustum) {
+          object.updateMatrixWorld(true)
+          object.getWorldPosition(this.evalPos)
+          const dist = this.evalPos.distanceTo(this.evalCamPos)
+          const r = actor.vfxGroup.boundingRadiusMeters
+          if (dist > 12 && !this.evalFrustum.intersectsSphere(this.evalSphere.set(this.evalPos, r))) {
+            drawVfx = false
+            this.cullStats.vfxCulled++
+          }
+        }
+        actor.vfxGroup.group.visible = drawVfx
+        if (drawVfx) {
+          this.cullStats.vfxDrawn++
           actor.vfxGroup.attachSocket = attach?.socket ?? null
           if (attachTarget?.character && attach?.socket) {
             actor.vfxGroup.syncAttachment(attachTarget.character)
@@ -1047,15 +1109,35 @@ export class SequencePlayer {
         }
       }
       if (actor.character) {
-        this.applyState(actor, actor.character, time)
-        const section = at(actor.animation, time) ?? lastEnded(actor.animation, time)
-        const clip = section?.anim ? this.ready.get(section.anim) : undefined
-        if (section && clip && clip.duration > 0) {
-          const t = innerTime(section, Math.min(time, section.end))
-          const layer = { clip, weight: 1, time: t === clip.duration ? t : ((t % clip.duration) + clip.duration) % clip.duration }
-          if (clip.additive === 'none') actor.character.evaluate(layer)
-          else actor.character.evaluate(null, null, [layer])
-        } else actor.character.evaluate(null)
+        let charDraw = true
+        let charDist = 0
+        if (this.hasEvalFrustum) {
+          object.updateMatrixWorld(true)
+          actor.character.worldSphere(this.evalSphere)
+          charDist = Math.max(0, this.evalSphere.center.distanceTo(this.evalCamPos) - this.evalSphere.radius)
+          if (charDist > 12 && !this.evalFrustum.intersectsSphere(this.evalSphere)) charDraw = false
+        }
+        actor.character.group.visible = charDraw
+        if (!charDraw) {
+          this.cullStats.charsCulled++
+        } else {
+          this.cullStats.charsDrawn++
+          this.applyState(actor, actor.character, time)
+          const lodPeriod = charDist > 50 ? 0.066 : charDist > 25 ? 0.033 : 0
+          if (lodPeriod > 0 && actor.lastAnimEvalTime !== undefined && Math.abs(time - actor.lastAnimEvalTime) < lodPeriod) {
+            this.cullStats.charsAnimLodSkipped++
+          } else {
+            actor.lastAnimEvalTime = time
+            const section = at(actor.animation, time) ?? lastEnded(actor.animation, time)
+            const clip = section?.anim ? this.ready.get(section.anim) : undefined
+            if (section && clip && clip.duration > 0) {
+              const t = innerTime(section, Math.min(time, section.end))
+              const layer = { clip, weight: 1, time: t === clip.duration ? t : ((t % clip.duration) + clip.duration) % clip.duration }
+              if (clip.additive === 'none') actor.character.evaluate(layer)
+              else actor.character.evaluate(null, null, [layer])
+            } else actor.character.evaluate(null)
+          }
+        }
       }
     }
     const shadowTracks = actor.castShadow.length ? actor.castShadow : actor.owner?.castShadow ?? []

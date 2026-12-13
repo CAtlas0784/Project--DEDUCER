@@ -168,6 +168,16 @@
   - `DiskCache` now preserves sibling game stamps in `output/CacheMedia/media/` (only pruning `{stamp}-v*` older converter dirs of the active stamp) and trims across `_root` under `MaxBytes()`.
   - `dotnet test tests/Deducer.Media.Tests -c Release --filter "FullyQualifiedName!~Poc&FullyQualifiedName!~Phase"`: `60/60` passed (including `FormatTests.CacheKeepsAndReplacesVersions`); `dotnet test tests/Deducer.Tests -c Release --filter "FullyQualifiedName~ConfigTests"`: `24/24` passed; `dotnet build src/Deducer.App -c Release`: `0` errors.
 
+### 2026-12-13 (19:06–19:45) — Gemini (Gemini 4 Neon High): `/goal` Full multi-stage culling pipeline (`0.7.20`) & `mods/PakKeyDump` check
+
+- **Who**: Gemini (Antigravity, Gemini 4 Neon High).
+- **When**: 2026-12-13 19:06–19:45 ICT.
+- **Asked by**: User (`/goal`: `mods/PakKeyDump` missing code + all forms of culling across every function).
+- **State**: Done and checked (`occlusion.ts`, `world.ts`, `mapLights.ts`, `vfxLights.ts`, `vfx.ts`, `dof.ts`, `mapEffects.ts`, `character.ts`, `geocache.ts`, `sequence.ts`, `viewport.ts`, `Timeline.tsx`, `World.tsx`, `util.ts`, `check-culling.ts`, `CHANGELOG.md`, `ROADMAP.md`, `WORK_LOG.md`). `mods/PakKeyDump` confirmed absent from `Project--DEDUCER` git history and disk (external live-game mod; cannot be recreated per security boundaries).
+- **Evidence**:
+  - `cd web && npm run build` (`720ms`), `npx tsx mock/check-culling.ts` (all 7 Hi-Z wall/doorway assertions passed), `npx tsx mock/check-vfx.ts` (passed), `dotnet build src/Deducer.App -c Release` (`0` errors), `Deducer.Media.Tests` (`60/60`), `ConfigTests` (`24/24`).
+  - Release `--selftest` on CBT `1.0.63.6`: `Cut011_H` (`streamedCells: 96`, Shot 2 `occlusionCulled: 155` with A/B pixel diff `meanRgbDiff = 0`, `pctOver10 = 0`, `instancesCulled: 146–915`, `charsCulled: 8–14`, `cullMs: 3.9–5.7 ms`, playback `avgMs: 36.86 ms`), `Chapter000 Cut020_H` (`t = 51 s`: `frustumCulled: 1,334`, `shadowCastersCulled: 2,651`, `seqCull.vfxCulled: 6`, `mapEffects.culling.distanceCulled: 18`, `cullMs: 1.8 ms`), `Chapter000 Cut004` (`t = 35 s`: `occlusionCulled: 136`, `shadowCastersCulled: 3,542`, `domWarn35: true`). Temp selftest files deleted and `clean-test-output.ps1` run.
+
 ## START HERE (next session) — 0.7.x order, written 2026-12-10 by Claude (Sonnet 5.5)
 
 The previous chat was too long to continue cheaply; a new chat should read `AGENTS.md`, `docs/ROADMAP.md` (L1-L17) and this list, and work it top to bottom without asking before each item. Save state here after each item (2-3 lines), one commit per category, push at the end of a block.
