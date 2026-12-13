@@ -167,13 +167,20 @@ export default function Timeline({ params }: PageProps) {
   }, [])
 
   // The same graph loads and unloads the dungeon's sublevels (Cut020 clears the banquet hall at its first frame).
+  // The places of other worlds that this cutscene's map lists: the streamer leaves them out.
+  const foreignLevelsRef = useRef<Promise<ReadonlySet<string>> | undefined>(undefined)
   useEffect(() => {
     storyLevelsRef.current = null
+    foreignLevelsRef.current = undefined
     if (!path) return
     const abort = new AbortController()
-    get<StoryLevels>('story/levels', { path }, abort.signal).then((s) => {
+    const story = get<StoryLevels>('story/levels', { path }, abort.signal)
+    foreignLevelsRef.current = story.then((s) => new Set((s.foreign ?? []).map(levelKey)), () => new Set<string>())
+    story.then((s) => {
       storyLevelsRef.current = s.levels.length ? s : null
       evalDirty.current = true
+      // A map kept from the previous cutscene may have skipped a level this one's story uses.
+      void envStreamerRef.current?.requireLevels(s.levels.map((l) => levelKey(l.path)))
     }).catch(() => {})
     return () => abort.abort()
   }, [path])
@@ -277,6 +284,7 @@ export default function Timeline({ params }: PageProps) {
       const aspect = v.camera.aspect > 0 ? v.camera.aspect : 16 / 9
       const cameraFrustums = !manualMapPath && player ? player.collectCameraFrustums(aspect, clockRef.current.time) : undefined
       void streamer.loadMap(effectiveEnvMap, {
+        skipSublevels: foreignLevelsRef.current,
         stageCenter,
         recommendedCells: envInfo?.selectedCells ?? null,
         maxInitialDetailCells: cameraFrustums?.length ? 96 : 160,
@@ -414,6 +422,7 @@ export default function Timeline({ params }: PageProps) {
     }
     possessedLevelsRef.current = firstShown
     evalDirty.current = true
+    void streamer?.requireLevels(firstShown.keys())
     if (!showEnv || !streamer || envLoading) { streamer?.setOwnedActors(new Set()); return }
     for (const a of player.placedActors()) {
       // Cinematic levels (a shot's ANIMap, LGTMap, FXMap) are loaded by the sequence itself.

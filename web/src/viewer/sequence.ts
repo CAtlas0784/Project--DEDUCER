@@ -1109,35 +1109,35 @@ export class SequencePlayer {
         }
       }
       if (actor.character) {
+        // Pose first, cull after: the animation moves a character, so judging by the last drawn pose left one that
+        // walked into view culled for good. Only the rate of posing drops with distance.
+        this.applyState(actor, actor.character, time)
+        object.updateMatrixWorld(true)
+        const dist = this.hasEvalFrustum ? this.evalCamPos.distanceTo(actor.character.worldSphere(this.evalSphere).center) : 0
+        const lodPeriod = dist > 50 ? 0.066 : dist > 25 ? 0.033 : 0
+        if (lodPeriod > 0 && actor.lastAnimEvalTime !== undefined && Math.abs(time - actor.lastAnimEvalTime) < lodPeriod) {
+          this.cullStats.charsAnimLodSkipped++
+        } else {
+          actor.lastAnimEvalTime = time
+          const section = at(actor.animation, time) ?? lastEnded(actor.animation, time)
+          const clip = section?.anim ? this.ready.get(section.anim) : undefined
+          if (section && clip && clip.duration > 0) {
+            const t = innerTime(section, Math.min(time, section.end))
+            const layer = { clip, weight: 1, time: t === clip.duration ? t : ((t % clip.duration) + clip.duration) % clip.duration }
+            if (clip.additive === 'none') actor.character.evaluate(layer)
+            else actor.character.evaluate(null, null, [layer])
+          } else actor.character.evaluate(null)
+        }
         let charDraw = true
-        let charDist = 0
         if (this.hasEvalFrustum) {
           object.updateMatrixWorld(true)
           actor.character.worldSphere(this.evalSphere)
-          charDist = Math.max(0, this.evalSphere.center.distanceTo(this.evalCamPos) - this.evalSphere.radius)
+          const charDist = Math.max(0, this.evalSphere.center.distanceTo(this.evalCamPos) - this.evalSphere.radius)
           if (charDist > 12 && !this.evalFrustum.intersectsSphere(this.evalSphere)) charDraw = false
         }
         actor.character.group.visible = charDraw
-        if (!charDraw) {
-          this.cullStats.charsCulled++
-        } else {
-          this.cullStats.charsDrawn++
-          this.applyState(actor, actor.character, time)
-          const lodPeriod = charDist > 50 ? 0.066 : charDist > 25 ? 0.033 : 0
-          if (lodPeriod > 0 && actor.lastAnimEvalTime !== undefined && Math.abs(time - actor.lastAnimEvalTime) < lodPeriod) {
-            this.cullStats.charsAnimLodSkipped++
-          } else {
-            actor.lastAnimEvalTime = time
-            const section = at(actor.animation, time) ?? lastEnded(actor.animation, time)
-            const clip = section?.anim ? this.ready.get(section.anim) : undefined
-            if (section && clip && clip.duration > 0) {
-              const t = innerTime(section, Math.min(time, section.end))
-              const layer = { clip, weight: 1, time: t === clip.duration ? t : ((t % clip.duration) + clip.duration) % clip.duration }
-              if (clip.additive === 'none') actor.character.evaluate(layer)
-              else actor.character.evaluate(null, null, [layer])
-            } else actor.character.evaluate(null)
-          }
-        }
+        if (charDraw) this.cullStats.charsDrawn++
+        else this.cullStats.charsCulled++
       }
     }
     const shadowTracks = actor.castShadow.length ? actor.castShadow : actor.owner?.castShadow ?? []

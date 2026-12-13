@@ -341,7 +341,7 @@ export class WorldSceneStreamer {
   private readonly levelsOff = new Set<string>()
   get hiddenLevels(): ReadonlySet<string> { return this.levelsOff }
   get mapOverview(): WorldOverview | null { return this.overview }
-  get isLoading(): boolean { return this.loading }
+  get isLoading(): boolean { return this.loading || this.requiring > 0 }
   private readonly byLevel = new Map<string, StreamedNodeRecord[]>()
 
   /**
@@ -437,7 +437,7 @@ export class WorldSceneStreamer {
       renderables: this.renderableCount,
       instancedCount: this.instancedCount,
       missingMeshCount: this.missingMeshCount,
-      loading: this.loading,
+      loading: this.isLoading,
       progress: Math.min(1, done / denom),
       warnings: this.warnings.slice(0, 12),
     }
@@ -509,7 +509,8 @@ export class WorldSceneStreamer {
       if (this.occlusionEnabled) {
         this.occluderScratch.length = 0
         for (const [, rec] of this.nodeRecords) {
-          if (rec.occluder && !rec.isHlod && rec.object.userData.userHidden !== true && rec.object.userData.levelOff !== true) {
+          if (rec.occluder && !rec.isHlod && rec.object.userData.userHidden !== true && rec.object.userData.levelOff !== true
+            && !(rec.object.userData.streamedOut === true && this.hlodGroup.visible)) {
             this.occluderScratch.push(rec.occluder)
           }
         }
@@ -522,7 +523,8 @@ export class WorldSceneStreamer {
 
     for (const [, rec] of this.nodeRecords) {
       if (rec.isHlod) continue
-      if (rec.object.userData.userHidden === true || rec.object.userData.levelOff === true) {
+      if (rec.object.userData.userHidden === true || rec.object.userData.levelOff === true
+        || (rec.object.userData.streamedOut === true && this.hlodGroup.visible)) {
         rec.object.visible = false
         hidden++
         continue
@@ -742,9 +744,12 @@ export class WorldSceneStreamer {
       /** Multiplies every grid's loading range (1 = what the game uses). */
       rangeScale?: number
       cameraFrustums?: THREE.Frustum[]
+      /** `levelKey`s of sublevels not to load (another world's places). `requireLevels` loads one after all. */
+      skipSublevels?: Promise<ReadonlySet<string>>
     },
   ) {
     this.resetScene()
+    this.skipSublevels = opts?.skipSublevels ?? null
     const ac = new AbortController()
     this.activeAbort = ac
     this.loading = true
@@ -825,6 +830,42 @@ export class WorldSceneStreamer {
    * with the map's own name goes first; the others follow instead of being dropped (the factory dungeon's environment
    * levels do not share its name). A level that fails is reported in the warnings.
    */
+  private skipSublevels: Promise<ReadonlySet<string>> | null = null
+  /** Sublevels left out by `skipSublevels`, and keys asked for before the skip set was known. */
+  private skippedSubs: WorldOverview['streamingLevels'] = []
+  private requiredLevels = new Set<string>()
+  private requiring = 0
+
+  /** Loads any skipped sublevel among these `levelKey`s (the cutscene turned out to use it). */
+  async requireLevels(keys: Iterable<string>) {
+    for (const key of keys) this.requiredLevels.add(key)
+    const wanted = this.skippedSubs.filter((s) => this.requiredLevels.has(levelKey(s.packagePath!)))
+    const ac = this.activeAbort
+    if (!wanted.length || !ac) return
+    this.skippedSubs = this.skippedSubs.filter((s) => !wanted.includes(s))
+    this.plannedSublevels += wanted.length
+    // Counts as loading: the page hides actors of unloaded levels and looks again only when loading ends.
+    this.requiring++
+    this.emitStats()
+    try {
+      for (const sub of wanted) {
+        if (ac.signal.aborted || this.disposed) return
+        try { await this.streamAllPages(sub.packagePath!, makeTransformMatrix(sub.position, sub.rotation, sub.scale), false, ac.signal) }
+        catch (error) {
+          if (!ac.signal.aborted && this.warnings.length < 200) this.warnings.push(`Sublevel failed: ${error instanceof Error ? error.message : String(error)}`)
+        }
+        this.streamedSublevels++
+        this.emitStats()
+      }
+    } finally {
+      // After a reset the count already restarted.
+      if (!ac.signal.aborted) {
+        this.requiring--
+        this.emitStats()
+      }
+    }
+  }
+
   private async streamSublevels(ov: WorldOverview, ac: AbortController, maxSublevels = 48) {
     const mapBase = (ov.mapName || '').replace(/_(P|Persistent|Main)$/i, '').toLowerCase()
     const subs = ov.streamingLevels.filter((s) => s.state === 'readable' && s.packagePath && isPresentationSublevel(s.packagePath))
@@ -833,10 +874,16 @@ export class WorldSceneStreamer {
     // An open world (it has a cell list) holds separate areas as sublevels: only the ones named after the map belong to it,
     // the rest is other places and would load the whole world. A map without cells (a dungeon) keeps every sublevel.
     const ownOnly = ov.cells.length > 0 && subs.some((s) => own(s) === 0)
-    const ordered = subs.filter((s) => !ownOnly || own(s) === 0).map((s, i) => ({ s, i })).sort((a, b) => own(a.s) - own(b.s) || a.i - b.i).map((x) => x.s).slice(0, maxSublevels)
+    const foreign = (await this.skipSublevels?.catch(() => null)) ?? new Set<string>()
+    if (ac.signal.aborted || this.disposed) return
+    const skip = (s: { packagePath?: string | null }) => foreign.has(levelKey(s.packagePath!)) && !this.requiredLevels.has(levelKey(s.packagePath!))
+    this.skippedSubs = subs.filter(skip)
+    const required = (s: { packagePath?: string | null }) => foreign.has(levelKey(s.packagePath!)) && this.requiredLevels.has(levelKey(s.packagePath!))
+    const ordered = subs.filter((s) => !skip(s) && (!ownOnly || own(s) === 0 || required(s))).map((s, i) => ({ s, i })).sort((a, b) => own(a.s) - own(b.s) || a.i - b.i).map((x) => x.s).slice(0, maxSublevels)
     this.plannedSublevels = ordered.length
     this.emitStats()
-    if (subs.length > ordered.length && !ownOnly && this.warnings.length < 200) this.warnings.push(`Sublevels: ${subs.length - ordered.length} of ${subs.length} not loaded (limit ${maxSublevels})`)
+    const kept = subs.length - this.skippedSubs.length
+    if (kept > ordered.length && !ownOnly && this.warnings.length < 200) this.warnings.push(`Sublevels: ${kept - ordered.length} of ${kept} not loaded (limit ${maxSublevels})`)
     let next = 0
     const worker = async () => {
       while (next < ordered.length && !ac.signal.aborted && !this.disposed) {
@@ -903,16 +950,24 @@ export class WorldSceneStreamer {
     }
   }
 
-  /** Show each loaded HLOD cell only while the source is inside its ring, as the game swaps HLOD for detail. */
+  /**
+   * Show each loaded HLOD cell only while the source is inside its ring, as the game swaps HLOD for detail. Detail
+   * cells stay loaded here (the game unloads them), so one the source has left is marked and not drawn while the
+   * HLOD layer is shown: its proxy would otherwise be drawn over it and the two surfaces flicker.
+   */
   private refreshHlodRing(source: THREE.Vector3) {
     const ov = this.overview
     if (!ov) return
     const byPath = new Map<string, WorldStreamingCellInfo>()
-    for (const c of ov.cells) if (c.isHlod && c.packagePath) byPath.set(c.packagePath, c)
+    for (const c of ov.cells) if (c.packagePath) byPath.set(c.packagePath, c)
     for (const rec of this.nodeRecords.values()) {
-      if (!rec.isHlod) continue
       const cell = byPath.get(rec.sourceMapPath)
       if (!cell) continue
+      if (!rec.isHlod) {
+        const range = (cell.loadingRange && cell.loadingRange > 0 ? cell.loadingRange : DEFAULT_LOADING_RANGE) * this.rangeScale
+        rec.object.userData.streamedOut = this.includeHlod && cellDistanceXZ(cell, source) > range
+        continue
+      }
       rec.object.visible = rec.object.userData.userHidden !== true && rec.object.userData.levelOff !== true && hlodCellActive(ov.cells, cell, source, this.rangeScale)
     }
   }
@@ -1259,6 +1314,9 @@ export class WorldSceneStreamer {
   }
 
   resetScene() {
+    this.skippedSubs = []
+    this.requiredLevels = new Set()
+    this.requiring = 0
     this.activeAbort?.abort()
     this.activeAbort = null
     for (const k of Object.keys(this.layers) as WorldLayerKey[]) this.layers[k].clear()

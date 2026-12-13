@@ -12,6 +12,14 @@ _Every rendering and simulation system now participates in culling: Hi-Z occlusi
   - `Chapter000 Cut020_H` (`t = 51 s`): `shown: 567`, `frustumCulled: 1,334`, `occlusionCulled: 2`, `distanceCulled: 1,127`, `instancesCulled: 50`, `shadowCastersCulled: 2,651`, `seqCull` (`charsCulled: 2`, `vfxCulled: 6`), `mapEffects.culling.distanceCulled: 18`, `cullMs: 1.8 ms`.
   - `Chapter000 Cut004` (`t = 35 s`): `occlusionCulled: 136`, `frustumCulled: 602`, `instancesCulled: 67`, `shadowCastersCulled: 3,542`, `charsCulled: 29`, `domWarn35: true`.
 
+### 0.7.20.1 (2026-12-13)
+- **A character could vanish while in view (`sequence.ts`)**: culling judged by the last drawn pose and a culled character was not posed again, so one that the animation brought into view stayed gone (Cut020_H 0:28: an arm and its orb). Characters are now posed first and culled after. Checked: culling on and off give the same picture at 0:12 and 0:28 (0 pixels differ), 0.4% differ at 0:51.
+- **World page: detail cells left behind are no longer drawn over their HLOD proxies (`world.ts`)**; sublevels loaded late refresh the cutscene's hidden actors. Not checked on screen. The cause of the cutscene flicker is still not found.
+- **Sublevels of another world are not loaded (`world.ts`, `Timeline.tsx`)**, only hidden before. No change for Cut020_H: the game's table gives its Cemetery and character-creation levels to the same world.
+- **Open-world scene pages (`WorldSceneReader.cs`, `Backend.cs`)**: 12 parsed packages kept instead of 4, one parse per package, pages cached on disk. Speed not compared.
+- **Textures and subtitles (`textures.ts`, `Materials.cs`, `MediaService.cs`, `AudioService.cs`)**: a texture that cannot be sent as DTEX falls back to PNG; a failing one is remembered; two more default stand-in textures are not drawn; a line with no words shows no subtitle instead of "None". Not checked on screen.
+- **Verified**: Release and web build, `Deducer.Media.Tests` 60/60, `ConfigTests`+audio 24/24, `scripts/selftest/culling_regression.js` (new) on Cut020_H; memory peak 5.9 GB (app and WebView2).
+
 ## 0.7.19 (2026-12-13) — Multi-build cache preservation (Beta 1.05 prep)
 
 _Keep per-build media caches and keys side-by-side when switching between CBT and Beta 1.05._

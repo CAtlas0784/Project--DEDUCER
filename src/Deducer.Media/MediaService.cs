@@ -57,6 +57,10 @@ public sealed class MediaService
     // Resolving a sequence's environment can take over a minute; on the conversion gate it held a slot the whole time.
     private readonly SemaphoreSlim _envGate = new(1, 1);
 
+    // Textures the converter refused, so the next request is answered without parsing the package again. Kept in memory
+    // only: a build with a better converter starts empty and tries them again.
+    private readonly ConcurrentDictionary<string, string> _textureFailures = new(StringComparer.OrdinalIgnoreCase);
+
     public MediaService(DefaultFileProvider provider, string cacheDir, string gameDir, Func<string, PackageDiagnostic?>? diagnose = null)
     {
         _packages = new Packages(provider);
@@ -77,6 +81,7 @@ public sealed class MediaService
     public void ClearInMemoryCaches()
     {
         _materials.Clear();
+        _textureFailures.Clear();
         WorldScene.ClearCache();
         lock (_exportsGate)
         {
@@ -101,7 +106,7 @@ public sealed class MediaService
     }
 
     /// <summary><c>GET model</c>: DMDL.</summary>
-    public byte[] Model(string path) => _cache.GetOrAdd("model-v15", Canonical(path), () => WithGate(_convertGate, () => ReadModel(path).ToDmdl()));
+    public byte[] Model(string path) => _cache.GetOrAdd("model-v16", Canonical(path), () => WithGate(_convertGate, () => ReadModel(path).ToDmdl()));
 
     public MeshData ReadModel(string path) => IsSkeletal(path) ? _skeletal.Convert(path) : _static.Convert(path);
 
@@ -126,14 +131,27 @@ public sealed class MediaService
 
     /// <summary><c>GET texture</c>: DTEX. Throws <see cref="TextureException"/> when the GPU cannot read the format; use <see cref="TexturePng"/> then.</summary>
     public byte[] Texture(string path, int maxSize = 0) =>
-        _cache.GetOrAdd("texture-v2", $"{Canonical(path)}|{maxSize}", () => WithGate(_convertGate, () => TextureConverter.ToDtex(ReadTexture(path), maxSize)));
+        CachedTexture("texture-v2", $"{Canonical(path)}|{maxSize}", () => TextureConverter.ToDtex(ReadTexture(path), maxSize));
+
+    /// <summary>A converted texture from disk or made now; a <see cref="TextureException"/> is remembered per kind and key.</summary>
+    private byte[] CachedTexture(string kind, string key, Func<byte[]> convert)
+    {
+        var failureKey = $"{kind}|{key}";
+        if (_textureFailures.TryGetValue(failureKey, out var message)) throw new TextureException(message);
+        try { return _cache.GetOrAdd(kind, key, () => WithGate(_convertGate, convert)); }
+        catch (TextureException e)
+        {
+            _textureFailures[failureKey] = e.Message;
+            throw;
+        }
+    }
 
     /// <summary>A texture already converted on disk, or null. Never converts, never waits for a gate.</summary>
     public byte[]? TryCachedTexture(string path, int maxSize = 0) => _cache.TryGet("texture-v2", $"{Canonical(path)}|{maxSize}");
 
     /// <summary><c>GET texture.png</c>.</summary>
     public byte[] TexturePng(string path, int maxSize = 0) =>
-        _cache.GetOrAdd("png", $"{Canonical(path)}|{maxSize}", () => WithGate(_convertGate, () => TextureConverter.ToPng(ReadTexture(path), maxSize)));
+        CachedTexture("png", $"{Canonical(path)}|{maxSize}", () => TextureConverter.ToPng(ReadTexture(path), maxSize));
 
     /// <summary>Decodes a texture directly to PNG without writing a duplicate copy into the UI media cache.</summary>
     public byte[] TexturePngUncached(string path, int maxSize = 0) =>
@@ -462,7 +480,7 @@ public sealed class MediaService
     public byte[]? ReadEmbeddedWorldMeshDmdl(string umapPath, int exportIndex)
     {
         var canon = Canonical(umapPath);
-        return _cache.GetOrAdd("wmesh-v10", $"{canon}|{exportIndex}", () =>
+        return _cache.GetOrAdd("wmesh-v11", $"{canon}|{exportIndex}", () =>
             WorldScene.ReadEmbeddedStaticMeshDmdl(canon, exportIndex) ?? []);
     }
 

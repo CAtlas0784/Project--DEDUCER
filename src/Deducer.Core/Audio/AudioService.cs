@@ -180,6 +180,8 @@ public sealed partial class AudioService(GameLibrary library, TableService table
                 var file = VoiceFile((long)p, g.Suffix != "" ? HeroVariant((long)p, lang) : "", lang);
                 var text = resolveTextAndDiagnostics && textLang != null && Num(texts.GetValueOrDefault((long)(Num(c, "TextID") ?? -1)), "Text") is { } textId
                     ? TextOf((long)textId, textLang) : null;
+                // A line with no words is stored as the literal "None": no subtitle then.
+                if (text == "None" || string.IsNullOrWhiteSpace(text)) text = null;
                 var voicePath = file ?? ExpectedVoice((long)p, lang);
                 var voiceReason = resolveTextAndDiagnostics && file == null && voicePath != null ? diagnoseMissing?.Invoke(voicePath) : null;
                 cues.Add(new AudioCue(w.Time, duration, "voice", $"{(long)p}", text, voicePath, file != null, false, w.How,

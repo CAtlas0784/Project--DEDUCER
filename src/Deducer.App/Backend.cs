@@ -847,7 +847,23 @@ internal sealed class Backend : IDisposable
                 return Reply.Bytes(s.Media.ReflectionMap(Need("path"), tint, angle, Text("sky") is "1"));
             }
             case ("GET", "world/scene"):
-                return Reply.Json(s.Media.ReadWorldScene(Need("path"), offset, Number("limit") ?? 250));
+            {
+                // Kept on disk, so a second open of a map does not parse its cells again. The key holds the build id of
+                // the reader; offset and limit are clamped as ReadPage clamps them.
+                var scenePath = Need("path");
+                var (pageStart, pageSize) = (Math.Max(0, offset), Math.Clamp(Number("limit") ?? 250, 1, 2000));
+                // CachedVfxJson answers null for a FileNotFoundException from the read (a missing map already threw while
+                // the key was made), so keep that exception: it names the file that is really missing.
+                FileNotFoundException? missing = null;
+                var scenePage = s.Media.CachedVfxJson($"world-scene-v1-{pageStart}-{pageSize}", scenePath, () =>
+                {
+                    try { return s.Media.ReadWorldScene(scenePath, pageStart, pageSize); }
+                    catch (FileNotFoundException notFound) { missing = notFound; throw; }
+                }, Reply.JsonOptions);
+                return scenePage != null
+                    ? Reply.Bytes(scenePage, "application/json; charset=utf-8")
+                    : throw (missing ?? new FileNotFoundException($"{scenePath}: a file this map needs could not be read"));
+            }
             case ("POST", "world/materials"):
             {
                 var req = Body<WorldMaterialsRequest>();

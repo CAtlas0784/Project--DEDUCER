@@ -66,14 +66,26 @@ public static class MaterialRules
         _ => null,
     };
 
-    private static bool IsPlaceholderTexture(string path) =>
-        path.Contains("/Temp_Resource/Texture/BaseMap/T_BaseMap_White", StringComparison.OrdinalIgnoreCase) ||
+    // Stand-in textures that a parent material leaves in a slot; drawing one shows something the game does not.
+    // Matched by name prefix under Temp_Resource/Texture (object and file paths alike). That folder also holds real
+    // effect art, so the folder alone is no test.
+    private static readonly string[] Placeholders =
+    [
+        "BaseMap/T_BaseMap_White",
+        "BaseMap/T_BaseMap_Black",
+        // The studio's "deprecated asset" warning (magenta "[Dump] [废弃资产]" on black); also T_DumpAssetReminder.
+        "BaseMap/T_Dump",
+        // 1x1 black layer mask: it came out as the surface's opacity map.
+        "BaseMap/T_Foundation_Mask_Default",
+        // A caustic-like noise picture: taken as an emissive map it lit stone and wooden props with white veins.
+        "Noise/T_Emissive_Default",
+    ];
+
+    /// <summary>Whether a material texture is a stand-in rather than part of the surface.</summary>
+    public static bool IsPlaceholderTexture(string path) =>
+        Placeholders.Any(p => path.Contains("/Temp_Resource/Texture/" + p, StringComparison.OrdinalIgnoreCase)) ||
         path.Contains("T_BaseMap_White_Linear", StringComparison.OrdinalIgnoreCase) ||
-        path.Contains("/Temp_Resource/Texture/BaseMap/T_BaseMap_Black", StringComparison.OrdinalIgnoreCase) ||
-        path.Contains("Engine/EngineResources/DefaultTexture", StringComparison.OrdinalIgnoreCase) ||
-        // The studio's "deprecated asset" warning (magenta "[Dump] [废弃资产]" on black), a parent-material default
-        // that a finished material never meant to show.
-        path.Contains("/Temp_Resource/Texture/BaseMap/T_Dump", StringComparison.OrdinalIgnoreCase);
+        path.Contains("Engine/EngineResources/DefaultTexture", StringComparison.OrdinalIgnoreCase);
 
     private static string? Pick(MaterialParameters p, string[] names, string[] suffixes, Func<string, bool>? accept = null)
     {

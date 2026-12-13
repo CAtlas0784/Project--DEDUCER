@@ -138,7 +138,8 @@ public sealed class WorldSceneReader(Packages packages, MaterialReader materials
 {
     public const long MaxPackageBytes = 512L * 1024 * 1024;
     private const int MaxInstancesPerComponent = 20_000;
-    private const int MaxCachedScenes = 4;
+    // The viewer streams 6 cells at once and pages each one in turn; fewer slots than that drop a cell while it is still paging.
+    private const int MaxCachedScenes = 12;
 
     private sealed record CachedRenderableEntry(
         string Id,
@@ -176,6 +177,9 @@ public sealed class WorldSceneReader(Packages packages, MaterialReader materials
     private readonly LinkedList<string> _sceneLru = new();
     private readonly Dictionary<string, CachedWorldScene> _sceneCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, WorldOverview> _overviewCache = new(StringComparer.OrdinalIgnoreCase);
+    // Packages being parsed now: others asking for the same one wait for that parse instead of starting their own.
+    private readonly Dictionary<string, Lazy<CachedWorldScene>> _sceneBuilds = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Lazy<WorldOverview>> _overviewBuilds = new(StringComparer.OrdinalIgnoreCase);
 
     public void ClearCache()
     {
@@ -184,6 +188,8 @@ public sealed class WorldSceneReader(Packages packages, MaterialReader materials
             _sceneLru.Clear();
             _sceneCache.Clear();
             _overviewCache.Clear();
+            _sceneBuilds.Clear();
+            _overviewBuilds.Clear();
         }
     }
 
@@ -247,12 +253,36 @@ public sealed class WorldSceneReader(Packages packages, MaterialReader materials
         var filePath = packages.FilePath(path)
             ?? throw new FileNotFoundException($"not in the opened archives: {path}");
 
+        Lazy<WorldOverview>? build;
         lock (_cacheGate)
         {
             if (_overviewCache.TryGetValue(filePath, out var cachedOv))
                 return cachedOv;
+            if (!_overviewBuilds.TryGetValue(filePath, out build))
+                _overviewBuilds[filePath] = build = new Lazy<WorldOverview>(() => BuildOverview(filePath));
         }
 
+        try
+        {
+            var built = build.Value;
+            lock (_cacheGate)
+            {
+                if (_overviewCache.Count >= 16) _overviewCache.Clear();
+                _overviewCache[filePath] = built;
+            }
+            return built;
+        }
+        finally
+        {
+            // Also after a failure: a Lazy keeps its exception, and the next request must try again.
+            // Only this build: after ClearCache another one may be registered under the same path.
+            lock (_cacheGate)
+                if (_overviewBuilds.TryGetValue(filePath, out var current) && current == build) _overviewBuilds.Remove(filePath);
+        }
+    }
+
+    private WorldOverview BuildOverview(string filePath)
+    {
         var gf = packages.File(filePath);
         if (gf.Size > MaxPackageBytes)
             throw new InvalidDataException($"Map package exceeds {MaxPackageBytes / (1024 * 1024)} MB safety limit ({gf.Size:N0} B).");
@@ -482,12 +512,6 @@ public sealed class WorldSceneReader(Packages packages, MaterialReader materials
             cells.OrderBy(c => c.IsHlod).ThenBy(c => c.Priority).ToArray(),
             sublevels,
             recFocus);
-
-        lock (_cacheGate)
-        {
-            if (_overviewCache.Count >= 16) _overviewCache.Clear();
-            _overviewCache[filePath] = ov;
-        }
         return ov;
     }
 
@@ -633,6 +657,7 @@ public sealed class WorldSceneReader(Packages packages, MaterialReader materials
 
     private CachedWorldScene GetOrBuildCachedScene(string filePath, GameFile gf)
     {
+        Lazy<CachedWorldScene>? build;
         lock (_cacheGate)
         {
             if (_sceneCache.TryGetValue(filePath, out var hit))
@@ -641,23 +666,35 @@ public sealed class WorldSceneReader(Packages packages, MaterialReader materials
                 _sceneLru.AddFirst(filePath);
                 return hit;
             }
+            if (!_sceneBuilds.TryGetValue(filePath, out build))
+                _sceneBuilds[filePath] = build = new Lazy<CachedWorldScene>(() => BuildCachedScene(filePath, gf));
         }
 
-        var built = BuildCachedScene(filePath, gf);
-        lock (_cacheGate)
+        try
         {
-            if (_sceneCache.TryGetValue(filePath, out var existing))
-                return existing;
-            _sceneCache[filePath] = built;
-            _sceneLru.AddFirst(filePath);
-            while (_sceneLru.Count > MaxCachedScenes)
+            var built = build.Value;
+            lock (_cacheGate)
             {
-                var tail = _sceneLru.Last!.Value;
-                _sceneLru.RemoveLast();
-                _sceneCache.Remove(tail);
+                if (_sceneCache.TryGetValue(filePath, out var existing))
+                    return existing;
+                _sceneCache[filePath] = built;
+                _sceneLru.AddFirst(filePath);
+                while (_sceneLru.Count > MaxCachedScenes)
+                {
+                    var tail = _sceneLru.Last!.Value;
+                    _sceneLru.RemoveLast();
+                    _sceneCache.Remove(tail);
+                }
             }
+            return built;
         }
-        return built;
+        finally
+        {
+            // Also after a failure: a Lazy keeps its exception, and the next request must try again.
+            // Only this build: after ClearCache another one may be registered under the same path.
+            lock (_cacheGate)
+                if (_sceneBuilds.TryGetValue(filePath, out var current) && current == build) _sceneBuilds.Remove(filePath);
+        }
     }
 
     private CachedWorldScene BuildCachedScene(string filePath, GameFile gf)

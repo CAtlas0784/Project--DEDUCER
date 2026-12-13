@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import { getBinary, url } from '@/lib/api'
+import { getBinary, url, ApiError } from '@/lib/api'
 import { Container, type TextureJson } from './binary'
 
 /** Loads DTEX textures once per path and owns their GPU memory. */
@@ -33,7 +33,11 @@ export class TextureStore {
 
   private async fetch(path: string, srgb: boolean): Promise<THREE.Texture | null> {
     try {
-      const texture = (await this.native(path, srgb)) ?? (await this.png(path))
+      const texture = (await this.native(path, srgb).catch((error) => {
+        // 422: a format the DTEX route cannot send. The PNG route decodes it on the host.
+        if (error instanceof ApiError && error.status === 422) return null
+        throw error
+      })) ?? (await this.png(path))
       texture.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace
       texture.wrapS = texture.wrapT = THREE.RepeatWrapping
       texture.anisotropy = Math.min(16, this.renderer.capabilities.getMaxAnisotropy())
@@ -92,7 +96,7 @@ export class TextureStore {
   }
 
   private async png(path: string) {
-    const texture: THREE.Texture = await new THREE.TextureLoader().loadAsync(url('texture.png', { path }))
+    const texture: THREE.Texture = await new THREE.TextureLoader().loadAsync(url('texture.png', { path, ...(this.maxSize ? { maxSize: this.maxSize } : {}) }))
     texture.flipY = false
     return texture
   }
