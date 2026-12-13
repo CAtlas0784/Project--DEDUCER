@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.18 (2026-12-13) — Camera frustum culling and cell streaming
+
+_Cutscene cell selection and runtime culling now skip world geometry behind or outside the camera frustum._
+- **Frustum-aware cell streaming (`world.ts`, `sequence.ts`, `Timeline.tsx`, `World.tsx`)**: `SequencePlayer.collectCameraFrustums` samples every shot/cut camera (`fov * 1.08`, min aspect 16:9) before `WorldSceneStreamer.loadMap` streams detail cells, so `selectStreamingCells` keeps `recommendedCells` and near-camera cells (`6 m`) while excluding cells outside the cutscene's union of frustums (with adaptive AABB padding `2–8 m`). Initial frustum-filtered detail cell cap on `Timeline` is `96` (non-camera fallback `160`), and free-camera `streamAround` prioritizes cells in the active camera frustum.
+- **Runtime camera frustum culling (`world.ts`, `Timeline.tsx`, `World.tsx`, `util.ts`)**: `WorldSceneStreamer.updateCulling` now tests each node's bounding sphere (`radius * 1.15 + 4 m`, keeping an `8 m` near bubble) against the active camera's `THREE.Frustum` alongside distance/screen-size culling and reports `frustumCulled` in `window.deducerCull`. Both `Timeline` and `World` trigger culling on camera moves (`> 0.5 m`), turns (`> 2°`), FOV changes, or shot cuts to prevent edge popping, and `Timeline` warm-up syncs aspect and frustum culling per shot.
+- **Verified (Release `npm run build`, `Deducer.App -c Release`, Release `--selftest` on CBT `1.0.63.6`)**:
+  - `Cut011_H` (`SP_OW_Main`): `18` sampled frustums reduced in-range detail cells from `295` to `259`, and `streamedCells` dropped from `160` (`9,881` renderables / `15,076` instances, `127.6 s`) to `96` (`9,027` renderables / `12,425` instances, `81.7 s`). Across all 9 shots, runtime frustum culling hid `2,221–4,214` behind/off-screen nodes per shot (`66–1,366` shown) while center-screen ray probes hit ground/arch/pillar geometry; free-camera toggle (`frustumCulled: 2,376`) and `Chapter000 Cut004` (`20` sublevels, `4,191` renderables, `domWarn35: true`) passed. Not compared visually frame-by-frame against live game video.
+
 ## 0.7.17 (2026-12-10) — Timeline tracks that did not play
 
 _Grey timeline tracks, as a class (roadmap L17): which types exist, which now play, and why the others do not yet._

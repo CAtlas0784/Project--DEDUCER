@@ -184,14 +184,50 @@ function hlodLevelRanges(cells: WorldStreamingCellInfo[]): Map<number, number> {
  * HLOD levels nest like the game: HLOD0 fills the ring between the detail range and its own range,
  * HLOD1 the ring beyond HLOD0, and so on — so proxies never draw on top of the real meshes they replace.
  */
+const cellBoxScratch = new THREE.Box3()
+
+/** True when a streaming cell's world AABB (expanded by adaptive or explicit `padMeters`) intersects any camera frustum. */
+function cellIntersectsFrustums(
+  cell: WorldStreamingCellInfo,
+  source: THREE.Vector3,
+  frustums: THREE.Frustum[],
+  padMeters?: number,
+): boolean {
+  const hasBounds = [...cell.boundsMin, ...cell.boundsMax].every(Number.isFinite)
+  if (hasBounds) {
+    cellBoxScratch.min.set(cell.boundsMin[0], cell.boundsMin[1], cell.boundsMin[2])
+    cellBoxScratch.max.set(cell.boundsMax[0], cell.boundsMax[1], cell.boundsMax[2])
+  } else {
+    cellBoxScratch.min.set(cell.center[0] - cell.extent[0], cell.center[1] - cell.extent[1], cell.center[2] - cell.extent[2])
+    cellBoxScratch.max.set(cell.center[0] + cell.extent[0], cell.center[1] + cell.extent[1], cell.center[2] + cell.extent[2])
+  }
+  if (cellBoxScratch.max.y - cellBoxScratch.min.y < 1) {
+    cellBoxScratch.min.y = Math.min(cellBoxScratch.min.y, source.y - 200)
+    cellBoxScratch.max.y = Math.max(cellBoxScratch.max.y, source.y + 200)
+  }
+  const pad = padMeters ?? Math.min(8, Math.max(2, Math.max(cell.extent[0], cell.extent[2]) * 0.25))
+  cellBoxScratch.expandByScalar(pad)
+  return frustums.some((f) => f.intersectsBox(cellBoxScratch))
+}
+
 export function selectStreamingCells(
   cells: WorldStreamingCellInfo[],
   source: THREE.Vector3,
-  opts: { hlod: boolean; rangeScale?: number; skip?: Set<string>; detailRange?: number },
+  opts: {
+    hlod: boolean
+    rangeScale?: number
+    skip?: Set<string>
+    detailRange?: number
+    frustums?: THREE.Frustum[]
+    nearRadius?: number
+    frustumPad?: number
+  },
 ): WorldStreamingCellInfo[] {
   const scale = opts.rangeScale ?? 1
   const detailRange = (opts.detailRange ?? DEFAULT_LOADING_RANGE) * scale
   const hlodRanges = opts.hlod ? hlodLevelRanges(cells) : null
+  const nearRadius = opts.nearRadius ?? 6
+  const frustums = !opts.hlod && opts.frustums && opts.frustums.length > 0 ? opts.frustums : null
   const picked: { cell: WorldStreamingCellInfo; dist: number }[] = []
   for (const c of cells) {
     if (c.isHlod !== opts.hlod || c.state !== 'readable' || !c.packagePath) continue
@@ -201,6 +237,7 @@ export function selectStreamingCells(
     const range = (c.loadingRange && c.loadingRange > 0 ? c.loadingRange : DEFAULT_LOADING_RANGE) * scale
     if (dist > range) continue
     if (hlodRanges && dist < hlodInnerRange(c, hlodRanges, detailRange, scale)) continue
+    if (frustums && dist > nearRadius && !cellIntersectsFrustums(c, source, frustums, opts.frustumPad)) continue
     picked.push({ cell: c, dist })
   }
   picked.sort((a, b) => cellStreamPriority(a.cell, a.dist) - cellStreamPriority(b.cell, b.dist))
@@ -286,6 +323,7 @@ export class WorldSceneStreamer {
   private readonly levelsOff = new Set<string>()
   get hiddenLevels(): ReadonlySet<string> { return this.levelsOff }
   get mapOverview(): WorldOverview | null { return this.overview }
+  get isLoading(): boolean { return this.loading }
   private readonly byLevel = new Map<string, StreamedNodeRecord[]>()
 
   /**
@@ -413,29 +451,57 @@ export class WorldSceneStreamer {
     })
   }
 
+  private readonly cullFrustum = new THREE.Frustum()
+  private readonly cullInvMatrix = new THREE.Matrix4()
+  private readonly cullProjScreen = new THREE.Matrix4()
+  private readonly cullSphere = new THREE.Sphere()
+  private readonly cullPoint = new THREE.Vector3()
+  private readonly streamCamScratch = new THREE.PerspectiveCamera()
+  lastCellSelection: { inRange: number; inFrustum: number; picked: number; frustumCount: number } | null = null
+
   /**
-   * Distance + screen-size culling, like Unreal's cull distance volumes: an object is drawn while its bounding
-   * sphere covers at least MIN_SCREEN_RATIO of the view (radius / distance), and never past maxDistanceMeters.
-   * Small props drop out first, buildings and ground stay — this is what keeps tens of thousands of meshes fast.
+   * Distance + screen-size + camera-frustum culling, like Unreal's cull distance volumes and frustum culling:
+   * an object is drawn while its bounding sphere intersects the camera frustum (when a camera is supplied),
+   * covers at least MIN_SCREEN_RATIO of the view (radius / distance), and stays within maxDistanceMeters.
    */
   updateCulling(cameraPos: THREE.Vector3, maxDistanceMeters = 1400, minScreenRatio = MIN_SCREEN_RATIO, camera?: THREE.Camera) {
     // A narrow lens makes the same object cover more of the picture: scale the size test by the zoom relative to a
     // 40 degree camera, never below 1 so a wide lens hides no more than before.
     const proj = camera && (camera as THREE.PerspectiveCamera).isPerspectiveCamera ? camera.projectionMatrix.elements : null
     const zoom = proj ? Math.max(1, Math.max(Math.abs(proj[0]), Math.abs(proj[5])) / 2.747) : 1
-    let shown = 0, hidden = 0
+    if (camera) {
+      camera.updateMatrixWorld(true)
+      this.cullInvMatrix.copy(camera.matrixWorld).invert()
+      this.cullProjScreen.multiplyMatrices(camera.projectionMatrix, this.cullInvMatrix)
+      this.cullFrustum.setFromProjectionMatrix(this.cullProjScreen)
+    }
+    let shown = 0, hidden = 0, frustumCulled = 0
     for (const [, rec] of this.nodeRecords) {
       if (rec.isHlod) continue
       const sp = rec.sphere
       let visible: boolean
       // Hysteresis: a record that is shown stays up to 10% past the limits, one that is hidden returns 10% inside them.
       const slack = rec.culled ? 0.9 : 1.1
+      let d = 0
       if (sp) {
-        const d = Math.max(0, sp.center.distanceTo(cameraPos) - sp.radius)
+        d = Math.max(0, sp.center.distanceTo(cameraPos) - sp.radius)
         visible = rec.layer === 'terrain' ? d <= maxDistanceMeters * 2 * slack : d <= maxDistanceMeters * slack && sp.radius * zoom * slack >= d * minScreenRatio
       } else {
         const p = rec.node.position
-        visible = Math.hypot(p[0] - cameraPos.x, p[1] - cameraPos.y, p[2] - cameraPos.z) <= maxDistanceMeters * slack
+        d = Math.hypot(p[0] - cameraPos.x, p[1] - cameraPos.y, p[2] - cameraPos.z)
+        visible = d <= maxDistanceMeters * slack
+      }
+      if (visible && camera && d > 8) {
+        if (sp) {
+          this.cullSphere.set(sp.center, sp.radius * 1.15 + 4)
+        } else {
+          const p = rec.node.position
+          this.cullSphere.set(this.cullPoint.set(p[0], p[1], p[2]), 6)
+        }
+        if (!this.cullFrustum.intersectsSphere(this.cullSphere)) {
+          visible = false
+          frustumCulled++
+        }
       }
       rec.culled = !visible
       const on = rec.object.userData.userHidden !== true && rec.object.userData.levelOff !== true && visible
@@ -443,7 +509,7 @@ export class WorldSceneStreamer {
       if (visible) shown++
       else hidden++
     }
-    return { shown, hidden }
+    return { shown, hidden, frustumCulled }
   }
 
   /**
@@ -505,6 +571,7 @@ export class WorldSceneStreamer {
       includeHlod?: boolean
       /** Multiplies every grid's loading range (1 = what the game uses). */
       rangeScale?: number
+      cameraFrustums?: THREE.Frustum[]
     },
   ) {
     this.resetScene()
@@ -528,12 +595,27 @@ export class WorldSceneStreamer {
       this.includeHlod = !!opts?.includeHlod
       const recSet = new Set((opts?.recommendedCells ?? []).map((x) => x.toLowerCase()))
       const seen = new Set<string>()
-      const detailCells = focus
-        ? [...ov.cells.filter((c) => !c.isHlod && c.state === 'readable' && c.packagePath && recSet.has(c.packagePath.toLowerCase())),
-          ...selectStreamingCells(ov.cells, focus, { hlod: false, rangeScale: this.rangeScale })]
+      let detailCells: WorldStreamingCellInfo[] = []
+      if (focus) {
+        const allInRange = selectStreamingCells(ov.cells, focus, { hlod: false, rangeScale: this.rangeScale })
+        const frustumFiltered = opts?.cameraFrustums?.length
+          ? selectStreamingCells(ov.cells, focus, { hlod: false, rangeScale: this.rangeScale, frustums: opts.cameraFrustums })
+          : allInRange
+        detailCells = [
+          ...ov.cells.filter((c) => !c.isHlod && c.state === 'readable' && c.packagePath && recSet.has(c.packagePath.toLowerCase())),
+          ...frustumFiltered,
+        ]
           .filter((c) => !seen.has(c.packagePath!) && !!seen.add(c.packagePath!))
           .slice(0, opts?.maxInitialDetailCells ?? 800)
-        : []
+        this.lastCellSelection = {
+          inRange: allInRange.length,
+          inFrustum: frustumFiltered.length,
+          picked: detailCells.length,
+          frustumCount: opts?.cameraFrustums?.length ?? 0,
+        }
+      } else {
+        this.lastCellSelection = null
+      }
       this.plannedCells = detailCells.length
       this.emitStats()
 
@@ -601,15 +683,34 @@ export class WorldSceneStreamer {
     await Promise.all(Array.from({ length: Math.min(3, ordered.length) }, worker))
   }
 
-  async streamAround(target: THREE.Vector3, maxAdditionalCells = 12) {
+  async streamAround(target: THREE.Vector3, maxAdditionalCells = 12, camera?: THREE.Camera) {
     if (this.disposed || this.streamingCellsBusy || !this.overview || !this.overview.cells.length) return
     const ac = this.activeAbort
     if (!ac || ac.signal.aborted) return
+
+    let frustums: THREE.Frustum[] | undefined
+    if (camera) {
+      camera.updateMatrixWorld(true)
+      this.cullInvMatrix.copy(camera.matrixWorld).invert()
+      if ((camera as THREE.PerspectiveCamera).isPerspectiveCamera) {
+        const pCam = camera as THREE.PerspectiveCamera
+        this.streamCamScratch.fov = Math.min(130, Math.max(15, pCam.fov) * 1.15)
+        this.streamCamScratch.aspect = pCam.aspect > 0 ? pCam.aspect : 16 / 9
+        this.streamCamScratch.near = 0.1
+        this.streamCamScratch.far = Math.max(pCam.far || 2000, 2000)
+        this.streamCamScratch.updateProjectionMatrix()
+        this.cullProjScreen.multiplyMatrices(this.streamCamScratch.projectionMatrix, this.cullInvMatrix)
+      } else {
+        this.cullProjScreen.multiplyMatrices(camera.projectionMatrix, this.cullInvMatrix)
+      }
+      frustums = [new THREE.Frustum().setFromProjectionMatrix(this.cullProjScreen)]
+    }
 
     const candidates = selectStreamingCells(this.overview.cells, target, {
       hlod: false,
       rangeScale: this.rangeScale,
       skip: this.streamedCellPaths,
+      frustums,
     }).slice(0, maxAdditionalCells)
 
     const hlodCandidates = this.includeHlod
@@ -969,6 +1070,7 @@ export class WorldSceneStreamer {
     this.warnings = []
     this.loading = false
     this.streamingCellsBusy = false
+    this.lastCellSelection = null
   }
 
   dispose() {

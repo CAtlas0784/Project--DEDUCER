@@ -735,6 +735,62 @@ export class SequencePlayer {
       ?? this.fallbackAnchor
   }
 
+  /**
+   * Samples every shot/cut camera in the root sequence to build a union of padded world-space frustums
+   * for open-world cell streaming. Temporarily suppresses VFX loading and restores `restoreTime` when done.
+   */
+  collectCameraFrustums(aspect = 16 / 9, restoreTime?: number): THREE.Frustum[] {
+    if (!this.root) return []
+    const seqStart = this.root.sequence.start
+    const seqEnd = this.root.sequence.end
+    const maxT = Math.max(seqStart, seqEnd - 1e-4)
+    const clamp = (t: number) => Math.max(seqStart, Math.min(maxT, t))
+    const sections = [...this.root.shots.map((s) => s.section), ...this.root.cuts]
+    const raw: number[] = []
+    if (sections.length) {
+      for (const s of sections) {
+        if (!(s.end > s.start)) continue
+        raw.push(clamp(s.start + 0.05), clamp((s.start + s.end) * 0.5), clamp(s.end - 0.05))
+      }
+    }
+    if (!raw.length) raw.push(clamp(seqStart), clamp((seqStart + seqEnd) * 0.5), maxT)
+    raw.sort((a, b) => a - b)
+    const times: number[] = []
+    for (const t of raw) {
+      if (!times.length || t - times[times.length - 1] >= 0.3 || t === maxT) times.push(t)
+    }
+
+    const frustums: THREE.Frustum[] = []
+    const prevVfx = this.vfxFilter
+    this.vfxFilter = { show: false, character: false, environment: false, particles: false }
+    const tmpCam = new THREE.PerspectiveCamera()
+    const inv = new THREE.Matrix4()
+    const projScreen = new THREE.Matrix4()
+    try {
+      for (const t of times) {
+        this.evaluate(t)
+        this.group.updateMatrixWorld(true)
+        const cam = this.camera as THREE.PerspectiveCamera | null
+        if (!cam) continue
+        tmpCam.fov = Math.min(130, Math.max(15, cam.fov) * 1.08)
+        tmpCam.aspect = Math.max(aspect, 16 / 9)
+        tmpCam.near = 0.1
+        tmpCam.far = Math.max(cam.far || 1800, 1800)
+        tmpCam.updateProjectionMatrix()
+        inv.copy(cam.matrixWorld).invert()
+        projScreen.multiplyMatrices(tmpCam.projectionMatrix, inv)
+        frustums.push(new THREE.Frustum().setFromProjectionMatrix(projScreen))
+      }
+    } finally {
+      this.vfxFilter = prevVfx
+      if (restoreTime !== undefined) {
+        this.evaluate(clamp(restoreTime))
+        this.group.updateMatrixWorld(true)
+      }
+    }
+    return frustums
+  }
+
   private traceEmptyAnchor(actor: Actor, level: Level, time: number): { anchor: string; path: string } | null {
     const chain = [actor.binding.name]
     const seen = new Set<Actor>([actor])

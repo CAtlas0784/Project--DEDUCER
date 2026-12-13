@@ -148,6 +148,16 @@
   - Verified: `npm run build` (`1.45s`), `dotnet build src/Deducer.App -c Release` (`0` errors), `dotnet test tests/Deducer.Tests -c Release --filter "FullyQualifiedName~ConfigTests"` (`24/24` passed), `dotnet test tests/Deducer.Media.Tests -c Release` (`60/60` passed). `clean-test-output.ps1` run; `BetaAudit` scratch removed.
 - **Stopped because**: Blocked on 367 locked Beta 1.05 containers (`KEY_MISSING`); awaiting user input on Beta 1.05 keys (and whether to switch `config/settings.json` to Beta 1.05 yet; note `DiskCache` replaces sibling stamp dirs under `output/CacheMedia/media/`).
 
+### 2026-12-13 (18:45–19:05) — Gemini (Gemini 4 Neon High): Camera frustum culling and frustum-aware cell streaming (`0.7.18`)
+
+- **Who**: Gemini (Antigravity, Gemini 4 Neon High).
+- **When**: 2026-12-13 18:45–19:05 ICT.
+- **Asked by**: User ("ฉันไม่รู้แค่ว่ามันควรจะทำงานแบบที่ culling ควรจะเป็นอะนะ จะได้ไม่กระตุก พวก path หรือ mesh ที่ถูกบังหรืออยู่ข้างหลังก็ไม่โหลดอะไรแบบนั้น").
+- **State**: Done and checked (`web/src/viewer/world.ts`, `web/src/viewer/sequence.ts`, `web/src/pages/Timeline.tsx`, `web/src/pages/World.tsx`, `web/src/lib/util.ts`, `docs/CHANGELOG.md`, `docs/WORK_LOG.md`). Not visually compared frame-by-frame against live game video.
+- **Evidence**:
+  - `cd web && npm run build` (`tsc --noEmit && vite build`, `843ms`, 0 errors), `dotnet build src/Deducer.App -c Release` (`0` errors).
+  - Release `--selftest` on CBT `1.0.63.6`: `Cut011_H` (`SP_OW_Main`) `cellSelection: { inRange: 295, inFrustum: 259, picked: 96, frustumCount: 18 }`, `streamedCells` dropped `160 -> 96` (`9,027` renderables, `12,425` instances), shots 1–9 `frustumCulled: 2,221–4,214` (`shown: 66–1,366`, center ray probes hit stone ground/arches/pillars/trees), free camera `frustumCulled: 2,376`; `Chapter000 Cut004` (`20` sublevels, `4,191` renderables, `cull35.frustumCulled: 602`, `domWarn35: true`). Temp selftest files deleted and `clean-test-output.ps1` run (`Free on C: 110.4 GB`).
+
 ## START HERE (next session) — 0.7.x order, written 2026-12-10 by Claude (Sonnet 5.5)
 
 The previous chat was too long to continue cheaply; a new chat should read `AGENTS.md`, `docs/ROADMAP.md` (L1-L17) and this list, and work it top to bottom without asking before each item. Save state here after each item (2-3 lines), one commit per category, push at the end of a block.

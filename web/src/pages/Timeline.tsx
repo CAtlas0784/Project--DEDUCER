@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { Aperture, AudioLines, Eye, SunDim, EyeOff, Globe, Loader2, Lock, Mic, Music, Maximize2, Minimize2, Pause, Play, Redo2, SkipBack, Sparkles, Undo2, Video, Volume2, VolumeX } from 'lucide-react'
-import { Vector3, type Camera, type Mesh } from 'three'
+import { PerspectiveCamera, Vector3, type Camera, type Mesh } from 'three'
 import type { PageProps } from '@/App'
 import { get, send, url, type CueSheet, type Section, type Sequence, type SequenceEnvironmentInfo } from '@/lib/api'
 import { go, useDebounced, usePaged } from '@/lib/hooks'
@@ -269,19 +269,23 @@ export default function Timeline({ params }: PageProps) {
     streamer.layers.vegetation.visible = envLayers.vegetation
     streamer.layers.other.visible = envLayers.other
     if (envLoadedMapRef.current !== effectiveEnvMap) {
+      if (!manualMapPath && !player) return
       envLoadedMapRef.current = effectiveEnvMap
       // cameraFocus is the stage (the shots' anchor, or the median of the actors), or the map's own focus when the stage is unknown.
       const center = envInfo?.cameraFocus ?? envInfo?.stageBounds?.center
       const stageCenter: [number, number, number] | null = center && center.length >= 3 ? [center[0], center[1], center[2]] : null
+      const aspect = v.camera.aspect > 0 ? v.camera.aspect : 16 / 9
+      const cameraFrustums = !manualMapPath && player ? player.collectCameraFrustums(aspect, clockRef.current.time) : undefined
       void streamer.loadMap(effectiveEnvMap, {
         stageCenter,
         recommendedCells: envInfo?.selectedCells ?? null,
-        maxInitialDetailCells: 160,
+        maxInitialDetailCells: cameraFrustums?.length ? 96 : 160,
         maxSublevels: 24,
         rangeScale: 0.5,
+        cameraFrustums: cameraFrustums?.length ? cameraFrustums : undefined,
       })
     }
-  }, [showEnv, effectiveEnvMap, envLayers, envInfo, mapLit, shadows])
+  }, [showEnv, effectiveEnvMap, envLayers, envInfo, mapLit, shadows, player, manualMapPath])
 
   // Level actors the sequence possesses: like the game, bind them only when their level is loaded, and let the
   // sequence's copy replace the map's (a door it opens, a lamp it hides).
@@ -357,6 +361,12 @@ export default function Timeline({ params }: PageProps) {
     v.suspended = true
     void warmUp(v.renderer, v.scene, times, (t) => {
       const camera = applyTimeRef.current!(t)
+      if (camera !== v.camera && (camera as PerspectiveCamera).isPerspectiveCamera && (camera as PerspectiveCamera).aspect !== v.camera.aspect) {
+        ;(camera as PerspectiveCamera).aspect = v.camera.aspect
+        ;(camera as PerspectiveCamera).updateProjectionMatrix()
+      }
+      camera.getWorldPosition(cullPos)
+      envStreamerRef.current?.updateCulling(cullPos, 1400, 0.002, camera)
       v.activeCamera = c.gameCamera ? player.camera : null
       return camera
     }, (camera) => v.sceneTarget(camera), () => v.renderNow(), setWarming, abort.signal)
@@ -499,9 +509,17 @@ export default function Timeline({ params }: PageProps) {
         }
         applyTimeRef.current = applyTime
         let cullFrame = 0
+        let lastCullCam: Camera | null = null
+        const lastCullPos = new Vector3()
+        const lastCullDir = new Vector3(0, 0, -1)
+        let lastCullFov = -1
+        const cullDir = new Vector3()
+        let lastFreeStreamAt = 0
+        const lastFreeTarget = new Vector3()
+        const lastFreeDir = new Vector3(0, 0, -1)
         v.onFrame = (delta) => {
           let stopped = false
-          // Distance and screen-size culling of the map from the camera in use, a few times a second. A finer ratio than
+          // Distance, screen-size and camera-frustum culling of the map from the camera in use. A finer ratio than
           // the World page's: a cutscene looks at small props, so only what is a few pixels wide drops out.
           const streamer = envStreamerRef.current
           // A seek or cut changes the camera at once: cull from the new one, not the pose of the last pass.
@@ -524,10 +542,38 @@ export default function Timeline({ params }: PageProps) {
           }
           audio.current?.update(c.time, c.playing, c.speed * p.slomoAt(c.time))
           v.activeCamera = c.gameCamera ? p.camera : null
-          if (streamer && !warmingRef.current && (jumped || cullFrame++ % 8 === 0)) {
+          if (streamer && !warmingRef.current) {
             const cam = v.activeCamera ?? v.camera
+            if (cam !== v.camera && (cam as PerspectiveCamera).isPerspectiveCamera && (cam as PerspectiveCamera).aspect !== v.camera.aspect) {
+              ;(cam as PerspectiveCamera).aspect = v.camera.aspect
+              ;(cam as PerspectiveCamera).updateProjectionMatrix()
+            }
             cam.getWorldPosition(cullPos)
-            window.deducerCull = streamer.updateCulling(cullPos, 1400, 0.002, cam)
+            cam.getWorldDirection(cullDir)
+            const fov = (cam as PerspectiveCamera).isPerspectiveCamera ? (cam as PerspectiveCamera).fov : -1
+            if (
+              jumped
+              || cam !== lastCullCam
+              || cullPos.distanceToSquared(lastCullPos) > 0.25
+              || cullDir.dot(lastCullDir) < 0.9994
+              || Math.abs(fov - lastCullFov) > 0.5
+              || cullFrame++ % 16 === 0
+            ) {
+              lastCullCam = cam
+              lastCullPos.copy(cullPos)
+              lastCullDir.copy(cullDir)
+              lastCullFov = fov
+              window.deducerCull = streamer.updateCulling(cullPos, 1400, 0.002, cam)
+            }
+            if (!c.gameCamera && !streamer.isLoading) {
+              const now = performance.now()
+              if (now - lastFreeStreamAt > 500 && (v.orbit.target.distanceToSquared(lastFreeTarget) > 400 || cullDir.dot(lastFreeDir) < 0.85)) {
+                lastFreeStreamAt = now
+                lastFreeTarget.copy(v.orbit.target)
+                lastFreeDir.copy(cullDir)
+                void streamer.streamAround(v.orbit.target, 16, v.camera)
+              }
+            }
           }
           const hasCam = Boolean(p.camera), anchorName = p.runtimeAnchor?.anchor ?? ''
           if (stopped || (c.gameCamera && hasCam !== lastCam) || anchorName !== lastAnchor) {
