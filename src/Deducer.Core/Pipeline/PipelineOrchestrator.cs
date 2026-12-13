@@ -814,7 +814,7 @@ public sealed class PipelineOrchestrator : IDisposable
             var planKey = $"{finalScan.Summary.InventoryFingerprint}|{discovery.CombinedFingerprint}|{ExtractionService.CurrentExtractorVersion}|{_activeScope}|{plannedEntries.Count}"
                 // The outputs' own folder, by path and creation time: clearing or moving it must bring planning back.
                 + $"|{extractedRoot}|{(Directory.Exists(extractedRoot) ? Directory.GetCreationTimeUtc(extractedRoot).Ticks : 0)}";
-            var planUnchanged = !forceReExtract && !retryFailedOnly && !extractorUpgraded && checkpoint.FailedItems.Count == 0
+            var planUnchanged = !forceReExtract && !retryFailedOnly && !extractorUpgraded
                 && string.Equals(checkpoint.CleanPlanFingerprint, planKey, StringComparison.Ordinal);
             if (planUnchanged) Log("Planning skipped: game files, keys and scope unchanged since a complete run");
             if (!planUnchanged) Parallel.For(0, plannedEntries.Count, new ParallelOptions { MaxDegreeOfParallelism = planParallelism, CancellationToken = ct }, i =>
@@ -1053,7 +1053,9 @@ public sealed class PipelineOrchestrator : IDisposable
                 if (!string.IsNullOrWhiteSpace(c.KeyGuid))
                     checkpoint.ContainerKeyGuids[c.ContainerName] = c.KeyGuid;
             }
-            checkpoint.CleanPlanFingerprint = checkpoint.FailedItems.Count == 0 && !ct.IsCancellationRequested ? planKey : "";
+            // Failed items are kept as they are: they failed for the same inputs (a container waiting for its key stays waiting), and
+            // "retry failed" runs them again. Only a cancelled run records nothing.
+            checkpoint.CleanPlanFingerprint = !ct.IsCancellationRequested ? planKey : "";
             if (_activeScope == ExtractScope.Full && !retryFailedOnly)
             {
                 checkpoint.ExtractorVersion = ExtractionService.CurrentExtractorVersion;
