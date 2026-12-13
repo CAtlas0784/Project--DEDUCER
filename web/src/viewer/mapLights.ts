@@ -113,12 +113,14 @@ interface Reflection { shape: MapReflectionJson['shape']; centre: THREE.Vector3;
 /** `ReflectionCube.Width`/`Height`: RGBA half floats, which three.js turns into its PMREM cube itself. */
 const ENV_WIDTH = 1024, ENV_HEIGHT = 512
 const environments = new Map<string, Promise<THREE.DataTexture | null>>()
-function environment(r: MapReflectionJson): Promise<THREE.DataTexture | null> {
+/** `whole`: keep a sky's lower half, which lighting takes as black; seen as a background it is part of the picture. */
+function environment(r: MapReflectionJson, whole = false): Promise<THREE.DataTexture | null> {
+  const black = r.shape === 'sky' && !whole
   const tint = r.tint.map((v) => v.toFixed(4)).join(',')
-  const key = `${r.cubemap}|${tint}|${r.angle}|${r.shape === 'sky'}`
+  const key = `${r.cubemap}|${tint}|${r.angle}|${black}`
   let found = environments.get(key)
   if (!found) {
-    found = getBinary('world/cubemap', { path: r.cubemap, tint, angle: String(r.angle), sky: r.shape === 'sky' ? '1' : '0' })
+    found = getBinary('world/cubemap', { path: r.cubemap, tint, angle: String(r.angle), sky: black ? '1' : '0' })
       .then((buffer) => {
         const texture = new THREE.DataTexture(new Uint16Array(buffer), ENV_WIDTH, ENV_HEIGHT, THREE.RGBAFormat, THREE.HalfFloatType)
         texture.mapping = THREE.EquirectangularReflectionMapping
@@ -182,6 +184,8 @@ export class MapLightRig {
   /** What shiny surfaces reflect where the camera looks; null when the map has no authored cubemap. Set by `update`. */
   reflection: THREE.DataTexture | null = null
   private reflections: Reflection[] = []
+  /** The map's own sky cube, for the background; null when the map has none. */
+  sky: THREE.DataTexture | null = null
   /** The effects the levels place themselves; `MapEffects` runs them. */
   effects: MapEffect[] = []
   private grades: { level: string; priority: number; box: THREE.Box3 | null; blend: number; values: Grade }[] = []
@@ -256,7 +260,7 @@ export class MapLightRig {
   }
 
   /** Reads the lights of the map and every sublevel, placed with the sublevel's own transform. */
-  async load(mapPath: string, overview: WorldOverview, signal?: AbortSignal) {
+  async load(mapPath: string, overview: WorldOverview, signal?: AbortSignal, base = new THREE.Matrix4()) {
     const token = ++this.loadToken
     this.lights = []
     this.sunSource = null
@@ -264,14 +268,15 @@ export class MapLightRig {
     this.exposure = null
     this.reflections = []
     this.reflection = null
+    this.sky = null
     this.effects = []
     this.grades = []
     this.fogs = []
-    const levels: { path: string; matrix: THREE.Matrix4 }[] = [{ path: mapPath, matrix: new THREE.Matrix4() }]
+    const levels: { path: string; matrix: THREE.Matrix4 }[] = [{ path: mapPath, matrix: base.clone() }]
     for (const s of overview.streamingLevels) {
       if (s.state !== 'readable' || !s.packagePath) continue
       const m = new THREE.Matrix4().compose(new THREE.Vector3(...s.position), new THREE.Quaternion(...s.rotation), new THREE.Vector3(...s.scale))
-      levels.push({ path: s.packagePath, matrix: m })
+      levels.push({ path: s.packagePath, matrix: base.clone().multiply(m) })
     }
     for (const lv of levels) {
       const data = await get<MapLightingJson>('world/lights', { path: lv.path }, signal).catch(() => null)
@@ -297,6 +302,12 @@ export class MapLightRig {
       const reflections = await reflectionsOf(data.reflections, lv.matrix)
       if (token !== this.loadToken || signal?.aborted) return
       this.reflections.push(...reflections)
+      const skyCube = this.sky ? undefined : data.reflections?.find((r) => r.shape === 'sky')
+      if (skyCube) {
+        const texture = await environment(skyCube, true)
+        if (token !== this.loadToken || signal?.aborted) return
+        this.sky = texture
+      }
       if (data.sky && !this.skyBase) {
         this.skyBase = data.sky.sh.map((v, i) => v * data.sky!.intensity * data.sky!.color[i % 3])
       }

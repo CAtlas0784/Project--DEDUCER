@@ -1203,6 +1203,19 @@ internal sealed class Backend : IDisposable
             using var proc = Process.GetCurrentProcess();
             var ws = proc.WorkingSet64;
             var managed = GC.GetTotalMemory(false);
+            // A few seconds after a load settles, give back what the garbage collector holds (no cache is dropped): loading a
+            // scene leaves gigabytes of garbage in the managed heap and the process keeps it until the next collection.
+            if (now - Interlocked.Read(ref _lastActivityTicks) >= 8_000 && elapsed >= 20_000 && managed > 500L * 1024 * 1024 && Interlocked.CompareExchange(ref _trimming, 1, 0) == 0)
+            {
+                try
+                {
+                    GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+                    GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+                    if (OperatingSystem.IsWindows()) SetProcessWorkingSetSize(proc.Handle, -1, -1);
+                }
+                finally { Interlocked.Exchange(ref _trimming, 0); Interlocked.Exchange(ref _lastAutoTrimTicks, Environment.TickCount64); }
+                return;
+            }
             var idle = now - Interlocked.Read(ref _lastActivityTicks) >= 60_000;
             var overIdleLimit = idle && elapsed >= 60_000 && (ws > 1_400L * 1024 * 1024 || managed > 950L * 1024 * 1024);
             var overHardLimit = ws > 2_200L * 1024 * 1024 || managed > 1_800L * 1024 * 1024;

@@ -34,8 +34,8 @@ Each row says what is not done. A leftover that fits an existing version becomes
 | L3 | **Open world.** Done: sublevel order and parallelism. Left: stream by distance and size to the camera, the 4-package scene cache (6 cells at once, no single-flight), disk cache for `world/overview` and `world/scene`, components skipped by a class whitelist, ISMs with no instances drawn as one mesh, instance cap 20,000, `SP_OW_Main` shows 40 of 17,418 cells after 2 minutes, and **an audit probe over every map** (skipped component classes, unresolved parents, sublevels listed against `c_dungeonsublevelsdata`) so maps are not checked one by one | Partly |
 | L4 | **Textures.** | PNG fallback and failure memory done in 0.7.20.1. Left: one DTEX per path, a shared `TextureStore` (quality choice for the user), why the first open is slow (see L21) |
 | L5 | **Culling leftovers.** | Done in 0.7.20 (`DofPass` empty-VFX skip, `MapEffects` & sequence VFX frustum culling, shadow-caster & light culling, `Character` frustum culling + animation LOD, `GeometryCacheMesh` frustum culling, plus software Hi-Z occlusion and per-instance culling/LOD) |
-| L6 | **Resolver follow-ups.** A panel with the provenance and reason, remember a manual map choice per scene, "Actor not in map" (147 for Cut020_H: stripped at cook or lost in the lookup) | Not done |
-| L7 | **Airship exterior, cheap part.** Stream `OB_Assets_Outside`, use the decoded sky cube as background. Needs a camera that looks out of a window to judge | Not done |
+| L6 | **Resolver panel** | Reason, remembered manual choice and grouped missing actors in 0.7.21 (not checked on screen) |
+| L7 | **Airship exterior** | Sky cube as background in 0.7.21; streaming `OB_Assets_Outside` is already in the story levels |
 | L8 | **`M_FX_Ash`** and **Cut014 Shot019a eye** (`M_FX_Ash` shader channel math & `AshParams` implemented and tested for `MI_FX_Ash_301` / `NS_OPW_AirborneDust_002` in `0.7.13`; **Cut014 Shot019a eye** inspected — `NiagaraVfxReader`/`Materials` are clean, `NiagaraActor_0/1/3` lack character attachment in `FXSEQ` / `sequence.ts`, left untouched for Claude per boundary rules) | Partly (`M_FX_Ash` done; Cut014 eye for Claude) |
 | L9 | **Mind Palace white materials** (`M_Scene_MindGhost` / `MI_RMFMP_CombineTex*` fixed in `0.7.13` via `Diffuse BaseColorA/B`, `BaseColorA/B`, `ColorFresnel` rim, `mindGhost` profile; tested across 32+ assets) | Fixed (visual check pending) |
 | L10 | **Other users of the `T_Dump` placeholder**, and "what other placeholder textures does the game keep" | Not started |
@@ -51,8 +51,8 @@ Each row says what is not done. A leftover that fits an existing version becomes
 | L20 | **Other worlds' sublevels** | Skipped instead of hidden (0.7.20.1). Cut020_H still loads 4,323 records: its extra levels are the same world in the game's table; skipping them would need the story state at load time |
 | L21 | **Shader preparation wait** | Done in 0.7.20.2 |
 | L24 | **Cut011_H looks blown out** at 0:06 (white character and set); check the shot's exposure and lights | Not started |
-| L22 | **`SP_OW_Main` cutscenes load 24 of 33 sublevels**: none is named after the map, so the "own sublevels only" rule does nothing (warning "9 of 33 not loaded") | Found 2026-12-13, not started |
-| L23 | **Cut020 (Chapter800) office follows the anchor** (user decision): the actors stand near (1107, 332, 234) m, the office map loads at 0,0,0; `MoveActor` has a 3DAttach track whose target the sequence API does not return | Not started: find the target and its pose |
+| L22 | **`SP_OW_Main` sublevels** | Done in 0.7.21 (by distance) |
+| L23 | **Cut020 office follows the anchor** | Placement read and applied in 0.7.21; picture around the actors not yet checked |
 
 ## 0.8.x: later, after the user opens it
 

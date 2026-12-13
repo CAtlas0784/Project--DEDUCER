@@ -28,4 +28,9 @@
     <ProjectReference Include="..\Deducer.Media\Deducer.Media.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- Hand memory back sooner: the app builds large temporary buffers while a scene loads. -->
+    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="5" />
+    <RuntimeHostConfigurationOption Include="System.GC.Concurrent" Value="false" />
+  </ItemGroup>
 </Project>

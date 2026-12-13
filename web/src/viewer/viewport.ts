@@ -331,8 +331,14 @@ export class Viewport {
     this.scene.environmentIntensity = texture ? 1 : presets[this.lighting].env
   }
 
+  /** A map's sky cube behind everything the scene does not draw; `setLighting` removes it. */
+  setSky(texture: THREE.Texture | null) {
+    this.scene.background = texture
+  }
+
   setLighting(name: Lighting, exposure?: number) {
     this.lighting = name
+    this.scene.background = null
     this.scene.environment = this.environment.texture
     const p = presets[name]
     this.renderer.toneMappingExposure = exposure ?? 0.88

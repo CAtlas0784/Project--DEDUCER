@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { Aperture, AudioLines, Eye, SunDim, EyeOff, Globe, Loader2, Lock, Mic, Music, Maximize2, Minimize2, Pause, Play, Redo2, SkipBack, Sparkles, Undo2, Video, Volume2, VolumeX } from 'lucide-react'
-import { PerspectiveCamera, Vector3, type Camera, type Mesh } from 'three'
+import { Matrix4, PerspectiveCamera, Quaternion, Vector3, type Camera, type Mesh } from 'three'
 import type { PageProps } from '@/App'
 import { get, send, url, type CueSheet, type Section, type Sequence, type SequenceEnvironmentInfo } from '@/lib/api'
 import { go, useDebounced, usePaged } from '@/lib/hooks'
@@ -12,6 +12,7 @@ import { CameraBar, spots } from './models/CameraBar'
 import { ExportVideo } from './TimelineExport'
 import { record } from '@/viewer/record'
 import { TimelineEnvPanel, type TimelineEnvLayers, type TimelineVfxFilter } from './TimelineEnvPanel'
+import { ActorsNotInMap, TimelineEnvReason } from './TimelineEnvReason'
 import { CuePlayer, voiceKey, type CueKind } from '@/viewer/audio'
 import { SoundKinds } from './SoundKinds'
 import { cameraKey, typing } from '@/viewer/navigator'
@@ -90,6 +91,12 @@ function soundLanes(sheet: CueSheet | null, end: number, t: (th: string, en: str
   })
 }
 
+/** The world transform of a level instance used as a cutscene's set; undefined for a map drawn where it is. */
+function placementOf(info: SequenceEnvironmentInfo | null | undefined, map: string) {
+  const at = info?.candidateMaps?.find((m) => m.mapPath === map)?.placement
+  return at ? new Matrix4().compose(new Vector3(...at.position), new Quaternion(...at.quaternion), new Vector3(1, 1, 1)) : undefined
+}
+
 export default function Timeline({ params }: PageProps) {
   const { t } = useLang()
   const path = params.get('path') ?? ''
@@ -128,6 +135,7 @@ export default function Timeline({ params }: PageProps) {
   const [ueImage, setUeImage] = useState<{ path: string; ts: number } | null>(null)
   const [envInfo, setEnvInfo] = useState<SequenceEnvironmentInfo | null>(null)
   const [manualMapPath, setManualMapPath] = useState('')
+  const mapKey = (sequence: string) => `deducer.timelineMap:${sequence}`
   const [envLayers, setEnvLayers] = useState<TimelineEnvLayers>({ terrain: true, buildings: true, props: true, vegetation: true, other: true, atmosphere: true })
   const [envStats, setEnvStats] = useState<WorldStreamStats | null>(null)
   const [vfxFilter, setVfxFilter] = useState<TimelineVfxFilter>({ show: true, character: true, environment: true, particles: true })
@@ -227,17 +235,30 @@ export default function Timeline({ params }: PageProps) {
     if (envStreamerRef.current) envStreamerRef.current.root.visible = false
     if (!path) return
     const abort = new AbortController()
+    // The map chosen by hand for this cutscene comes back with the info, so it streams with the same stage.
+    const resolved = (info: SequenceEnvironmentInfo) => {
+      if (abort.signal.aborted) return
+      const chosen = localStorage.getItem(mapKey(path)) ?? ''
+      setEnvInfo(info)
+      setManualMapPath(chosen)
+      if (chosen || info.primaryMapPath) setShowEnv(true)
+    }
     get<SequenceEnvironmentInfo>('sequence/environment', { path }, abort.signal)
-      .then((info) => {
-        if (!abort.signal.aborted) {
-          setEnvInfo(info)
-          if (info.primaryMapPath) setShowEnv(true)
-        }
-      })
+      .then(resolved)
       // No environment info: play without a map rather than hold Play forever (L16).
-      .catch(() => { if (!abort.signal.aborted) setEnvInfo({} as SequenceEnvironmentInfo) })
+      .catch(() => resolved({ sequencePath: path, resolutionStatus: 'none', method: '', confidence: '', provenance: [], candidateMaps: [], selectedCells: [] }))
     return () => abort.abort()
   }, [path])
+
+  /** A map picked by hand is kept for this cutscene; picking the resolver's own goes back to Auto. */
+  const chooseMap = (map: string) => {
+    const manual = map === envInfo?.primaryMapPath ? '' : map
+    if (path) {
+      if (manual) localStorage.setItem(mapKey(path), manual)
+      else localStorage.removeItem(mapKey(path))
+    }
+    setManualMapPath(manual)
+  }
 
   // Lazily stream & display the real Game Environment without interrupting playback or audio
   const effectiveEnvMap = manualMapPath || envInfo?.primaryMapPath || ''
@@ -276,7 +297,7 @@ export default function Timeline({ params }: PageProps) {
     streamer.layers.vegetation.visible = envLayers.vegetation
     streamer.layers.other.visible = envLayers.other
     if (envLoadedMapRef.current !== effectiveEnvMap) {
-      if (!manualMapPath && !player) return
+      if (!envInfo || (!manualMapPath && !player)) return
       envLoadedMapRef.current = effectiveEnvMap
       // cameraFocus is the stage (the shots' anchor, or the median of the actors), or the map's own focus when the stage is unknown.
       const center = envInfo?.cameraFocus ?? envInfo?.stageBounds?.center
@@ -285,6 +306,7 @@ export default function Timeline({ params }: PageProps) {
       const cameraFrustums = !manualMapPath && player ? player.collectCameraFrustums(aspect, clockRef.current.time) : undefined
       void streamer.loadMap(effectiveEnvMap, {
         skipSublevels: foreignLevelsRef.current,
+        placement: placementOf(envInfo, effectiveEnvMap),
         stageCenter,
         recommendedCells: envInfo?.selectedCells ?? null,
         maxInitialDetailCells: cameraFrustums?.length ? 96 : 160,
@@ -316,7 +338,7 @@ export default function Timeline({ params }: PageProps) {
     const abort = new AbortController()
     const rig = (mapLightsRef.current ??= new MapLightRig())
     setLightsReady(false)
-    void rig.load(effectiveEnvMap, overview, abort.signal).finally(() => {
+    void rig.load(effectiveEnvMap, overview, abort.signal, placementOf(envInfo, effectiveEnvMap)).finally(() => {
       if (abort.signal.aborted) return
       setMapLit(rig.count > 0)
       setLightsReady(true)
@@ -502,6 +524,7 @@ export default function Timeline({ params }: PageProps) {
             // Each shot fixes its own exposure; a uniform, so no shader changes.
             if (rig.exposureNow != null) v.renderer.toneMappingExposure = rig.exposureNow
             v.setReflection(rig.reflection)
+            v.setSky(rig.sky)
           }
           const effects = mapEffectsRef.current
           if (effects) {
@@ -871,7 +894,7 @@ export default function Timeline({ params }: PageProps) {
             showEnv={showEnv}
             onToggleEnv={setShowEnv}
             manualMapPath={manualMapPath}
-            onManualMap={setManualMapPath}
+            onManualMap={chooseMap}
             layers={envLayers}
             onLayerChange={setEnvLayers}
             envStats={envStats}
@@ -883,23 +906,23 @@ export default function Timeline({ params }: PageProps) {
             }}
             vfxSystems={player.activeVfx()}
           />
+          <TimelineEnvReason envInfo={envInfo} manualMapPath={manualMapPath} onAuto={() => chooseMap(envInfo?.primaryMapPath ?? '')} />
           <SoundSummary sheet={sheet} error={soundError} />
           <span className="font-semibold">{t('ไฟล์ที่ขาด', 'Missing files')} <Count value={player.missing.length} /></span>
           <div className="min-h-0 flex-1 overflow-y-auto">
             {!player.missing.length && <Note>{t('ไม่มีไฟล์ขาด', 'Nothing is missing')}</Note>}
-            {player.missing.map((m) => {
+            <ActorsNotInMap items={player.missing.filter((m) => m.reason === 'actorNotInMap')} />
+            {player.missing.filter((m) => m.reason !== 'actorNotInMap').map((m) => {
               const knownOnly = m.reason === 'knownPathOnly' || m.status === 'KNOWN_PATH_ONLY'
               const locked = m.reason === 'locked' || m.status === 'KEY_MISSING' || m.status === 'INDEX_LOCKED'
-              const actorOnly = m.reason === 'actorNotInMap'
-              const label = actorOnly ? t('ไม่มี actor ใน map', 'Actor not in map')
-                : knownOnly ? t('รู้ชื่อ (ยังไม่อ่านเนื้อหา)', 'Known path only')
+              const label = knownOnly ? t('รู้ชื่อ (ยังไม่อ่านเนื้อหา)', 'Known path only')
                 : locked ? t('ล็อก / ขาดคีย์', 'Locked / Key missing')
                   : m.reason === 'notFound' || m.status === 'FILE_MISSING' ? t('ไม่พบไฟล์', 'File missing')
                     : m.reason
               return (
                 <div key={m.path} className="mb-1 rounded-lg bg-well p-2" title={m.detail || m.path}>
                   <div className="flex flex-wrap items-center gap-1">
-                    <Badge tone={locked ? 'red' : knownOnly || actorOnly ? 'blue' : 'amber'}>{label}</Badge>
+                    <Badge tone={locked ? 'red' : knownOnly ? 'blue' : 'amber'}>{label}</Badge>
                     {m.container && <Badge>{m.container}</Badge>}
                   </div>
                   <div className="mt-1 break-all text-neutral-300">{baseName(m.path)}</div>

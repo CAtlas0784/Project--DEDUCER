@@ -159,6 +159,22 @@ export function cellDistanceXZ(cell: WorldStreamingCellInfo, p: THREE.Vector3): 
   return Math.hypot(dx, dz)
 }
 
+type PlacedSublevel = WorldOverview['streamingLevels'][number] & { boundsMin?: number[] | null; boundsMax?: number[] | null }
+
+/**
+ * Ground distance from a point to a level instance's content. A cached overview may have no bounds: then the instance's
+ * position stands for it, and one at the world origin (its content is elsewhere) counts as near.
+ */
+function sublevelDistanceXZ(sub: PlacedSublevel, p: THREE.Vector3): number {
+  if (sub.sourceKind !== 'LevelInstance') return 0
+  let { boundsMin: min, boundsMax: max } = sub
+  if (!min || !max) {
+    if (Math.hypot(sub.position[0], sub.position[2]) < 20) return 0
+    min = max = sub.position
+  }
+  return Math.hypot(Math.max(0, min[0] - p.x, p.x - max[0]), Math.max(0, min[2] - p.z, p.z - max[2]))
+}
+
 /** Width of a distance ring. Inside one ring the biggest cells go first, so ground and roads beat props. */
 const PRIORITY_RING_METERS = 40
 /** Content toggled by quest state (on/off per save game): stream it after everything that is always visible. */
@@ -746,10 +762,13 @@ export class WorldSceneStreamer {
       cameraFrustums?: THREE.Frustum[]
       /** `levelKey`s of sublevels not to load (another world's places). `requireLevels` loads one after all. */
       skipSublevels?: Promise<ReadonlySet<string>>
+      /** Where the whole map stands, for a level instance the cutscene plays at its place in the world. */
+      placement?: THREE.Matrix4
     },
   ) {
     this.resetScene()
     this.skipSublevels = opts?.skipSublevels ?? null
+    this.base = opts?.placement?.clone() ?? new THREE.Matrix4()
     const ac = new AbortController()
     this.activeAbort = ac
     this.loading = true
@@ -795,7 +814,7 @@ export class WorldSceneStreamer {
       this.emitStats()
 
       // 1. Stream all pages of the root map
-      try { await this.streamAllPages(mapPath, new THREE.Matrix4(), false, ac.signal) }
+      try { await this.streamAllPages(mapPath, this.base.clone(), false, ac.signal) }
       catch (error) {
         // The root map failing must not leave the cells and sublevels unloaded.
         if (!ac.signal.aborted && !this.disposed && this.warnings.length < 200) this.warnings.push(`Root map failed: ${error instanceof Error ? error.message : String(error)}`)
@@ -804,7 +823,7 @@ export class WorldSceneStreamer {
 
       // Sublevels (a dungeon's environment levels, level instances) come before the cells: for maps like the factory
       // dungeons they are the scene, and they used to load last, one at a time, after every cell.
-      await this.streamSublevels(ov, ac, opts?.maxSublevels)
+      await this.streamSublevels(ov, ac, focus, opts?.maxSublevels)
       if (ac.signal.aborted || this.disposed) return
 
       // 2. Stream nearby World Partition _Generated_ cells first so Open World cities appear promptly
@@ -831,18 +850,33 @@ export class WorldSceneStreamer {
    * levels do not share its name). A level that fails is reported in the warnings.
    */
   private skipSublevels: Promise<ReadonlySet<string>> | null = null
+  private base = new THREE.Matrix4()
   /** Sublevels left out by `skipSublevels`, and keys asked for before the skip set was known. */
   private skippedSubs: WorldOverview['streamingLevels'] = []
   private requiredLevels = new Set<string>()
   private requiring = 0
+  /** An open world's level instances beyond the loading range; `streamAround` loads them as the view gets near. */
+  private farSubs: WorldOverview['streamingLevels'] = []
+
+  /** Level instances load within the main grid's range, like the cells around them. */
+  private sublevelRange() {
+    const main = this.overview?.grids.find((g) => /^MainGrid$/i.test(g.name))?.loadingRangeMeters
+    return (main && main > 0 ? main : DEFAULT_LOADING_RANGE) * this.rangeScale
+  }
 
   /** Loads any skipped sublevel among these `levelKey`s (the cutscene turned out to use it). */
   async requireLevels(keys: Iterable<string>) {
     for (const key of keys) this.requiredLevels.add(key)
-    const wanted = this.skippedSubs.filter((s) => this.requiredLevels.has(levelKey(s.packagePath!)))
+    const required = (s: { packagePath?: string | null }) => this.requiredLevels.has(levelKey(s.packagePath!))
+    const wanted = [...this.skippedSubs.filter(required), ...this.farSubs.filter(required)]
+    this.skippedSubs = this.skippedSubs.filter((s) => !required(s))
+    this.farSubs = this.farSubs.filter((s) => !required(s))
+    await this.loadLateSublevels(wanted)
+  }
+
+  private async loadLateSublevels(wanted: WorldOverview['streamingLevels']) {
     const ac = this.activeAbort
     if (!wanted.length || !ac) return
-    this.skippedSubs = this.skippedSubs.filter((s) => !wanted.includes(s))
     this.plannedSublevels += wanted.length
     // Counts as loading: the page hides actors of unloaded levels and looks again only when loading ends.
     this.requiring++
@@ -850,7 +884,7 @@ export class WorldSceneStreamer {
     try {
       for (const sub of wanted) {
         if (ac.signal.aborted || this.disposed) return
-        try { await this.streamAllPages(sub.packagePath!, makeTransformMatrix(sub.position, sub.rotation, sub.scale), false, ac.signal) }
+        try { await this.streamAllPages(sub.packagePath!, this.base.clone().multiply(makeTransformMatrix(sub.position, sub.rotation, sub.scale)), false, ac.signal) }
         catch (error) {
           if (!ac.signal.aborted && this.warnings.length < 200) this.warnings.push(`Sublevel failed: ${error instanceof Error ? error.message : String(error)}`)
         }
@@ -866,7 +900,7 @@ export class WorldSceneStreamer {
     }
   }
 
-  private async streamSublevels(ov: WorldOverview, ac: AbortController, maxSublevels = 48) {
+  private async streamSublevels(ov: WorldOverview, ac: AbortController, focus: THREE.Vector3 | null, maxSublevels = 48) {
     const mapBase = (ov.mapName || '').replace(/_(P|Persistent|Main)$/i, '').toLowerCase()
     const subs = ov.streamingLevels.filter((s) => s.state === 'readable' && s.packagePath && isPresentationSublevel(s.packagePath))
     const name = (s: { packagePath?: string | null }) => (s.packagePath ?? '').split('/').pop()?.replace(/\.umap$/i, '').toLowerCase() ?? ''
@@ -879,16 +913,21 @@ export class WorldSceneStreamer {
     const skip = (s: { packagePath?: string | null }) => foreign.has(levelKey(s.packagePath!)) && !this.requiredLevels.has(levelKey(s.packagePath!))
     this.skippedSubs = subs.filter(skip)
     const required = (s: { packagePath?: string | null }) => foreign.has(levelKey(s.packagePath!)) && this.requiredLevels.has(levelKey(s.packagePath!))
-    const ordered = subs.filter((s) => !skip(s) && (!ownOnly || own(s) === 0 || required(s))).map((s, i) => ({ s, i })).sort((a, b) => own(a.s) - own(b.s) || a.i - b.i).map((x) => x.s).slice(0, maxSublevels)
+    const wanted = subs.filter((s) => !skip(s) && (!ownOnly || own(s) === 0 || required(s)))
+    // An open world's level instances are places inside it (building interiors): only those near the view load.
+    const range = this.sublevelRange()
+    const far = (s: PlacedSublevel) => !!focus && !this.requiredLevels.has(levelKey(s.packagePath!)) && sublevelDistanceXZ(s, focus) > range
+    this.farSubs = wanted.filter(far)
+    const ordered = wanted.filter((s) => !far(s)).map((s, i) => ({ s, i })).sort((a, b) => own(a.s) - own(b.s) || a.i - b.i).map((x) => x.s).slice(0, maxSublevels)
     this.plannedSublevels = ordered.length
     this.emitStats()
-    const kept = subs.length - this.skippedSubs.length
+    const kept = subs.length - this.skippedSubs.length - this.farSubs.length
     if (kept > ordered.length && !ownOnly && this.warnings.length < 200) this.warnings.push(`Sublevels: ${kept - ordered.length} of ${kept} not loaded (limit ${maxSublevels})`)
     let next = 0
     const worker = async () => {
       while (next < ordered.length && !ac.signal.aborted && !this.disposed) {
         const sub = ordered[next++]
-        const parentMat = makeTransformMatrix(sub.position, sub.rotation, sub.scale)
+        const parentMat = this.base.clone().multiply(makeTransformMatrix(sub.position, sub.rotation, sub.scale))
         try { await this.streamAllPages(sub.packagePath!, parentMat, false, ac.signal) }
         catch (error) {
           if (!ac.signal.aborted && !this.disposed && this.warnings.length < 200) this.warnings.push(`Sublevel ${name(sub)} failed: ${error instanceof Error ? error.message : String(error)}`)
@@ -935,6 +974,12 @@ export class WorldSceneStreamer {
       : []
 
     this.refreshHlodRing(target)
+    const range = this.sublevelRange()
+    const near = this.farSubs.filter((s) => sublevelDistanceXZ(s, target) <= range)
+    if (near.length) {
+      this.farSubs = this.farSubs.filter((s) => !near.includes(s))
+      void this.loadLateSublevels(near)
+    }
     if (!candidates.length && !hlodCandidates.length) return
     this.streamingCellsBusy = true
     this.loading = true
@@ -1279,15 +1324,18 @@ export class WorldSceneStreamer {
     const geometries = json.lods.slice(0, MAX_LODS).map((lod) => {
       const n = lod.vertexCount
       const g = new THREE.BufferGeometry()
-      g.setAttribute('position', new THREE.BufferAttribute(container.array(lod.position, n * 3), 3))
-      if (lod.normal) g.setAttribute('normal', new THREE.BufferAttribute(container.array(lod.normal, n * 3), 3))
-      if (lod.uvs?.[0]) g.setAttribute('uv', new THREE.BufferAttribute(container.array(lod.uvs[0], n * 2), 2))
+      // Views into the model's one buffer would keep all of it alive: position and index (needed on the CPU by occlusion
+      // and picking) are copied, and the attributes only the GPU reads let go of their arrays once uploaded.
+      const gpuOnly = (attribute: THREE.BufferAttribute) => attribute.onUpload(function (this: THREE.BufferAttribute) { (this as { array: unknown }).array = null })
+      g.setAttribute('position', new THREE.BufferAttribute(container.array(lod.position, n * 3).slice(), 3))
+      if (lod.normal) { const a = new THREE.BufferAttribute(container.array(lod.normal, n * 3), 3); gpuOnly(a); g.setAttribute('normal', a) }
+      if (lod.uvs?.[0]) { const a = new THREE.BufferAttribute(container.array(lod.uvs[0], n * 2), 2); gpuOnly(a); g.setAttribute('uv', a) }
       if (lod.color) {
         // Bytes 0–255 read as 0–1 in the shader (TexArray materials recover the slice as round(a × 255)).
         const color = container.array(lod.color, n * 4)
-        g.setAttribute('color', new THREE.BufferAttribute(color, 4, color instanceof Uint8Array))
+        const a = new THREE.BufferAttribute(color, 4, color instanceof Uint8Array); gpuOnly(a); g.setAttribute('color', a)
       }
-      g.setIndex(new THREE.BufferAttribute(container.array(lod.index), 1))
+      g.setIndex(new THREE.BufferAttribute(container.array(lod.index).slice(), 1))
       if (!lod.normal) g.computeVertexNormals()
       for (const sec of lod.sections) {
         g.addGroup(sec.first, sec.count, Math.max(0, Math.min(sec.material, Math.max(0, json.materials.length - 1))))
@@ -1315,6 +1363,7 @@ export class WorldSceneStreamer {
 
   resetScene() {
     this.skippedSubs = []
+    this.farSubs = []
     this.requiredLevels = new Set()
     this.requiring = 0
     this.activeAbort?.abort()

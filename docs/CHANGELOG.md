@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.21 (2026-12-13) — Cutscene sets and open-world loading
+
+_Which map and which parts of it a cutscene shows, where a level instance stands, and what the Timeline tells about it._
+- **A level instance used as a set stands where the game puts it (`SequenceLevelInstance.cs`, `SequenceEnvironmentResolver.cs`, `world.ts`, `mapLights.ts`, `Timeline.tsx`)**: cooked World Partition keeps no LevelInstance actor; the copies of its actors sit in a cell in world coordinates. The resolver reads that placement back (Chapter800 Cut020: (1106.5, 337.7, 232.4) m, turned -77.3 degrees about y) when the stage is more than 200 m from the origin, and the map, its sublevels and its lights are drawn there (`seqenv-v5`, `liplace-v1`). Checked: the placement is found in 14 s warm and the cut loads with its 145 nodes; the picture around the actors is not yet checked.
+- **Open-world sublevels load by distance (`world.ts`, `WorldSceneReader.cs`)**: the 33 sublevels of `SP_OW_Main` are building interiors spread over 1 km, none named after the map; they now load when the view is within the main grid's range, or when the story needs them. Cut011_H: 3,179 nodes instead of 8,797, picture unchanged. Dungeon maps load all as before. Overview cache `world-overview-v2`.
+- **Timeline panel (`TimelineEnvReason.tsx`, `Timeline.tsx`)**: shows why the map was chosen, remembers a manual choice per cutscene, groups "Actor not in map"; the map's sky cube is the scene background when no sky is drawn (not checked on screen).
+- **Memory (`Backend.cs`, `Deducer.App.csproj`, `world.ts`)**: the managed heap is collected a few seconds after a load settles, GC conserve-memory is on, and world meshes keep copies of position and index only (the rest of a model's buffer is freed after upload). Before: peak 5.9 GB for the app and WebView2 on Cut020_H; after: see the work log.
+- **Audit probe (`WorldAuditProbe.cs`)**: per-map list of skipped component classes and unreadable sublevels, written to `DEDUCER_AUDIT_OUT`; written, not run.
+
 ## 0.7.20 (2026-12-13) — Full multi-stage culling pipeline
 
 _Every rendering and simulation system now participates in culling: Hi-Z occlusion, per-instance culling and LOD, shadows, lights, effects, DoF, characters, and geometry caches (roadmap L5)._

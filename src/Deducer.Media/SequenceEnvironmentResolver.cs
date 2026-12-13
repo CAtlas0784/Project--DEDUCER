@@ -9,7 +9,9 @@ public sealed record SequenceEnvironmentCandidate(
     string MapPath,
     string Name,
     string Kind,
-    string Source);
+    string Source,
+    // Set for a level instance (LI_*) the game places near the stage: the map's content must be moved there.
+    LevelPlacement? Placement = null);
 
 public sealed record SequenceStageBounds(
     double[] Min,
@@ -39,8 +41,28 @@ public sealed class SequenceEnvironmentResolver(
     Packages packages,
     WorldSceneReader worldReader,
     Func<IReadOnlyList<string>> allMapsProvider,
-    Func<string, SequenceInfo?>? readSequence = null)
+    Func<string, SequenceInfo?>? readSequence = null,
+    Func<string, Func<List<LevelPlacement>>, List<LevelPlacement>>? cachePlacements = null)
 {
+    /// <summary>
+    /// The instance of a level the stage is in, or null: not embedded in any world, or the sequence is keyed in the level's
+    /// own frame (the stage is then nearer the origin than any placed copy).
+    /// </summary>
+    private LevelPlacement? PlacementNear(string mapPath, double[] stage)
+    {
+        try
+        {
+            // Keys near the origin are in the level's own frame: nothing to move, and no need to read every cell.
+            if (Math.Sqrt(stage[0] * stage[0] + stage[1] * stage[1] + stage[2] * stage[2]) < 200) return null;
+            List<LevelPlacement> Scan() => SequenceLevelInstance.Find(packages, mapPath, allMapsProvider());
+            var all = cachePlacements != null ? cachePlacements(mapPath, Scan) : Scan();
+            double Far(double[] a) => Math.Sqrt(Math.Pow(a[0] - stage[0], 2) + Math.Pow(a[1] - stage[1], 2) + Math.Pow(a[2] - stage[2], 2));
+            var near = all.MinBy(p => Far(p.Position));
+            return near != null && Far(near.Position) < Math.Min(near.Radius + 50, Far([0, 0, 0])) ? near : null;
+        }
+        catch { return null; }
+    }
+
     public SequenceEnvironmentInfo Resolve(string sequencePath, SequenceInfo? parsedSequence = null)
     {
         var provenance = new List<string>();
@@ -223,12 +245,24 @@ public sealed class SequenceEnvironmentResolver(
                    ?? candidates.FirstOrDefault(c => c.Source == "asset_user_data")
                    ?? candidates.FirstOrDefault();
 
-        var selectedCells = new List<string>();
         // A centre at the origin says nothing (actors keyed in a frame nothing places): the map's own focus is used then.
         var stage = bounds is { } sb && Math.Abs(sb.Center[0]) + Math.Abs(sb.Center[1]) + Math.Abs(sb.Center[2]) > 1.0 ? bounds : null;
         double[]? cameraFocus = stage?.Center;
         if (stage != null) provenance.Add($"Stage at ({stage.Center[0]:0}, {stage.Center[1]:0}, {stage.Center[2]:0}) m from {stage.SampleCount} samples, radius {stage.Radius:0} m.");
         else if (bounds != null) provenance.Add("Stage position unknown: the sequence's actors are keyed at the origin of frames it does not place.");
+
+        var selectedCells = new List<string>();
+        if (stage != null)
+        {
+            for (var i = 0; i < candidates.Count; i++)
+            {
+                var c = candidates[i];
+                if (!c.Name.StartsWith("LI_", StringComparison.OrdinalIgnoreCase) || PlacementNear(c.MapPath, stage.Center) is not { } at) continue;
+                candidates[i] = c with { Placement = at };
+                if (primary == c) primary = candidates[i];
+                provenance.Add($"{c.Name} is placed in the world at ({at.Position[0]:0.0}, {at.Position[1]:0.0}, {at.Position[2]:0.0}) m, read from its actors in the world's cells.");
+            }
+        }
 
         if (primary != null)
         {
@@ -241,8 +275,9 @@ public sealed class SequenceEnvironmentResolver(
                     IEnumerable<WorldStreamingCellInfo> ranked = readableCells;
                     if (stage != null)
                     {
-                        var cx = stage.Center[0];
-                        var cz = stage.Center[2];
+                        var own = primary.Placement is { } placed ? SequenceLevelInstance.ToLocal(placed, stage.Center) : stage.Center;
+                        var cx = own[0];
+                        var cz = own[2];
                         ranked = readableCells.OrderBy(c =>
                         {
                             var dx = (c.Center.Length > 0 ? c.Center[0] : 0) - cx;

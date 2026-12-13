@@ -47,7 +47,10 @@ public sealed record WorldSublevelInfo(
     string SourceKind,
     float[] Position,
     float[] Rotation,
-    float[] Scale);
+    float[] Scale,
+    /// <summary>Where the level's own content is, in the map's space; set for an open world's level instances.</summary>
+    float[]? BoundsMin = null,
+    float[]? BoundsMax = null);
 
 public sealed record WorldOverview(
     string MapPath,
@@ -299,6 +302,7 @@ public sealed class WorldSceneReader(Packages packages, MaterialReader materials
         var levelStreamingByPath = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var cellExports = new List<UObject>();
         var sublevels = new List<WorldSublevelInfo>();
+        var levelInstances = new List<(int Index, FTransform Transform)>();
         var hasWorldPartition = false;
         var hasFastGeo = false;
         var hasLandscape = false;
@@ -395,6 +399,7 @@ public sealed class WorldSceneReader(Packages packages, MaterialReader materials
                         : FTransform.Identity;
                     var pkgFile = packages.FilePath(worldAsset);
                     var state = pkgFile != null ? "readable" : packages.State(worldAsset) == PackageState.Locked ? "locked" : "notFound";
+                    if (pkgFile != null) levelInstances.Add((sublevels.Count, tr));
                     sublevels.Add(new WorldSublevelInfo(
                         exp.Name,
                         pkgFile ?? worldAsset,
@@ -418,6 +423,13 @@ public sealed class WorldSceneReader(Packages packages, MaterialReader materials
                 persistentActorCount++;
             }
         }
+
+        // An open world streams its level instances by place. The instance's own position is not enough: some sit at the
+        // world origin with their content far from it.
+        if (cellExports.Count > 0)
+            foreach (var (index, transform) in levelInstances)
+                if (LevelContentBounds(sublevels[index].PackagePath!, transform) is { } box)
+                    sublevels[index] = sublevels[index] with { BoundsMin = box.Min, BoundsMax = box.Max };
 
         var gridRange = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
         foreach (var g in grids) gridRange.TryAdd(g.Name, g.LoadingRangeMeters);
@@ -1095,6 +1107,40 @@ public sealed class WorldSceneReader(Packages packages, MaterialReader materials
     {
         double dx = a.X - b.X, dy = a.Y - b.Y, dz = a.Z - b.Z;
         return dx * dx + dy * dy + dz * dz;
+    }
+
+    /// <summary>Box around the placed components of a level, moved by the level's transform; null when it has none.</summary>
+    private (float[] Min, float[] Max)? LevelContentBounds(string filePath, FTransform level)
+    {
+        try
+        {
+            if (packages.File(filePath).Size > MaxPackageBytes) return null;
+            var exports = packages.Load(filePath).GetExports().ToArray();
+            var exportByPath = new Dictionary<string, UObject>(StringComparer.OrdinalIgnoreCase);
+            foreach (var e in exports) exportByPath[e.GetPathName()] = e;
+            var tplCache = new Dictionary<string, UObject?>(StringComparer.OrdinalIgnoreCase);
+            float[]? min = null, max = null;
+            foreach (var e in exports)
+            {
+                // Only an explicit location: a component without one would count as the level's origin.
+                if (!e.Properties.Any(p => p.Name.Text == "RelativeLocation")) continue;
+                var point = Coord.Position(ComposeUeTransform(level, GetWorldTransformFromMap(e, exportByPath, tplCache)).Translation);
+                if (!point.All(v => float.IsFinite(v) && Math.Abs(v) < 100_000f)) continue;
+                min ??= [.. point];
+                max ??= [.. point];
+                for (var k = 0; k < 3; k++)
+                {
+                    min[k] = Math.Min(min[k], point[k]);
+                    max[k] = Math.Max(max[k], point[k]);
+                }
+            }
+            return min != null && max != null ? (min, max) : null;
+        }
+        catch (Exception)
+        {
+            // Unknown bounds: the viewer falls back to the instance's position, and reports the level when it loads it.
+            return null;
+        }
     }
 
     private FTransform GetWorldTransformFromMap(UObject comp, Dictionary<string, UObject> exportByPath, Dictionary<string, UObject?> tplCache)

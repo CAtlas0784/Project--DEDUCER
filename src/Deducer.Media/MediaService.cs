@@ -294,7 +294,9 @@ public sealed class MediaService
     private WorldSceneReader WorldScene => _worldScene ??= new WorldSceneReader(_packages, _materials);
     private SequenceEnvironmentResolver SeqEnvResolver => _seqEnvResolver ??= new SequenceEnvironmentResolver(
         _packages, WorldScene, () => _packages.Provider.Files.Keys.Where(k => k.EndsWith(".umap", StringComparison.OrdinalIgnoreCase)).ToArray(),
-        p => { try { var c = Canonical(p); return new SequenceReader(new LocalSequenceSource(this, c)).Read(c); } catch { return null; } });
+        p => { try { var c = Canonical(p); return new SequenceReader(new LocalSequenceSource(this, c)).Read(c); } catch { return null; } },
+        (map, scan) => System.Text.Json.JsonSerializer.Deserialize<List<LevelPlacement>>(
+            _cache.GetOrAdd("liplace-v1", map, () => System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(scan(), Container.Json)), Container.Json)!);
 
     public byte[]? ReadLandscapeDmdl(string umapPath, int exportIndex) =>
         LandscapeReader.ReadComponentDmdl(_packages, _materials, Canonical(umapPath), exportIndex);
@@ -415,7 +417,7 @@ public sealed class MediaService
         // Walking the child sequences takes 10-60 s, so the answer is kept on disk (keyed to the game build like the rest).
         // A run that could not read the sequence is not kept: a later call may succeed.
         if (seq == null) return WithGate(_envGate, () => SeqEnvResolver.Resolve(canon, seq));
-        return System.Text.Json.JsonSerializer.Deserialize<SequenceEnvironmentInfo>(_cache.GetOrAdd("seqenv-v4", canon,
+        return System.Text.Json.JsonSerializer.Deserialize<SequenceEnvironmentInfo>(_cache.GetOrAdd("seqenv-v5", canon,
             () => WithGate(_envGate, () => System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(SeqEnvResolver.Resolve(canon, seq), Container.Json))), Container.Json)!;
     }
 
@@ -457,7 +459,7 @@ public sealed class MediaService
     public WorldOverview ReadWorldOverview(string path)
     {
         var canonical = Canonical(path);
-        return CachedIndexJson($"world-overview-v1|{canonical}", () => WorldScene.ReadOverview(canonical));
+        return CachedIndexJson($"world-overview-v2|{canonical}", () => WorldScene.ReadOverview(canonical));
     }
 
     private MapLightReader? _lights;

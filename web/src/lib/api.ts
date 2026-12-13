@@ -1264,6 +1264,8 @@ export type SequenceEnvironmentCandidate = {
   name: string
   kind: string
   source: string
+  /** Where the game places this level instance in the world (viewer space); the map is drawn there. */
+  placement?: { position: [number, number, number]; quaternion: [number, number, number, number]; radius: number } | null
 }
 export type SequenceStageBounds = {
   min: number[]
