@@ -261,8 +261,13 @@ export class MapLightRig {
     this.lastPos.set(Infinity, 0, 0)
   }
 
-  /** Reads the lights of the map and every sublevel, placed with the sublevel's own transform. */
-  async load(mapPath: string, overview: WorldOverview, signal?: AbortSignal, base = new THREE.Matrix4()) {
+  /**
+   * Reads the lights of the map and every sublevel, placed with the sublevel's own transform. `world` is the map a level
+   * instance is placed in (its persistent level only, at the world's own coordinates). Only its sky cube (the background
+   * seen through windows) and its height fog are taken, each where the instance has none: its sun and sky light would
+   * light the interior through the ceiling while shadows are off, and its grades, lights and effects belong elsewhere.
+   */
+  async load(mapPath: string, overview: WorldOverview, signal?: AbortSignal, base = new THREE.Matrix4(), world?: string) {
     const token = ++this.loadToken
     this.lights = []
     this.sunSource = null
@@ -274,18 +279,29 @@ export class MapLightRig {
     this.effects = []
     this.grades = []
     this.fogs = []
-    const levels: { path: string; matrix: THREE.Matrix4 }[] = [{ path: mapPath, matrix: base.clone() }]
+    const levels: { path: string; matrix: THREE.Matrix4; around?: boolean }[] = [{ path: mapPath, matrix: base.clone() }]
     for (const s of overview.streamingLevels) {
       if (s.state !== 'readable' || !s.packagePath) continue
       const m = new THREE.Matrix4().compose(new THREE.Vector3(...s.position), new THREE.Quaternion(...s.rotation), new THREE.Vector3(...s.scale))
       levels.push({ path: s.packagePath, matrix: base.clone().multiply(m) })
     }
+    if (world && world !== mapPath) levels.push({ path: world, matrix: new THREE.Matrix4(), around: true })
     for (const lv of levels) {
       const data = await get<MapLightingJson>('world/lights', { path: lv.path }, signal).catch(() => null)
       if (token !== this.loadToken || signal?.aborted) return
       if (!data) continue
       const level = levelKey(lv.path)
       const turn = new THREE.Matrix3().setFromMatrix4(lv.matrix)
+      if (lv.around) {
+        if (data.fog && !this.fogs.length) this.fogs.push({ level, fog: data.fog })
+        const skyCube = this.sky ? undefined : data.reflections?.find((r) => r.shape === 'sky')
+        if (skyCube) {
+          const texture = await environment(skyCube, true)
+          if (token !== this.loadToken || signal?.aborted) return
+          this.sky = texture
+        }
+        continue
+      }
       for (const l of data.lights) {
         if (!(l.intensity > 0) || l.affects === 'none') continue
         const placed: Placed = { ...l, level, world: new THREE.Vector3(...l.position).applyMatrix4(lv.matrix), aim: new THREE.Vector3(...l.direction).applyMatrix3(turn).normalize() }

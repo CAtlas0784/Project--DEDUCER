@@ -501,7 +501,7 @@ public sealed class WorldSceneReader(Packages packages, MaterialReader materials
             var cellLayerNames = ReadLayerNames(cell);
             if (dataPath != null && exportByPath.TryGetValue(dataPath, out var cellDataObj))
                 cellLayerNames.AddRange(ReadLayerNames(cellDataObj));
-            var (cellLayers, cellLayerActive) = ResolveLayers(cellLayerNames, layerLookup);
+            var (cellLayers, cellLayerActive) = ResolveLayers(cellLayerNames, layerLookup, IsLayerLogicAnd(cell));
 
             var pkgLoad = lsPath != null && levelStreamingByPath.TryGetValue(lsPath, out var lPath) ? lPath : null;
             var fileLoad = pkgLoad != null ? packages.FilePath(pkgLoad) : null;
@@ -942,7 +942,8 @@ public sealed class WorldSceneReader(Packages packages, MaterialReader materials
                 continue;
             }
 
-            var isSceneComp = exp is UStaticMeshComponent || exp.ExportType is
+            var skeletal = IsSkeletalMeshComponent(exp);
+            var isSceneComp = exp is UStaticMeshComponent || skeletal || IsOtherStaticMeshComponent(exp) || exp.ExportType is
                 "StaticMeshComponent" or "InstancedStaticMeshComponent" or "HierarchicalInstancedStaticMeshComponent" or
                 "FoliageInstancedStaticMeshComponent" or "PCGBuildingStaticMeshComponent" or "PCGManagedISMComponent" or
                 "SceneComponent" or "PointLightComponent" or "SpotLightComponent" or "DirectionalLightComponent" or "ProceduralMeshComponent";
@@ -956,14 +957,24 @@ public sealed class WorldSceneReader(Packages packages, MaterialReader materials
                 NoteActorLayers(actorId, actorObj);
                 actorCompCounts[actorId] = actorCompCounts.GetValueOrDefault(actorId) + 1;
 
-                if (exp is UStaticMeshComponent || exp.ExportType is
+                if (exp is UStaticMeshComponent || skeletal || IsOtherStaticMeshComponent(exp) || exp.ExportType is
                     "StaticMeshComponent" or "InstancedStaticMeshComponent" or "HierarchicalInstancedStaticMeshComponent" or
                     "FoliageInstancedStaticMeshComponent" or "PCGBuildingStaticMeshComponent" or "PCGManagedISMComponent")
                 {
                     var id = exp.GetPathName();
                     if (!seenIds.Add(id)) continue;
+                    // An instanced component of a class the parser does not type has its instances in a property it did not read:
+                    // one mesh at the component's origin would be wrong, so it is left out and counted.
+                    if (exp is not UInstancedStaticMeshComponent && exp.ExportType.EndsWith("ISMComponent", StringComparison.Ordinal))
+                    {
+                        warnings.Add($"{exp.ExportType} {exp.Name}: instances not read, not drawn");
+                        continue;
+                    }
 
-                    var smIdx = ReadPackageIndex(exp, "StaticMesh", tplCache);
+                    // A skeletal mesh is drawn in its reference pose through the same model route as a static mesh.
+                    var smIdx = skeletal
+                        ? ReadPackageIndex(exp, "SkeletalMesh", tplCache) ?? ReadPackageIndex(exp, "SkinnedAsset", tplCache)
+                        : ReadPackageIndex(exp, "StaticMesh", tplCache);
                     var smPath = Packages.ObjectPath(smIdx);
                     if (IsNonVisualMesh(smPath, exp.Name)) continue;
                     var local = GetLocalTransform(exp);
@@ -1068,6 +1079,19 @@ public sealed class WorldSceneReader(Packages packages, MaterialReader materials
             warnings.Distinct().Take(20).ToArray(),
             actorLayers);
     }
+
+    /// <summary>A skeletal mesh placed in a map (an NPC, a creature, a prop with bones).</summary>
+    private static bool IsSkeletalMeshComponent(UObject exp) =>
+        exp.ExportType is "SkeletalMeshComponent" or "SkinnedMeshComponent" && exp.Properties.Any(p => p.Name.Text is "SkeletalMesh" or "SkinnedAsset");
+
+    /// <summary>
+    /// A mesh component of a class the lists above do not name (water, road snapshots, interior proxies): by its class name
+    /// ending and a <c>StaticMesh</c> property, so new game classes of the same kind need no list entry.
+    /// </summary>
+    private static bool IsOtherStaticMeshComponent(UObject exp) =>
+        (exp.ExportType.EndsWith("StaticMeshComponent", StringComparison.Ordinal) || exp.ExportType.EndsWith("ISMComponent", StringComparison.Ordinal)
+         || exp.ExportType.EndsWith("SMComponent", StringComparison.Ordinal) || exp.ExportType.EndsWith("ProxyMeshComponent", StringComparison.Ordinal))
+        && exp.Properties.Any(p => p.Name.Text == "StaticMesh");
 
     public byte[]? ReadEmbeddedStaticMeshDmdl(string umapPath, int exportIndex) =>
         ReadEmbeddedStaticMesh(umapPath, exportIndex)?.ToDmdl();
@@ -1340,9 +1364,10 @@ public sealed class WorldSceneReader(Packages packages, MaterialReader materials
 
     private static void CollectStructNames(FStructFallback fb, List<string> into, int depth)
     {
-        // An FActorDataLayer holds the layer's name; anything else in a struct (a hash, a counter) is not a name.
+        // An FActorDataLayer holds the layer's name; a streaming cell's FDataLayerInstanceNames holds an array "DataLayers" of
+        // instance names (DataLayer_<guid>). Anything else in a struct (a hash, a counter, bIsFirstDataLayerExternal) is not a name.
         foreach (var p in fb.Properties)
-            if (p.Name.Text is "Name" or "DataLayerAsset" or "DataLayerInstanceName")
+            if (p.Name.Text is "Name" or "DataLayerAsset" or "DataLayerInstanceName" or "DataLayers")
                 CollectNames(p.Tag?.GenericValue, into, depth + 1);
     }
 
@@ -1356,6 +1381,8 @@ public sealed class WorldSceneReader(Packages packages, MaterialReader materials
             {
                 var n = p.Name.Text;
                 if (!n.Contains("DataLayer", StringComparison.OrdinalIgnoreCase)) continue;
+                // DataLayersLogicOperatorOverride is the cell's And/Or rule (see IsLayerLogicAnd), not a layer.
+                if (n.Contains("LogicOperator", StringComparison.OrdinalIgnoreCase)) continue;
                 CollectNames(p.Tag?.GenericValue, names, 0);
             }
         }
@@ -1364,6 +1391,23 @@ public sealed class WorldSceneReader(Packages packages, MaterialReader materials
             // An unreadable property list means no layers read for this object; the object then counts as having none.
         }
         return names;
+    }
+
+    /// <summary>
+    /// True when a streaming cell's DataLayersLogicOperatorOverride is And: the cell loads only while every one of its layers
+    /// is on. Otherwise Or, the engine default (SP_OW_Main's WorldPartition stores no DataLayersLogicOperator of its own).
+    /// </summary>
+    private static bool IsLayerLogicAnd(UObject obj)
+    {
+        try
+        {
+            var raw = obj.Properties.FirstOrDefault(p => p.Name.Text == "DataLayersLogicOperatorOverride")?.Tag?.GenericValue?.ToString();
+            return raw != null && (raw.EndsWith("::And", StringComparison.OrdinalIgnoreCase) || raw.Equals("And", StringComparison.OrdinalIgnoreCase));
+        }
+        catch (Exception)
+        {
+            return false;
+        }
     }
 
     private string? ReadLayerAssetType(string assetObjectPath)
@@ -1509,13 +1553,16 @@ public sealed class WorldSceneReader(Packages packages, MaterialReader materials
 
     /// <summary>
     /// Short names of the layers an object names, and whether it is drawn: yes when it names none, or none that the map lists,
-    /// or at least one that is active (an actor in several layers is there while any of them is).
+    /// or at least one that is active (an actor in several layers is there while any of them is). With <paramref name="all"/>
+    /// (a cell whose DataLayersLogicOperatorOverride is And) every listed layer must be active. A streaming cell names its
+    /// layers by instance (DataLayer_&lt;guid&gt;); those listed by the map are returned by their asset name (Sky_Light_Day).
     /// </summary>
-    private static (string[] Names, bool Active) ResolveLayers(IEnumerable<string> raw, Dictionary<string, WorldDataLayerInfo> lookup)
+    private static (string[] Names, bool Active) ResolveLayers(IEnumerable<string> raw, Dictionary<string, WorldDataLayerInfo> lookup, bool all = false)
     {
-        var names = raw.Select(ShortLayerName).Where(n => n.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        var known = names.Select(n => lookup.GetValueOrDefault(n)).Where(i => i != null).ToList();
-        return (names, known.Count == 0 || known.Any(i => i!.Active));
+        var shortNames = raw.Select(ShortLayerName).Where(n => n.Length > 0).ToArray();
+        var known = shortNames.Select(n => lookup.GetValueOrDefault(n)).Where(i => i != null).Select(i => i!).Distinct().ToList();
+        var names = shortNames.Select(n => lookup.GetValueOrDefault(n)?.Name ?? n).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        return (names, known.Count == 0 || (all ? known.All(i => i.Active) : known.Any(i => i.Active)));
     }
 
     private static IReadOnlyDictionary<string, string[]>? PageActorLayers(CachedWorldScene scene, List<WorldComponentNode> page)

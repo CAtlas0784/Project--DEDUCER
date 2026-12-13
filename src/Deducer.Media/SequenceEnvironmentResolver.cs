@@ -10,7 +10,8 @@ public sealed record SequenceEnvironmentCandidate(
     string Name,
     string Kind,
     string Source,
-    // Set for a level instance (LI_*) the game places near the stage: the map's content must be moved there.
+    // Set for a level instance (LI_*) the game places near the stage: the map's content must be moved there. Its World is
+    // the map it is placed in, drawn around it; its Cells hold the instance's own copies and are left out of that world.
     LevelPlacement? Placement = null);
 
 public sealed record SequenceStageBounds(
@@ -55,7 +56,8 @@ public sealed class SequenceEnvironmentResolver(
             // Keys near the origin are in the level's own frame: nothing to move, and no need to read every cell.
             if (Math.Sqrt(stage[0] * stage[0] + stage[1] * stage[1] + stage[2] * stage[2]) < 200) return null;
             List<LevelPlacement> Scan() => SequenceLevelInstance.Find(packages, mapPath, allMapsProvider());
-            var all = cachePlacements != null ? cachePlacements(mapPath, Scan) : Scan();
+            // Placements cached before they named their world and cells (0.7.21) lack both: a new key reads the cells again.
+            var all = cachePlacements != null ? cachePlacements($"{mapPath}|world-cells", Scan) : Scan();
             double Far(double[] a) => Math.Sqrt(Math.Pow(a[0] - stage[0], 2) + Math.Pow(a[1] - stage[1], 2) + Math.Pow(a[2] - stage[2], 2));
             var near = all.MinBy(p => Far(p.Position));
             return near != null && Far(near.Position) < Math.Min(near.Radius + 50, Far([0, 0, 0])) ? near : null;
@@ -260,7 +262,8 @@ public sealed class SequenceEnvironmentResolver(
                 if (!c.Name.StartsWith("LI_", StringComparison.OrdinalIgnoreCase) || PlacementNear(c.MapPath, stage.Center) is not { } at) continue;
                 candidates[i] = c with { Placement = at };
                 if (primary == c) primary = candidates[i];
-                provenance.Add($"{c.Name} is placed in the world at ({at.Position[0]:0.0}, {at.Position[1]:0.0}, {at.Position[2]:0.0}) m, read from its actors in the world's cells.");
+                var world = at.World != null ? Path.GetFileNameWithoutExtension(at.World) : "an unknown world";
+                provenance.Add($"{c.Name} is placed in {world} at ({at.Position[0]:0.0}, {at.Position[1]:0.0}, {at.Position[2]:0.0}) m, read from its actors in {at.Cells?.Length ?? 0} of the world's cells.");
             }
         }
 

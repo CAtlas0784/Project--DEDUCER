@@ -46,7 +46,7 @@ Each row says what is not done. A leftover that fits an existing version becomes
 | L17 | **Grey timeline tracks** | Material curves and swaps, mesh swap play (0.7.22). Left: `CustomPrimitiveDataTrack`, `MaterialParameterCollectionTrack`, custom shader parameters (need the shaders), Cascade `ParticleTrack`, `3DPathTrack` |
 | L15 | **Lighting of open-world cutscenes** | Done in 0.7.16 (default preset only; switching by weather/time and data layers is L18) |
 | L16 | **Play waits for the environment** | Done in 0.7.15 |
-| L18 | **Data layers and time of day** | Layers and default state read (0.7.22). Left: each cell\'s layer, so inactive layers are not loaded |
+| L18 | **Data layers and time of day** | Done for cells (0.7.23); the 24 night light actors in the persistent level and run-time layer switching are 0.8 |
 | L19 | **Subtitles show the literal "None"** | Done in 0.7.20.1 (not checked on screen) |
 | L20 | **Other worlds' sublevels** | Skipped instead of hidden (0.7.20.1). Cut020_H still loads 4,323 records: its extra levels are the same world in the game's table; skipping them would need the story state at load time |
 | L21 | **Shader preparation wait** | Done in 0.7.20.2 |
@@ -54,10 +54,10 @@ Each row says what is not done. A leftover that fits an existing version becomes
 | L22 | **`SP_OW_Main` sublevels** | Done in 0.7.21 (by distance) |
 | L23 | **Cut020 office follows the anchor** | Done (0.7.21, checked on screen 0.7.22) |
 | L25 | **Start-up planning** | Skipped when nothing changed (0.7.22) |
-| L26 | **Open world around a placed level instance** (Chapter800 Cut020 from 20 s looks out of the office: black) | Not started |
-| L27 | **Skeletal meshes placed in maps** (NPCs, creatures, props with bones): the all-maps audit (`WorldAuditProbe.cs`, 2026-12-13) found 21,433 `SkeletalMeshComponent`s in 1,573 maps that the World page and the cutscene sets do not draw. Draw them in their reference pose (or the animation their actor names), with their materials | Not started |
-| L28 | **Child actors**: 2,635 `ChildActorComponent`s in 120 maps are not expanded; load the child actor class's components at the parent's transform | Not started |
-| L29 | **Mesh components under unlisted class names**: `PCGWaterISMComponent` (90), `PCGWaterSMComponent` (53), `SPInteriorProxyMeshComponent` (8), `PCGRoadSnapshotStaticMeshComponent` (3) carry a static mesh but are skipped (water, roads, interior proxies) | Not started |
+| L26 | **World around a placed level instance** | Done (0.7.23, checked on screen) |
+| L27 | **Skeletal meshes placed in maps** | Done (0.7.23), not checked on screen |
+| L28 | **Child actors** | Checked: the four groups examined are light blueprints, no mesh is lost (0.7.23) |
+| L29 | **Mesh components under unlisted class names** | Done (0.7.23); `PCGWaterISMComponent` instances are not read, so the rivers are missing (0.8) |
 
 ## 0.8.x: later, after the user opens it
 

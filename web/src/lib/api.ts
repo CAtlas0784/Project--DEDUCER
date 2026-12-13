@@ -1275,6 +1275,10 @@ export type Section = {
   /** Material tracks: the slot the section acts on; swap tracks: asset files the `index` channel picks from (-1 = none). */
   slot?: number | null; paths?: string[] | null
 }
+/**
+ * `type` `path`: sections hold the spline baked to `tx ty tz` (viewer metres) and `binding` names the path actor.
+ * `customData`: channels `cpdN` (custom primitive data index N), read but not applied (no viewer material uses them).
+ */
 export type Track = { id: string; binding?: string | null; type: string; rawType: string; name: string; sections: Section[] }
 export type Binding = { id: string; name: string; kind: 'actor' | 'camera' | 'spawnable' | 'vfx' | 'geocache'; hidden?: Record<string, number[]> | null; state?: number; parent?: string | null; model?: string | null; missing?: boolean | string | null; assemble?: boolean
   /** Package of the level the actor is placed in, and its object name there (possessed level actors only). */

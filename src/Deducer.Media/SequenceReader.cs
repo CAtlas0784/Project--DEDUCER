@@ -572,6 +572,11 @@ public sealed class SequenceReader(ISequenceSource source)
             "MovieScenePrimitiveMaterialTrack" => "materialSwap",
             // An object property keyed over time; played only where it is a mesh (see Track). Others stay grey.
             "MovieSceneObjectPropertyTrack" => "objectSwap",
+            // Moves the bound actor along another actor's spline by a 0-1 timing curve (see PathChannels).
+            "MovieScene3DPathTrack" => "path",
+            // Custom primitive data of a mesh component by index (UMovieSceneCustomPrimitiveDataSection, a parameter section
+            // whose parameter names are the first index). Read; no viewer material reads primitive data, so it stays grey.
+            "MovieSceneCustomPrimitiveDataTrack" => "customData",
             _ => "other",
         };
 
@@ -597,6 +602,14 @@ public sealed class SequenceReader(ISequenceSource source)
                 .Where(s => s["bIsActive"]?.Value<bool>() != false)
                 .SelectMany(s => type == "prestream" ? Prestream(s) : [Section(s, type, raw)]).OrderBy(s => s.Start).ToList();
             if (type is "materialParam" or "materialSwap" or "objectSwap") type = MaterialTrack(track, type, name, sections);
+            // A path whose spline could not be found or read plays nothing: grey, so the audit still counts it.
+            if (type == "path" && !sections.Any(s => s.Channels is { Count: > 0 })) type = "other";
+            if (type == "customData")
+            {
+                var indices = sections.SelectMany(s => s.Channels?.Keys ?? Enumerable.Empty<string>()).Select(k => int.Parse(k[3..])).Distinct().Order().ToArray();
+                name = indices.Length == 0 ? "CustomPrimitiveData (no keys read)"
+                    : $"CustomPrimitiveData[{string.Join(",", indices)}] (read; no visible effect: the viewer's materials do not use primitive data indices)";
+            }
             return new SequenceTrack(Text(track.Value["Name"]) ?? raw, binding, type, raw, name, sections);
         }
 
@@ -778,8 +791,151 @@ public sealed class SequenceReader(ISequenceSource source)
                     result.Vfx = Asset(section["System"] ?? section["NiagaraSystem"] ?? section["Asset"]);
                     result.StartOffset = Number(section["StartFrameOffset"]?["Value"], 0) / _tick;
                     break;
+                case "path":
+                    result.Binding = Guid(section["ConstraintBindingID"]?["Guid"]);
+                    if (PathChannels(section, result.Binding, start, end) is { Count: > 0 } baked) result.Channels = baked;
+                    break;
+                case "customData":
+                    {
+                        var data = CustomPrimitiveData(section);
+                        if (data.Count > 0) result.Channels = data;
+                    }
+                    break;
             }
             return result;
+        }
+
+        /// <summary>
+        /// Custom primitive data curves as channels <c>cpdN</c>, N the data index. The section is a parameter section whose
+        /// parameter name is the first index (read from Cut020 Shot017a's LGTSEQ: <c>ColorParameterNamesAndCurves</c>, name "0"):
+        /// a colour fills four indices (R, G, B, A), a vector three, a 2D vector two, a scalar one.
+        /// </summary>
+        private Dictionary<string, List<SequenceKey>> CustomPrimitiveData(Node section)
+        {
+            var channels = new Dictionary<string, List<SequenceKey>>();
+            void Read(string list, string[] fields)
+            {
+                foreach (var item in Items(section[list]).Concat(Items(section[list.Replace("Names", "Infos")])))
+                {
+                    var raw = item["ParameterName"] ?? item["ParameterInfo"]?["Name"];
+                    var first = Text(raw) is { } text && int.TryParse(text, out var parsed) ? parsed : (int)Number(raw, -1);
+                    if (first < 0) continue;
+                    for (var i = 0; i < fields.Length; i++)
+                        if (_curves.Keys(item[fields[i]], null) is { Count: > 0 } keys) channels[$"cpd{first + i}"] = keys;
+                }
+            }
+            Read("ScalarParameterNamesAndCurves", ["ParameterCurve"]);
+            Read("Vector2DParameterNamesAndCurves", ["XCurve", "YCurve"]);
+            Read("VectorParameterNamesAndCurves", ["XCurve", "YCurve", "ZCurve"]);
+            Read("ColorParameterNamesAndCurves", ["RedCurve", "GreenCurve", "BlueCurve", "AlphaCurve"]);
+            return channels;
+        }
+
+        /// <summary>
+        /// A 3D path section baked to viewer-space position keys (<c>tx ty tz</c>, metres) at the display rate. As UE's path
+        /// system does: the timing curve (0-1, reversed when <c>bReverse</c>) times the spline's length is a distance along the
+        /// spline; the spline's <c>ReparamTable</c> turns it into an input key, and the <c>Position</c> curve (Hermite with its
+        /// stored tangents) gives the point, placed by the path actor's level transform. Property names read from Cut020_H
+        /// Shot009a's FXSEQ and its FXMap's SplineComponent. Rotation along the path (<c>bFollow</c>) is not applied.
+        /// </summary>
+        private Dictionary<string, List<SequenceKey>>? PathChannels(Node section, string? pathBinding, double start, double end)
+        {
+            if (pathBinding == null || !_targets.TryGetValue(pathBinding, out var target)) return null;
+            var spline = Type(target.Value).Contains("SplineComponent") ? target
+                : Components(target).FirstOrDefault(c => Type(c.Value).Contains("SplineComponent"));
+            if (spline.Exports == null || Inherited(spline, "SplineCurves") is not JObject curves) return null;
+            var points = Items(curves["Position"]?["Points"]).ToArray();
+            if (points.Length == 0) return null;
+            var looped = curves["Position"]?["bIsLooped"]?.Type == JTokenType.Boolean && (bool)curves["Position"]!["bIsLooped"]!;
+            var loopOffset = Number(curves["Position"]?["LoopKeyOffset"], 1);
+
+            Vector3 V(JToken? t) => new((float)Number(t?["X"], 0), (float)Number(t?["Y"], 0), (float)Number(t?["Z"], 0));
+            Vector3 PointAt(double key)
+            {
+                if (points.Length == 1 || key <= Number(points[0]["InVal"], 0)) return V(points[0]["OutVal"]);
+                var last = points.Length - 1;
+                int i;
+                JToken a, b;
+                double origin, span;
+                if (key >= Number(points[last]["InVal"], 0))
+                {
+                    if (!looped || loopOffset <= 0) return V(points[last]["OutVal"]);
+                    (a, b, origin, span) = (points[last], points[0], Number(points[last]["InVal"], 0), loopOffset);
+                }
+                else
+                {
+                    for (i = 0; i < last && Number(points[i + 1]["InVal"], 0) <= key; i++) { }
+                    (a, b, origin) = (points[i], points[i + 1], Number(points[i]["InVal"], 0));
+                    span = Number(b["InVal"], 0) - origin;
+                }
+                if (span <= 0) return V(a["OutVal"]);
+                var f = (float)((key - origin) / span);
+                var mode = Text(a["InterpMode"]) ?? "";
+                if (mode.Contains("Constant", StringComparison.Ordinal)) return V(a["OutVal"]);
+                if (mode.Contains("Linear", StringComparison.Ordinal)) return Vector3.Lerp(V(a["OutVal"]), V(b["OutVal"]), f);
+                // FMath::CubicInterp(P0, T0 * span, P1, T1 * span, f) with the leave tangent of a and the arrive tangent of b.
+                float f2 = f * f, f3 = f2 * f;
+                return (2 * f3 - 3 * f2 + 1) * V(a["OutVal"]) + (f3 - 2 * f2 + f) * (float)span * V(a["LeaveTangent"])
+                       + (f3 - f2) * (float)span * V(b["ArriveTangent"]) + (3 * f2 - 2 * f3) * V(b["OutVal"]);
+            }
+
+            // Distance along the spline to input key: the cooked table, or one measured here (10 steps a segment, like UE).
+            var table = Items(curves["ReparamTable"]?["Points"]).Select(p => (Distance: Number(p["InVal"], 0), Key: Number(p["OutVal"], 0))).ToList();
+            if (table.Count < 2)
+            {
+                table = [(0, Number(points[0]["InVal"], 0))];
+                var lastKey = Number(points[^1]["InVal"], 0) + (looped ? loopOffset : 0);
+                var firstKey = Number(points[0]["InVal"], 0);
+                var steps = Math.Max(1, (int)Math.Ceiling((lastKey - firstKey) * 10));
+                var previous = PointAt(firstKey);
+                var distance = 0.0;
+                for (var s = 1; s <= steps; s++)
+                {
+                    var key = firstKey + (lastKey - firstKey) * s / steps;
+                    var p = PointAt(key);
+                    distance += Vector3.Distance(previous, p);
+                    previous = p;
+                    table.Add((distance, key));
+                }
+            }
+            var length = table[^1].Distance;
+            if (length <= 0) return null;
+            double KeyAt(double distance)
+            {
+                if (distance <= table[0].Distance) return table[0].Key;
+                for (var i = 1; i < table.Count; i++)
+                    if (distance <= table[i].Distance)
+                    {
+                        var (d0, k0) = table[i - 1];
+                        var (d1, k1) = table[i];
+                        return d1 > d0 ? k0 + (k1 - k0) * (distance - d0) / (d1 - d0) : k1;
+                    }
+                return table[^1].Key;
+            }
+
+            var timing = _curves.Keys(section["TimingCurve"], null);
+            if (timing is not { Count: > 0 }) return null;
+            var reverse = section["bReverse"]?.Type == JTokenType.Boolean && (bool)section["bReverse"]!;
+            var root = Locate(target["RootComponent"]) ?? target;
+            // The spline below its actor's root, then the actor in its level (the spline itself hangs on a bound actor, so
+            // Placement alone would stop at it).
+            var world = (ReferenceEquals(spline.Exports, target.Exports) && spline.Index == target.Index ? Matrix4x4.Identity : BelowRoot(spline, root))
+                        * Placement(root, true);
+
+            var times = new SortedSet<double>(timing.Select(k => k.T).Where(t => t >= start && t <= end)) { start, end };
+            for (var t = start; t < end && times.Count < 20_000; t += 1 / _fps) times.Add(t);
+            var channels = new Dictionary<string, List<SequenceKey>> { ["tx"] = [], ["ty"] = [], ["tz"] = [] };
+            foreach (var t in times)
+            {
+                var amount = Math.Clamp(SequenceCurves.Sample(timing, t), 0, 1);
+                if (reverse) amount = 1 - amount;
+                var local = PointAt(KeyAt(amount * length));
+                var p = Vector3.Transform(new Vector3(local.X / 100, local.Z / 100, local.Y / 100), world);
+                channels["tx"].Add(new SequenceKey(t, p.X, "linear"));
+                channels["ty"].Add(new SequenceKey(t, p.Y, "linear"));
+                channels["tz"].Add(new SequenceKey(t, p.Z, "linear"));
+            }
+            return channels;
         }
 
         /// <summary>

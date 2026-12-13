@@ -134,6 +134,8 @@ type Actor = {
   binding: Binding; object: THREE.Group; character: Character | null; charKey: string | null; camera: THREE.PerspectiveCamera | null
   vfxGroup: NiagaraVfxGroup | null; vfxPath: string | null; isCharacterEffect: boolean
   transform: Section[]; animation: Section[]; visibility: Section[]; attach: Section[]; vfx: Section[]; floats: FloatSampler[]
+  /** 3D path sections (`MovieScene3DPathTrack`): the spline already baked to viewer-space `tx ty tz` (metres); they set the position only. */
+  path: Section[]
   geo: GeometryCacheMesh | null; geocache: Section[]
   /** Niagara user parameters over time (a `Width` float track on the component), by parameter name. */
   niagaraParams: { name: string; sections: Section[] }[]
@@ -362,6 +364,7 @@ export class SequencePlayer {
           aspect: [],
           keyed: [],
           castShadow: [],
+          path: [],
           matParams: [],
           matSwaps: [],
           meshSwaps: [],
@@ -438,6 +441,7 @@ export class SequencePlayer {
             if (firstVfx) actor.vfxPath = firstVfx
           }
         }
+        else if (actor && t.type === 'path') actor.path.push(...t.sections)
         else if (actor && t.type === 'state') actor.states.push(...t.sections)
         else if (actor && t.type === 'slots') actor.slots.push(...t.sections)
         else if (actor && t.type === 'aspect') actor.aspect.push({ name: t.name, constant: t.rawType === 'LevelCamera', sections: t.sections })
@@ -1182,6 +1186,12 @@ export class SequencePlayer {
     // Sections keep their last value after they end, like Unreal's "keep state".
     const transform = at(actor.transform, time) ?? lastEnded(actor.transform, time) ?? actor.transform[0]
     if (transform) applyTransform(this.read(transform), time, object)
+    // A 3D path replaces the position (UE's path system overrides the location); rotation and scale stay the transform's.
+    const path = at(actor.path, time) ?? lastEnded(actor.path, time)
+    if (path) {
+      const ch = this.read(path), p = object.position
+      p.set(ch.get('tx')?.(time) ?? p.x, ch.get('ty')?.(time) ?? p.y, ch.get('tz')?.(time) ?? p.z)
+    }
     if (b.level && b.actor && /\/SeqRes\//i.test(b.level)) this.shotActors.set(`${levelKey(b.level)}|${b.actor.toLowerCase()}`, object)
     if (actor.geo) {
       let geoVisible = true

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.7.23 (2026-12-13) — Map content the World page missed, layers and paths
+
+_What the all-maps audit found missing, data layers per cell, the world around a placed set, and two more timeline tracks._
+- **All-maps audit (`WorldAuditProbe.cs`)**: 5,804 maps in 12 minutes. Components the scene reader skipped that carry meshes: `SkeletalMeshComponent` 21,433 in 1,573 maps, `PCGWaterISMComponent` 90, `PCGWaterSMComponent` 53, `SPInteriorProxyMeshComponent` 8, `PCGRoadSnapshotStaticMeshComponent` 3.
+- **Skeletal meshes and unlisted mesh classes are drawn (`WorldSceneReader.cs`)**: a skeletal mesh placed in a map is drawn in its reference pose through the model route; any component class ending in `StaticMeshComponent`, `ISMComponent`, `SMComponent` or `ProxyMeshComponent` with a `StaticMesh` property is taken. An instanced class the parser does not type is left out with a warning (its instances are in a property not read): `PCGWaterISMComponent` (the river planes). `world-scene-v2`. Not checked on screen.
+- **Child actors need nothing**: the `ChildActorComponent`s in the four map groups checked (sewer levels, dungeon ambient light, shot light maps, the mall) belong to light blueprints (`BP_PD_Light_*`); their meshes are separate components already drawn. Not all 120 maps were looked at.
+- **Data layers per cell (`WorldSceneReader.cs`)**: a cell's `DataLayers` struct holds the layer instance names (the code looked for other field names). At the game's default (noon, no rain) 4,614 of 17,418 `SP_OW_Main` cells are off: `Sky_Light_Night` 1,571, `ProbeGI` and `ProbeGI_Night` 1,486 each, `ProbeGI_Underground` 52, night/dusk/dawn sky layers, and the 93 cells set to the And rule are judged by all their layers. Checked: `cellsOff` 4,614 in the overview. Not handled: 24 night light actors in the persistent level carry no layer. `world-overview-v4`.
+- **The world around a placed set loads (`Timeline.tsx`, `SequenceLevelInstance.cs`, `SequenceEnvironmentResolver.cs`)**: Chapter800 Cut020 from 20 s looks out of the office onto terrain instead of black. `seqenv-v6`.
+- **Timeline tracks**: `3DPathTrack` plays (the path actor's spline baked, checked against its last point in Cut020_H); `CustomPrimitiveDataTrack` is read but has no visible effect (the viewer's materials have no primitive-data inputs), so its lane stays grey. `sequence-v29`.
+
 ## 0.7.22 (2026-12-13) — Material tracks, data layers, flicker, faster start
 
 _Grey material tracks that now play, the open world's data layers, flicker sources, and start-up and texture time._

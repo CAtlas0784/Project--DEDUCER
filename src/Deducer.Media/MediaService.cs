@@ -181,7 +181,7 @@ public sealed class MediaService
         MediaPage<SequenceItem>.Of(_index.Sequences.Where(s => Matches(s.Path, q)), offset, limit);
 
     /// <summary><c>GET sequence</c>: JSON bytes.</summary>
-    public byte[] Sequence(string path) => _cache.GetOrAdd("sequence-v28", Canonical(path),
+    public byte[] Sequence(string path) => _cache.GetOrAdd("sequence-v29", Canonical(path),
         () => WithGate(_seqGate, () => System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(ReadSequence(path), Container.Json)));
 
     private SequenceInfo SequenceMetadata(string path) =>
@@ -418,7 +418,7 @@ public sealed class MediaService
         // Walking the child sequences takes 10-60 s, so the answer is kept on disk (keyed to the game build like the rest).
         // A run that could not read the sequence is not kept: a later call may succeed.
         if (seq == null) return WithGate(_envGate, () => SeqEnvResolver.Resolve(canon, seq));
-        return System.Text.Json.JsonSerializer.Deserialize<SequenceEnvironmentInfo>(_cache.GetOrAdd("seqenv-v5", canon,
+        return System.Text.Json.JsonSerializer.Deserialize<SequenceEnvironmentInfo>(_cache.GetOrAdd("seqenv-v6", canon,
             () => WithGate(_envGate, () => System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(SeqEnvResolver.Resolve(canon, seq), Container.Json))), Container.Json)!;
     }
 
@@ -460,7 +460,7 @@ public sealed class MediaService
     public WorldOverview ReadWorldOverview(string path)
     {
         var canonical = Canonical(path);
-        return CachedIndexJson($"world-overview-v3|{canonical}", () => WorldScene.ReadOverview(canonical));
+        return CachedIndexJson($"world-overview-v4|{canonical}", () => WorldScene.ReadOverview(canonical));
     }
 
     private MapLightReader? _lights;

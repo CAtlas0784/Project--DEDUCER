@@ -6,8 +6,10 @@ using CUE4Parse.UE4.Objects.Core.Math;
 namespace Deducer.Media;
 
 /// <summary>Where a level instance stands in its world, in viewer space (metres, y up): world = position + quaternion * local.
-/// Radius is how far the level's actors reach from its origin.</summary>
-public sealed record LevelPlacement(double[] Position, double[] Quaternion, double Radius);
+/// Radius is how far the level's actors reach from its origin. World is the map whose cells hold the instance's actor copies
+/// (the world it is placed in) and Cells those cells: drawing the world around the instance leaves them out, or the
+/// instance's actors would be drawn twice. Both are null in placements cached before they were recorded.</summary>
+public sealed record LevelPlacement(double[] Position, double[] Quaternion, double Radius, string? World = null, string[]? Cells = null);
 
 /// <summary>
 /// Cooked World Partition keeps no LevelInstance actor: the instance's actors are copied into the world's cells, in world
@@ -31,8 +33,11 @@ public static class SequenceLevelInstance
         var names = originals.Keys.Select(System.Text.Encoding.ASCII.GetBytes).ToArray();
         var machines = originals.Keys.Select(n => n.Substring(n.IndexOf("_UAID_", StringComparison.Ordinal), Math.Min(24, n.Length - n.IndexOf("_UAID_", StringComparison.Ordinal))))
             .Distinct().Select(System.Text.Encoding.ASCII.GetBytes).ToArray();
-        var cells = allMaps.Where(m => m.Contains("/_Generated_/", StringComparison.OrdinalIgnoreCase)).ToArray();
+        var mapList = allMaps.ToArray();
+        var cells = mapList.Where(m => m.Contains("/_Generated_/", StringComparison.OrdinalIgnoreCase)).ToArray();
         var pairs = new System.Collections.Concurrent.ConcurrentBag<(string Instance, Vector3 T, Quaternion Q)>();
+        // Every cell holding a copy of the instance, whether or not that copy's transform could be read.
+        var holders = new System.Collections.Concurrent.ConcurrentBag<(string Instance, string Cell)>();
         Parallel.ForEach(cells, cell =>
         {
             try
@@ -42,7 +47,9 @@ public static class SequenceLevelInstance
                 foreach (var actor in packages.Load(cell).GetExports())
                 {
                     var m = Copy.Match(actor.Name);
-                    if (!m.Success || !originals.TryGetValue(m.Groups[1].Value, out var local) || RootOf(actor) is not { } world) continue;
+                    if (!m.Success || !originals.TryGetValue(m.Groups[1].Value, out var local)) continue;
+                    holders.Add((m.Groups[2].Value, cell));
+                    if (RootOf(actor) is not { } world) continue;
                     // An instance that scales its level is not expressed by this record.
                     if (Vector3.Distance(local.Scale, world.Scale) > 0.01f) continue;
                     var q = System.Numerics.Quaternion.Normalize(world.Rotation * System.Numerics.Quaternion.Conjugate(local.Rotation));
@@ -52,6 +59,7 @@ public static class SequenceLevelInstance
             catch { }
         });
 
+        var cellsOf = holders.GroupBy(h => h.Instance).ToDictionary(g => g.Key, g => g.Select(h => h.Cell).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToArray());
         var result = new List<LevelPlacement>();
         var radius = originals.Values.Max(o => o.Position.Length()) / 100.0;
         foreach (var instance in pairs.GroupBy(p => p.Instance))
@@ -62,10 +70,27 @@ public static class SequenceLevelInstance
                 .MaxBy(g => g.Count)!;
             if (best.Count < 2) continue;
             var (_, t, r) = best[0];
+            var held = cellsOf.GetValueOrDefault(instance.Key) ?? [];
+            // The world the cells belong to (every cell of one instance is in one world).
+            var world = held.Select(c => WorldOfCell(c, mapList)).Where(w => w != null).GroupBy(w => w!, StringComparer.OrdinalIgnoreCase)
+                .MaxBy(g => g.Count())?.Key;
             // Unreal centimetres, z up -> metres, y up (y and z swapped, which mirrors the rotation).
-            result.Add(new LevelPlacement([t.X / 100.0, t.Z / 100.0, t.Y / 100.0], [-r.X, -r.Z, -r.Y, r.W], radius));
+            result.Add(new LevelPlacement([t.X / 100.0, t.Z / 100.0, t.Y / 100.0], [-r.X, -r.Z, -r.Y, r.W], radius, world, held));
         }
         return result;
+    }
+
+    /// <summary>
+    /// The world map a cell is generated from: cooked World Partition writes a world's cells to
+    /// <c>&lt;folder&gt;/&lt;World&gt;/_Generated_/</c>, beside <c>&lt;folder&gt;/&lt;World&gt;.umap</c>
+    /// (<c>Maps/WP/SP_OW_Main/SP_OW_Main/_Generated_/…</c> and <c>Maps/WP/SP_OW_Main/SP_OW_Main.umap</c>). Null when no such map exists.
+    /// </summary>
+    internal static string? WorldOfCell(string cell, IReadOnlyCollection<string> allMaps)
+    {
+        var at = cell.IndexOf("/_Generated_/", StringComparison.OrdinalIgnoreCase);
+        if (at <= 0) return null;
+        var world = cell[..at] + ".umap";
+        return allMaps.FirstOrDefault(m => m.Equals(world, StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>A point of the world in the level's own frame.</summary>
