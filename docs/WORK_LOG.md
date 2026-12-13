@@ -158,6 +158,16 @@
   - `cd web && npm run build` (`tsc --noEmit && vite build`, `843ms`, 0 errors), `dotnet build src/Deducer.App -c Release` (`0` errors).
   - Release `--selftest` on CBT `1.0.63.6`: `Cut011_H` (`SP_OW_Main`) `cellSelection: { inRange: 295, inFrustum: 259, picked: 96, frustumCount: 18 }`, `streamedCells` dropped `160 -> 96` (`9,027` renderables, `12,425` instances), shots 1–9 `frustumCulled: 2,221–4,214` (`shown: 66–1,366`, center ray probes hit stone ground/arches/pillars/trees), free camera `frustumCulled: 2,376`; `Chapter000 Cut004` (`20` sublevels, `4,191` renderables, `cull35.frustumCulled: 602`, `domWarn35: true`). Temp selftest files deleted and `clean-test-output.ps1` run (`Free on C: 110.4 GB`).
 
+### 2026-12-13 (18:45–19:05) — Gemini (Gemini 4 Neon High): Multi-build cache preservation (`0.7.19`, Beta 1.05 prep)
+
+- **Who**: Gemini (Antigravity, Gemini 4 Neon High).
+- **When**: 2026-12-13 18:45–19:05 ICT.
+- **Asked by**: User ("1 pakkeys_received.json ฉันจำไม่ได้แล้วว่าตอน 0.7.18 เราได้มายังไง แต่ไม่ลบ cache key ก็ได้ เอาจริงๆเราก็ควรจะเอาคีย์ออกมาได้เหมือนตอน 0.7.18 นั่นและ").
+- **State**: Done and unit-tested (`src/Deducer.Media/DiskCache.cs`, `tests/Deducer.Media.Tests/FormatTests.cs`, `docs/CHANGELOG.md`, `docs/WORK_LOG.md`). Beta 1.05 (`1.0.67.8`) still awaits runtime `SC_PAK_KEY_NTF` (`PakKeyDump`) keys for its `367` `KEY_MISSING` containers.
+- **Evidence**:
+  - `DiskCache` now preserves sibling game stamps in `output/CacheMedia/media/` (only pruning `{stamp}-v*` older converter dirs of the active stamp) and trims across `_root` under `MaxBytes()`.
+  - `dotnet test tests/Deducer.Media.Tests -c Release --filter "FullyQualifiedName!~Poc&FullyQualifiedName!~Phase"`: `60/60` passed (including `FormatTests.CacheKeepsAndReplacesVersions`); `dotnet test tests/Deducer.Tests -c Release --filter "FullyQualifiedName~ConfigTests"`: `24/24` passed; `dotnet build src/Deducer.App -c Release`: `0` errors.
+
 ## START HERE (next session) — 0.7.x order, written 2026-12-10 by Claude (Sonnet 5.5)
 
 The previous chat was too long to continue cheaply; a new chat should read `AGENTS.md`, `docs/ROADMAP.md` (L1-L17) and this list, and work it top to bottom without asking before each item. Save state here after each item (2-3 lines), one commit per category, push at the end of a block.

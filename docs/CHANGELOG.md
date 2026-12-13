@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.19 (2026-12-13) — Multi-build cache preservation (Beta 1.05 prep)
+
+_Keep per-build media caches and keys side-by-side when switching between CBT and Beta 1.05._
+- **Multi-stamp disk cache (`DiskCache.cs`, `FormatTests.cs`)**: `DiskCache` now deletes only older converter folders of the *same* game stamp (`{stamp}-v*`) and preserves sibling game-stamp directories (e.g. CBT `c25cd269d95d6c5e-v3` alongside Beta 1.05 `03b22030393bfb6a-v3`) while `Trim` caps total usage across `output/CacheMedia/media/` at `3 GB` (`DEDUCER_CACHE_MAX_MB`). Combined with GUID-keyed DPAPI storage (`keystore.dpapi`) and `ReadVersionFromGameDir` (`1.0.67.8`), switching `gameDir` no longer wipes CBT's cache or keys.
+- **Verified**: `Deducer.Media.Tests` `60/60` passed (updated `FormatTests.CacheKeepsAndReplacesVersions` verifying sibling stamp coexistence and stale converter cleanup), `ConfigTests` `24/24` passed, `Deducer.App -c Release` built with 0 errors. Beta 1.05 (`1.0.67.8`, `49/416` readable containers) remains blocked on `367` `KEY_MISSING` containers until runtime `SC_PAK_KEY_NTF` (`PakKeyDump`) keys are dumped.
+
 ## 0.7.18 (2026-12-13) — Camera frustum culling and cell streaming
 
 _Cutscene cell selection and runtime culling now skip world geometry behind or outside the camera frustum._

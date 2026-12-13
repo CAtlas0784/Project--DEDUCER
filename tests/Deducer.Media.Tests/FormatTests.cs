@@ -87,9 +87,25 @@ public class FormatTests
             Assert.Equal([1, 2, 3], cache.GetOrAdd("model", "path/a", Make));
             Assert.Equal(1, calls);
             Assert.Equal(3, cache.Bytes());
-            new DiskCache(dir, "two", @"C:\no-such-game").GetOrAdd("model", "Path/A", Make);
+
+            // Older converter version of the same stamp is cleaned up on open.
+            var stale = Path.Combine(dir, "media", "one-v1");
+            Directory.CreateDirectory(stale);
+            File.WriteAllBytes(Path.Combine(stale, "old.bin"), [9, 9]);
+            var reopenedOne = new DiskCache(dir, "one", @"C:\no-such-game");
+            Assert.False(Directory.Exists(stale));
+            Assert.Equal([1, 2, 3], reopenedOne.GetOrAdd("model", "Path/A", Make));
+            Assert.Equal(1, calls);
+
+            // Sibling game stamp coexists without wiping the first stamp's cache.
+            var two = new DiskCache(dir, "two", @"C:\no-such-game");
+            two.GetOrAdd("model", "Path/A", Make);
             Assert.Equal(2, calls);
-            Assert.Equal(3, new DiskCache(dir, "two", @"C:\no-such-game").Clear());
+            Assert.Equal(6, two.Bytes());
+            Assert.Equal([1, 2, 3], new DiskCache(dir, "one", @"C:\no-such-game").GetOrAdd("model", "Path/A", Make));
+            Assert.Equal(2, calls);
+
+            Assert.Equal(6, two.Clear());
             Assert.Throws<ArgumentException>(() => new DiskCache(Path.Combine(dir, "x"), "one", dir));
         }
         finally { if (Directory.Exists(dir)) Directory.Delete(dir, true); }
