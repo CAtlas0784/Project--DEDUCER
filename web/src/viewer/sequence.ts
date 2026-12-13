@@ -104,9 +104,29 @@ function applyTransform(channels: Map<string, Sampler>, time: number, object: TH
 const cameraTurn = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -Math.PI / 2)
 
 type FloatSampler = { kind: 'fov' | 'focal' | 'other' | LensKey; sections: Section[] }
-/** What a sequence keys on its shot's lights, exposure volume and main-light trigger, in the component's own units. */
-export interface ShotKeys { intensity?: number; color?: [number, number, number]; bias?: number; main?: number }
-const lightKeys: Record<string, keyof ShotKeys | undefined> = { intensity: 'intensity', lightcolor: 'color', settingsautoexposurebias: 'bias', overridemainlightparamintensity: 'main' }
+/** What a sequence keys on its shot's lights, exposure volume, post-process grade and main-light trigger, in the component's own units. */
+export interface ShotKeys {
+  intensity?: number
+  color?: [number, number, number]
+  bias?: number
+  main?: number
+  castShadows?: boolean
+  useTemperature?: boolean
+  mainUseTemperature?: boolean
+  colorSaturation?: [number, number, number, number]
+  colorContrast?: [number, number, number, number]
+}
+const lightKeys: Record<string, keyof ShotKeys | undefined> = {
+  intensity: 'intensity',
+  lightcolor: 'color',
+  settingsautoexposurebias: 'bias',
+  overridemainlightparamintensity: 'main',
+  castshadows: 'castShadows',
+  busetemperature: 'useTemperature',
+  overridemainlightparambusetemperature: 'mainUseTemperature',
+  settingscolorsaturation: 'colorSaturation',
+  settingscolorcontrast: 'colorContrast',
+}
 /** The game camera's lens: focus distance (cm), f-stop, focal length and sensor width (mm), foreground blur cap (of view width). */
 const lensKeys = { lensfocus: 'focus', lensaperture: 'fstop', lensfocal: 'focal_mm', lenssensor: 'sensor', lensmaxforeground: 'maxForeground' } as const
 type LensKey = (typeof lensKeys)[keyof typeof lensKeys]
@@ -124,10 +144,12 @@ type Actor = {
   /** Camera picture shape by property name (`SensorAspect`, `bConstrainAspectRatio`, ...); `constant` marks the component's own value. */
   aspect: { name: string; constant: boolean; sections: Section[] }[]
   keyed: { key: keyof ShotKeys; sections: Section[] }[]
+  castShadow: Section[]
+  emptyAnchor: boolean
 }
 type ActorSpec = { actor: Actor; key: string; modelPath: string; assemble: boolean; interval: [number, number] }
 type PoolEntry = { all: Character[]; free: Character[] }
-export type Level = { sequence: Sequence; actors: Map<string, Actor>; cuts: Section[]; shots: { section: Section; level: Level | null }[]; group: THREE.Group; up: Level | null }
+export type Level = { sequence: Sequence; actors: Map<string, Actor>; cuts: Section[]; shots: { section: Section; level: Level | null }[]; group: THREE.Group; up: Level | null; lastTime: number }
 
 /** An attach target is looked up in the sequence itself, then in the sequences above it: a shot's `MoveActor` attaches to the main sequence's anchor actor. */
 /**
@@ -206,6 +228,8 @@ export class SequencePlayer {
   readonly levelVisibility: { start: number; end: number; levels: string[]; shown: boolean }[] = []
   /** Fade sections in root time; `a`, `b` map root time back to the section's own (`local = (t - b) / a`). */
   readonly fades: { start: number; end: number; keys: Key[]; color: [number, number, number]; a: number; b: number }[] = []
+  /** Slomo playback speed multipliers in root time. */
+  readonly slomos: { start: number; end: number; keys: Key[]; a: number; b: number }[] = []
   /** After each evaluate: `level|actor` → shown, for possessed map actors the player draws no model for. */
   readonly mapActorShown = new Map<string, boolean>()
   /**
@@ -218,6 +242,12 @@ export class SequencePlayer {
   readonly shotActors = new Map<string, THREE.Object3D | null>()
   /** Keyed light values now, by `level|actor` of the shot's light level. */
   readonly shotKeys = new Map<string, ShotKeys>()
+  /** Keyed post-process colour grade overrides active at the last evaluated time. */
+  readonly shotGrade: Record<string, number[]> = {}
+  /** Non-null when the evaluated camera (or shot actors) attaches to a keyless spawnable anchor whose position the game sets at run time. */
+  runtimeAnchor: { anchor: string; path: string } | null = null
+  private cameraActor: { actor: Actor; level: Level; time: number } | null = null
+  private fallbackAnchor: { anchor: string; path: string } | null = null
 
   /**
    * Every possessed actor placed in a level, with whether the sequence draws a model for it and the first time it
@@ -274,8 +304,20 @@ export class SequencePlayer {
 
     const walk = (seq: Sequence, parent: THREE.Group, up: Level | null, open: Set<string>, range: [number, number], scaleA: number, offsetB: number): Level => {
       for (const m of seq.missing ?? []) this.miss(m.path, m.reason, m.status, m.container, m.detail)
-      const level: Level = { sequence: seq, actors: new Map(), cuts: [], shots: [], group: new THREE.Group(), up }
+      const level: Level = { sequence: seq, actors: new Map(), cuts: [], shots: [], group: new THREE.Group(), up, lastTime: seq.start }
       parent.add(level.group)
+      const authoredEmptySpawnables = new Set<string>()
+      const nonOriginLevelTx = new Set<string>()
+      for (const t of seq.tracks) {
+        if (!t.binding) continue
+        if (t.rawType === 'MovieScene3DTransformTrack') {
+          if (t.sections.every((s) => !s.channels || Object.keys(s.channels).length === 0)) authoredEmptySpawnables.add(t.binding)
+          else { authoredEmptySpawnables.delete(t.binding); nonOriginLevelTx.add(t.binding) }
+        } else if (t.rawType === 'LevelTransform') {
+          const moved = t.sections.some((s) => ['tx', 'ty', 'tz'].some((k) => s.channels?.[k]?.some((key) => Math.abs(Number(key.v)) > 1e-4)))
+          if (moved) nonOriginLevelTx.add(t.binding)
+        }
+      }
       for (const binding of seq.bindings) {
         const actor: Actor = {
           binding,
@@ -299,6 +341,8 @@ export class SequencePlayer {
           slots: [],
           aspect: [],
           keyed: [],
+          castShadow: [],
+          emptyAnchor: binding.kind === 'spawnable' && authoredEmptySpawnables.has(binding.id) && !nonOriginLevelTx.has(binding.id),
         }
         level.actors.set(binding.id, actor)
         level.group.add(actor.object)
@@ -333,6 +377,12 @@ export class SequencePlayer {
             const ch = s.channels
             if (end > start && ch?.value?.length) this.fades.push({ start, end, keys: ch.value, color: [Number(ch.r?.[0]?.v ?? 0), Number(ch.g?.[0]?.v ?? 0), Number(ch.b?.[0]?.v ?? 0)], a: scaleA, b: offsetB })
           }
+        } else if (t.type === 'slomo') {
+          for (const s of t.sections) {
+            const start = Math.max(range[0], scaleA * s.start + offsetB), end = Math.min(range[1], scaleA * s.end + offsetB)
+            const ch = s.channels
+            if (end > start && ch?.value?.length) this.slomos.push({ start, end, keys: ch.value, a: scaleA, b: offsetB })
+          }
         } else if (t.type === 'shot') {
           for (const section of t.sections) {
             const shot: Level['shots'][number] = { section, level: null }
@@ -365,6 +415,18 @@ export class SequencePlayer {
         else if (actor && t.type === 'slots') actor.slots.push(...t.sections)
         else if (actor && t.type === 'aspect') actor.aspect.push({ name: t.name, constant: t.rawType === 'LevelCamera', sections: t.sections })
         else if (actor && t.type === 'niagara') actor.niagaraParams.push({ name: t.name, sections: t.sections })
+        else if (actor && t.type === 'shadow') {
+          if (/castshadows$/i.test(t.name)) actor.keyed.push({ key: 'castShadows', sections: t.sections })
+          else actor.castShadow.push(...t.sections)
+        }
+        else if (actor && t.type === 'lightBool') {
+          const light = lightKeys[t.name.toLowerCase().replace(/[^a-z]/g, '')]
+          if (light) actor.keyed.push({ key: light, sections: t.sections })
+        }
+        else if (actor && t.type === 'gradeVector') {
+          const light = lightKeys[t.name.toLowerCase().replace(/[^a-z]/g, '')]
+          if (light) actor.keyed.push({ key: light, sections: t.sections })
+        }
         else if (actor && t.type === 'color') {
           if (/lightcolor$/i.test(t.name)) actor.keyed.push({ key: 'color', sections: t.sections })
         } else if (actor && t.type === 'float') {
@@ -643,6 +705,13 @@ export class SequencePlayer {
     return f ? { amount: Math.min(1, Math.max(0, sampleKeys(f.keys, (time - f.b) / f.a) ?? 0)), color: f.color } : null
   }
 
+  /** Playback speed scale from Slomo tracks at `time` (default 1). */
+  slomoAt(time: number): number {
+    const s = this.slomos.find((x) => time >= x.start && time < x.end)
+    const v = s ? sampleKeys(s.keys, (time - s.b) / s.a) : undefined
+    return v !== undefined && Number.isFinite(v) ? Math.min(10, Math.max(0.05, v)) : 1
+  }
+
   evaluate(time: number, camera?: THREE.Camera) {
     this.activeCameraRef = camera ?? this.activeCameraRef
     tickAnimatedMaterials(time)
@@ -651,12 +720,46 @@ export class SequencePlayer {
       for (const pool of this.charPool.values()) pool.all[0]?.group.removeFromParent()
     }
     this.camera = null
+    this.cameraActor = null
+    this.runtimeAnchor = null
+    this.fallbackAnchor = null
     this.mapActorShown.clear()
     this.possessedNow.clear()
     this.shotActors.clear()
     this.shotKeys.clear()
+    for (const k of Object.keys(this.shotGrade)) delete this.shotGrade[k]
     this.releaseInactive(this.root, time, true)
     this.evaluateLevel(this.root, time)
+    const camActor = this.cameraActor as { actor: Actor; level: Level; time: number } | null
+    this.runtimeAnchor = (camActor && this.traceEmptyAnchor(camActor.actor, camActor.level, camActor.time))
+      ?? this.fallbackAnchor
+  }
+
+  private traceEmptyAnchor(actor: Actor, level: Level, time: number): { anchor: string; path: string } | null {
+    const chain = [actor.binding.name]
+    const seen = new Set<Actor>([actor])
+    let cur: Actor = actor, curLevel: Level = level, curTime = time
+    for (let depth = 0; depth < 16; depth++) {
+      if (cur.emptyAnchor) return { anchor: cur.binding.name, path: chain.join(' -> ') }
+      const attach = at(cur.attach, curTime)
+      let next: Actor | undefined
+      let nextLevel: Level | undefined
+      if (attach?.binding) {
+        for (let l: Level | null = curLevel; l; l = l.up) { const a = l.actors.get(attach.binding); if (a) { next = a; nextLevel = l; break } }
+        if (!next) for (let l: Level | null = curLevel.up; l && !next; l = l.up)
+          for (const { level: child } of l.shots) { const a = child && child !== curLevel ? child.actors.get(attach.binding) : undefined; if (a) { next = a; nextLevel = child!; break } }
+      } else if (cur.binding.parent) {
+        const a = curLevel.actors.get(cur.binding.parent)
+        if (a) { next = a; nextLevel = curLevel }
+      }
+      if (!next || !nextLevel || seen.has(next)) break
+      seen.add(next)
+      chain.push(next.binding.name)
+      cur = next
+      curLevel = nextLevel
+      curTime = nextLevel.lastTime
+    }
+    return null
   }
 
   private isActorVisible(actor: Actor, time: number) {
@@ -705,9 +808,7 @@ export class SequencePlayer {
 
   private sampleKeys(actor: Actor, time: number) {
     const b = (actor.owner ?? actor).binding
-    if (!b.level || !b.actor || !/\/SeqRes\//i.test(b.level)) return
-    const key = `${levelKey(b.level)}|${b.actor.toLowerCase()}`
-    const values = this.shotKeys.get(key) ?? {}
+    const values: ShotKeys = {}
     for (const track of actor.keyed) {
       const section = at(track.sections, time) ?? lastEnded(track.sections, time) ?? track.sections[0]
       if (!section) continue
@@ -715,21 +816,38 @@ export class SequencePlayer {
         const c = this.read(section), r = c.get('r'), g = c.get('g'), bl = c.get('b')
         const red = r?.(time), green = g?.(time), blue = bl?.(time)
         if (red !== undefined && green !== undefined && blue !== undefined) values.color = [red, green, blue]
+      } else if (track.key === 'colorSaturation' || track.key === 'colorContrast') {
+        const c = this.read(section)
+        const rgba: [number, number, number, number] = [c.get('r')?.(time) ?? 1, c.get('g')?.(time) ?? 1, c.get('b')?.(time) ?? 1, c.get('a')?.(time) ?? 1]
+        values[track.key] = rgba
+        this.shotGrade[track.key === 'colorSaturation' ? 'ColorSaturation' : 'ColorContrast'] = rgba
+      } else if (track.key === 'castShadows' || track.key === 'useTemperature' || track.key === 'mainUseTemperature') {
+        const v = this.firstSampler(section)?.sample(time)
+        if (v !== undefined) values[track.key] = v >= 0.5
       } else {
         const v = this.firstSampler(section)?.sample(time)
         if (v !== undefined) values[track.key] = v
       }
     }
-    this.shotKeys.set(key, values)
+    if (!b.level || !b.actor || !/\/SeqRes\//i.test(b.level)) return
+    const key = `${levelKey(b.level)}|${b.actor.toLowerCase()}`
+    this.shotKeys.set(key, { ...(this.shotKeys.get(key) ?? {}), ...values })
   }
 
   private evaluateLevel(level: Level, time: number) {
+    level.lastTime = time
     this.attachedLevels.add(level)
     level.group.visible = true
     for (const actor of level.actors.values()) this.evaluateActor(actor, level, time)
     for (const actor of level.actors.values()) if (actor.keyed.length) this.sampleKeys(actor, time)
     const cut = at(level.cuts, time)
-    if (cut?.binding) this.camera = findActor(level, cut.binding)?.camera ?? this.camera
+    if (cut?.binding) {
+      const camActor = findActor(level, cut.binding)
+      if (camActor?.camera) {
+        this.camera = camActor.camera
+        this.cameraActor = { actor: camActor, level, time }
+      }
+    }
     for (const { section, level: child } of level.shots) {
       if (!child) continue
       if (time >= section.start && time < section.end) {
@@ -778,7 +896,16 @@ export class SequencePlayer {
     for (const { name, sections } of actor.niagaraParams) {
       const value = (t: number) => {
         const section = at(sections, t) ?? lastEnded(sections, t) ?? sections[0]
-        return [section ? this.firstSampler(section)?.sample(t) ?? 0 : 0]
+        if (!section) return [0]
+        const c = this.read(section)
+        if (c.has('bool')) return [(c.get('bool')!(t) ?? 0) >= 0.5 ? -1 : 0]
+        if (c.has('r')) return [c.get('r')?.(t) ?? 0, c.get('g')?.(t) ?? 0, c.get('b')?.(t) ?? 0, c.get('a')?.(t) ?? 1]
+        if (c.has('x')) {
+          const out: number[] = []
+          for (const axis of ['x', 'y', 'z', 'w']) { const fn = c.get(axis); if (fn) out.push(fn(t) ?? 0) }
+          return out.length ? out : [0]
+        }
+        return [this.firstSampler(section)?.sample(t) ?? 0]
       }
       const read = (local: number) => value(local + offset)
       vm.userAnim.set(name, read)
@@ -804,6 +931,7 @@ export class SequencePlayer {
     const attach = at(actor.attach, time)
     const attachTarget = attach?.binding ? findActor(level, attach.binding) : undefined
     const parentTarget = attachTarget ?? (actor.binding.parent ? level.actors.get(actor.binding.parent) : undefined)
+    if (!this.fallbackAnchor && parentTarget?.emptyAnchor) this.fallbackAnchor = { anchor: parentTarget.binding.name, path: `${actor.binding.name} -> ${parentTarget.binding.name}` }
     const parent = parentTarget?.object || level.group
     if (object.parent !== parent && parent !== object) parent.add(object)
     // Sections keep their last value after they end, like Unreal's "keep state".
@@ -873,6 +1001,18 @@ export class SequencePlayer {
           else actor.character.evaluate(null, null, [layer])
         } else actor.character.evaluate(null)
       }
+    }
+    const shadowTracks = actor.castShadow.length ? actor.castShadow : actor.owner?.castShadow ?? []
+    if (shadowTracks.length) {
+      const sec = at(shadowTracks, time) ?? lastEnded(shadowTracks, time) ?? shadowTracks[0]
+      const cast = (sec ? this.firstSampler(sec)?.sample(time) ?? 1 : 1) >= 0.5
+      object.traverse((o) => {
+        const m = o as THREE.Mesh
+        if (!m.isMesh) return
+        m.castShadow = cast
+        m.receiveShadow = true
+        m.userData.shadowed = true
+      })
     }
     if (camera) {
       // A keyed value wins while its section runs; otherwise the component's own.

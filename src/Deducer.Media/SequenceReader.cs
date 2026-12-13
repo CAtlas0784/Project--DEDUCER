@@ -550,7 +550,10 @@ public sealed class SequenceReader(ISequenceSource source)
             "MovieSceneFloatTrack" or "MovieSceneDoubleTrack" => "float",
             "MovieSceneNiagaraSystemTrack" => "vfx",
             // A user parameter of a Niagara component driven over time (named by its Parameter, e.g. "Width").
-            "MovieSceneNiagaraFloatParameterTrack" => "niagara",
+            "MovieSceneNiagaraFloatParameterTrack" or "MovieSceneNiagaraVectorParameterTrack"
+                or "MovieSceneNiagaraBoolParameterTrack" or "MovieSceneNiagaraColorParameterTrack" => "niagara",
+            // Scales playback speed over time (FloatCurve, default 1.0).
+            "MovieSceneSlomoTrack" => "slomo",
             "MovieSceneGeometryCacheTrack" => "geocache",
             "MovieSceneColorTrack" => "color",
             // The game's own track: numbered keys that start dialogue nodes, which hold the voices.
@@ -577,6 +580,12 @@ public sealed class SequenceReader(ISequenceSource source)
             // The camera's picture shape: letterbox on/off and which field of view is kept (see the camera constants below).
             if (raw == "MovieSceneBoolTrack" && name is "bConstrainAspectRatio" or "bOverrideAspectRatioAxisConstraint"
                 || raw == "MovieSceneByteTrack" && name == "AspectRatioAxisConstraint") type = "aspect";
+            // Shadow casting and light temperature bools that toggle the viewer's lights/meshes.
+            if (raw == "MovieSceneBoolTrack" && name is "CastShadow" or "CastShadows") type = "shadow";
+            if (raw == "MovieSceneBoolTrack" && name is "bUseTemperature" or "OverrideMainLightParam.bUseTemperature") type = "lightBool";
+            // Post-process colour saturation/contrast vector tracks played by FilmPass.
+            if (raw is "MovieSceneDoubleVectorTrack" or "MovieSceneFloatVectorTrack"
+                && name is "Settings.ColorSaturation" or "Settings.ColorContrast") type = "gradeVector";
             if (type == "niagara" && Text(track["Parameter"]?["Name"]) is { Length: > 0 } parameterName) name = parameterName;
             var sections = new[] { "Sections", "AnimationSections", "ConstraintSections" }.SelectMany(list => Items(track[list])).Select(Follow).OfType<Node>()
                 .Where(s => s["bIsActive"]?.Value<bool>() != false)
@@ -653,8 +662,38 @@ public sealed class SequenceReader(ISequenceSource source)
                     if (colour.Count == 3) result.Channels = colour;
                     break;
                 case "float":
-                case "niagara":
+                case "slomo":
                     if (_curves.Keys(section["FloatCurve"] ?? section["DoubleCurve"], null) is { Count: > 0 } keys) result.Channels = new() { ["value"] = keys };
+                    break;
+                case "shadow":
+                case "lightBool":
+                    result.Channels = new() { ["value"] = _curves.Bools(section["BoolCurve"], false) };
+                    break;
+                case "gradeVector":
+                    var vec = VectorChannels(section, ["r", "g", "b", "a"], 4);
+                    if (vec.Count > 0) result.Channels = vec;
+                    break;
+                case "niagara":
+                    if (raw == "MovieSceneNiagaraVectorParameterTrack")
+                    {
+                        var count = Math.Clamp((int)Number(section["ChannelsUsed"], 4), 1, 4);
+                        var nvec = VectorChannels(section, ["x", "y", "z", "w"], count);
+                        if (nvec.Count > 0) result.Channels = nvec;
+                    }
+                    else if (raw == "MovieSceneNiagaraBoolParameterTrack")
+                    {
+                        result.Channels = new() { ["bool"] = _curves.Bools(section["BoolCurve"], false) };
+                    }
+                    else if (raw == "MovieSceneNiagaraColorParameterTrack")
+                    {
+                        var rgba = new (string Name, JToken? Curve)[] { ("r", section["RedCurve"]), ("g", section["GreenCurve"]), ("b", section["BlueCurve"]), ("a", section["AlphaCurve"]) };
+                        var ncol = rgba.Select(c => (c.Name, Keys: _curves.Keys(c.Curve, null))).Where(c => c.Keys is { Count: > 0 }).ToDictionary(c => c.Name, c => c.Keys!);
+                        if (ncol.Count > 0) result.Channels = ncol;
+                    }
+                    else if (_curves.Keys(section["FloatCurve"] ?? section["DoubleCurve"], null) is { Count: > 0 } nkeys)
+                    {
+                        result.Channels = new() { ["value"] = nkeys };
+                    }
                     break;
                 case "geocache":
                     var playback = section["Params"];
@@ -697,6 +736,17 @@ public sealed class SequenceReader(ISequenceSource source)
                     break;
             }
             return result;
+        }
+
+        private Dictionary<string, List<SequenceKey>> VectorChannels(Node section, string[] names, int count)
+        {
+            var channels = new Dictionary<string, List<SequenceKey>>();
+            for (var i = 0; i < count && i < names.Length; i++)
+            {
+                var field = i == 0 ? "Curves" : $"Curves[{i}]";
+                if (_curves.Keys(section[field], null) is { Count: > 0 } keys) channels[names[i]] = keys;
+            }
+            return channels;
         }
 
         private double InnerTick(string? sequence)

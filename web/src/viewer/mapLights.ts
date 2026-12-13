@@ -16,6 +16,8 @@ export interface MapLightJson {
   /** `unit` × the component's own intensity, and the temperature tint `color` holds: for a sequence's keys. */
   unit?: number
   tint?: [number, number, number] | null
+  useTemperature?: boolean
+  tempTint?: [number, number, number] | null
   /** Candelas (inverse-squared), raw brightness (exponent falloff) or lux (directional). */
   intensity: number
   range: number
@@ -55,7 +57,7 @@ export interface MapLightingJson {
   mainActor?: string | null
   grades?: { priority: number; min?: [number, number, number] | null; max?: [number, number, number] | null; blendRadius: number; values: Grade }[] | null
   effects?: { system: string; position: [number, number, number]; rotation: [number, number, number, number]; scale: [number, number, number] }[] | null
-  mainLight?: { intensity: number; color: [number, number, number]; direction: [number, number, number] } | null
+  mainLight?: { intensity: number; color: [number, number, number]; direction: [number, number, number]; useTemperature?: boolean; tempTint?: [number, number, number] | null } | null
 }
 
 // Unreal's exponent falloff, pow(1 - saturate(d²/R²), E), is far tighter than three.js's window for large E. A
@@ -328,7 +330,8 @@ export class MapLightRig {
    * by their strength where the camera looks. Re-picks only when the view or the loaded levels change.
    */
   update(camera: THREE.Camera, levelsOff: ReadonlySet<string>, actorShown?: ReadonlyMap<string, boolean>,
-    time?: number, shotActors?: ReadonlyMap<string, THREE.Object3D | null>, keys?: ReadonlyMap<string, ShotKeys>) {
+    time?: number, shotActors?: ReadonlyMap<string, THREE.Object3D | null>, keys?: ReadonlyMap<string, ShotKeys>,
+    shotGrade?: Record<string, number[]> | null) {
     const pos = camera.getWorldPosition(new THREE.Vector3())
     const dir = camera.getWorldDirection(new THREE.Vector3())
     // The sequence hides some light actors itself (`level|actor` → shown).
@@ -339,8 +342,20 @@ export class MapLightRig {
     const keyed = (level: string, actor?: string) => (actor ? keys?.get(`${level}|${actor}`) : undefined)
     const mainShot = shot.find((s) => s.main) ?? null
     this.setMain(mainShot)
-    const mainKey = mainShot && keyed(mainShot.level, mainShot.mainActor)?.main
-    if (mainShot?.main) this.main.intensity = (mainKey ?? mainShot.main.intensity) * this.scale.main
+    const mainKeys = mainShot ? keyed(mainShot.level, mainShot.mainActor) : undefined
+    if (mainShot?.main) {
+      this.main.intensity = (mainKeys?.main ?? mainShot.main.intensity) * this.scale.main
+      const m = mainShot.main
+      const baseTemp = m.useTemperature ?? false
+      const wantTemp = mainKeys?.mainUseTemperature ?? baseTemp
+      const tt = m.tempTint
+      const mColor: [number, number, number] = baseTemp === wantTemp || !tt
+        ? m.color
+        : wantTemp
+          ? [m.color[0] * tt[0], m.color[1] * tt[1], m.color[2] * tt[2]]
+          : [tt[0] > 1e-4 ? m.color[0] / tt[0] : m.color[0], tt[1] > 1e-4 ? m.color[1] / tt[1] : m.color[1], tt[2] > 1e-4 ? m.color[2] / tt[2] : m.color[2]]
+      this.main.color.setRGB(-Math.max(mColor[0], 1e-4), mColor[1], mColor[2])
+    }
     // Unreal: exposure = 1 / (1.2 · 2^EV100).
     const exposed = shot.find((s) => s.ev != null)
     // Manual exposure: EV100 is minus the bias.
@@ -354,10 +369,21 @@ export class MapLightRig {
       const key = `${level_.level}|${level_.actor.toLowerCase()}`
       let l = level_
       const values = keys?.get(key)
-      if (values?.intensity !== undefined || values?.color) {
-        const tint = l.tint ?? [1, 1, 1]
-        l = { ...l, intensity: values.intensity !== undefined ? values.intensity * (l.unit ?? 1) : l.intensity,
-          color: values.color ? [values.color[0] * tint[0], values.color[1] * tint[1], values.color[2] * tint[2]] : l.color }
+      if (values?.intensity !== undefined || values?.color || values?.castShadows !== undefined || values?.useTemperature !== undefined) {
+        const restTemp = l.useTemperature ?? Boolean(l.tint)
+        const activeTemp = values.useTemperature ?? restTemp
+        const tt = l.tempTint ?? l.tint
+        let col = values.color
+        if (!col) {
+          col = restTemp && tt ? [tt[0] > 1e-4 ? l.color[0] / tt[0] : l.color[0], tt[1] > 1e-4 ? l.color[1] / tt[1] : l.color[1], tt[2] > 1e-4 ? l.color[2] / tt[2] : l.color[2]] : l.color
+        }
+        const tint = activeTemp && tt ? tt : [1, 1, 1]
+        l = {
+          ...l,
+          intensity: values.intensity !== undefined ? values.intensity * (l.unit ?? 1) : l.intensity,
+          color: [col[0] * tint[0], col[1] * tint[1], col[2] * tint[2]],
+          shadows: values.castShadows ?? l.shadows,
+        }
         // Keys change from frame to frame: the pool must be filled again.
         moving = true
       }
@@ -370,7 +396,8 @@ export class MapLightRig {
       moving = true
     }
     const off = [...levelsOff].sort().join(',') + '#' + [...hiddenActors].sort().join(',') + '#' + shot.map((s) => s.level).join(',')
-    this.gradeNow = this.gradeAt(pos, levelsOff)
+    const baseGrade = this.gradeAt(pos, levelsOff)
+    this.gradeNow = shotGrade ? { ...(baseGrade ?? {}), ...shotGrade } : baseGrade
     this.fogNow = this.fogs.find((f) => !levelsOff.has(f.level))?.fog ?? null
     // Also for meshes streamed while paused.
     this.aimShadows(pos.clone().addScaledVector(dir, 4))

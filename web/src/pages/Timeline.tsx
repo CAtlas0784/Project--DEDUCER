@@ -42,6 +42,10 @@ const colors: Record<string, string> = {
   slots: 'bg-rose-300/40',
   aspect: 'bg-sky-300/40',
   prestream: 'bg-zinc-300/40',
+  slomo: 'bg-purple-500/40',
+  shadow: 'bg-stone-400/50',
+  lightBool: 'bg-yellow-300/40',
+  gradeVector: 'bg-teal-400/40',
 }
 const played = new Set(Object.keys(colors))
 
@@ -451,6 +455,7 @@ export default function Timeline({ params }: PageProps) {
         v.nav.setHome()
         let lastTime = c.time
         let lastCam = Boolean(p.camera)
+        let lastAnchor = p.runtimeAnchor?.anchor ?? ''
         evalDirty.current = false
         const applyTime = (time: number) => {
           // The last section ends at `end`, so stay just inside it.
@@ -471,7 +476,8 @@ export default function Timeline({ params }: PageProps) {
           if (levels) envStreamerRef.current?.setLevelShown(levels)
           const rig = mapLightsRef.current
           if (rig?.group.parent) {
-            rig.update(camera, envStreamerRef.current?.hiddenLevels ?? new Set(), p.mapActorShown, time, p.shotActors, p.shotKeys)
+            const grade = Object.keys(p.shotGrade).length ? p.shotGrade : null
+            rig.update(camera, envStreamerRef.current?.hiddenLevels ?? new Set(), p.mapActorShown, time, p.shotActors, p.shotKeys, grade)
             // Each shot fixes its own exposure; a uniform, so no shader changes.
             if (rig.exposureNow != null) v.renderer.toneMappingExposure = rig.exposureNow
             v.setReflection(rig.reflection)
@@ -501,7 +507,7 @@ export default function Timeline({ params }: PageProps) {
           // A seek or cut changes the camera at once: cull from the new one, not the pose of the last pass.
           const jumped = evalDirty.current || Math.abs(c.time - lastTime) > 0.25
           if (c.playing) {
-            c.time += delta * c.speed
+            c.time += delta * c.speed * p.slomoAt(c.time)
             if (c.time >= sequence.end) {
               c.time = sequence.end
               c.playing = false
@@ -516,16 +522,17 @@ export default function Timeline({ params }: PageProps) {
             if (wideRangeRef.current) wideRangeRef.current.value = String(c.time)
             for (const fn of clockListeners.current) fn()
           }
-          audio.current?.update(c.time, c.playing, c.speed)
+          audio.current?.update(c.time, c.playing, c.speed * p.slomoAt(c.time))
           v.activeCamera = c.gameCamera ? p.camera : null
           if (streamer && !warmingRef.current && (jumped || cullFrame++ % 8 === 0)) {
             const cam = v.activeCamera ?? v.camera
             cam.getWorldPosition(cullPos)
             window.deducerCull = streamer.updateCulling(cullPos, 1400, 0.002, cam)
           }
-          const hasCam = Boolean(p.camera)
-          if (stopped || (c.gameCamera && hasCam !== lastCam)) {
+          const hasCam = Boolean(p.camera), anchorName = p.runtimeAnchor?.anchor ?? ''
+          if (stopped || (c.gameCamera && hasCam !== lastCam) || anchorName !== lastAnchor) {
             lastCam = hasCam
+            lastAnchor = anchorName
             refresh()
           }
         }
@@ -790,6 +797,11 @@ export default function Timeline({ params }: PageProps) {
               )}
               {wide && <input ref={wideRangeRef} type="range" aria-label={t('เวลา', 'Time')} className="min-w-40 flex-1" min={root.sequence.start} max={root.sequence.end} step={0.001} defaultValue={c.time} onPointerDown={remember} onChange={(e) => seek(+e.target.value)} />}
               {c.gameCamera && !player.camera && <span className="text-amber-300">{t('ช่วงนี้ไม่มีกล้องเกม', 'No game camera here')}</span>}
+              {player.runtimeAnchor && (
+                <span className="text-amber-300" title={player.runtimeAnchor.path}>
+                  {t(`ตำแหน่งนี้เกมกำหนดตอนรัน (${player.runtimeAnchor.anchor})`, `Position set by game at run time (${player.runtimeAnchor.anchor})`)}
+                </span>
+              )}
             </div>
             {!wide && <Lanes key={path} player={player} clock={c} listeners={clockListeners.current} onDirty={() => { evalDirty.current = true }} seek={seek} remember={remember} refresh={refresh} extra={extraLanes} audio={audio.current} />}
           </>

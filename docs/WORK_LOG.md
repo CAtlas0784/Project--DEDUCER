@@ -122,6 +122,18 @@
   - **Cache note (code read)**: `DiskCache` separates folders by `_packages.Stamp()` (`<stamp>-v3`), so Prod and CBT caches will not collide, **but** `DiskCache.cs:27-28` deletes every sibling directory in `output/CacheMedia/media/` other than `_current` (asserted by `FormatTests.CacheKeepsAndReplacesVersions`), so opening Prod with the same `CacheDir` would delete CBT's cached media folder unless changed or separated.
 - **Stopped because**: Blocked on 471 locked Prod containers (`KEY_MISSING`); awaiting user instruction on Prod AES keys before editing code or running Step 1/Step 2.
 
+### 2026-12-13 (17:05–18:35) — Gemini (Gemini 4 Hydrogen High): CBT Step 2 done (`0.7.17.9`–`0.7.17.10`) before Beta 1.05 work
+
+- **Who**: Gemini (Antigravity, Gemini 4 Hydrogen High).
+- **When**: 2026-12-13 17:05–18:35 ICT.
+- **Asked by**: User (option 1 from prior session + "ทำต่อให้จบงานอะนะ แล้วก็ไปทำให้ support เวอร์ชั่น Beta 1.05").
+- **State**: Done and checked on CBT `1.0.63.6` (`web/dist`, Release build, `Deducer.Media.Tests` 60/60, Release selftests for Cut004 warning, 192-cut full MAINSEQ audit, and `Cut011_H` frustum cell measurement); committing `0.7.17.9`–`0.7.17.10` now before inspecting Beta `1.0.67.x`.
+- **Evidence**:
+  - Runtime-anchor warning (`0.7.17.9`): `Chapter000 Cut004` shows `MainAnchorActor` banner in DOM (`t = 35s`, `domWarn35 = true`); 13/192 `MAINSEQ`s use `MainAnchorActor` (`camChain = true` on all 13).
+  - L17 Group 2 (`0.7.17.10`): `sequence-v26`; full CBT audit across 192/192 readable `MAINSEQ`s (8,111 sequences) -> `270,463 / 274,000` played (`98.71%`), `3,537` grey (`other`). `Deducer.Media.Tests`: 60/60 passed (`Deducer.Tests` had 2 pre-existing `WAITING_FOR_INPUT` -> `PARTIAL_COMPLETED` failures due to installed games detected on disk; `Deducer.App.Tests` 61/62 with `Backend_serves_library_unsupported_and_library_file_with_traversal_protection` 404).
+  - `Cut011_H` frustum measurement (read-only, Release selftest with `p011.group.updateMatrixWorld(true)`): across all 9 shots, **12/16** recommended and **113/144** extra cells intersect camera frustum by cell AABB, and **5/16** recommended + **46/144** extra cells contain non-culled visible meshes inside camera frustum (`11–32` extra cells/shot).
+  - `%LOCALAPPDATA%\DEDUCER\view-failures.log`: checked, does not exist.
+
 ## START HERE (next session) — 0.7.x order, written 2026-12-10 by Claude (Sonnet 5.5)
 
 The previous chat was too long to continue cheaply; a new chat should read `AGENTS.md`, `docs/ROADMAP.md` (L1-L17) and this list, and work it top to bottom without asking before each item. Save state here after each item (2-3 lines), one commit per category, push at the end of a block.
