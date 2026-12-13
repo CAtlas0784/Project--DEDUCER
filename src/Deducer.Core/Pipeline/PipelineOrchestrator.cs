@@ -1589,20 +1589,8 @@ public sealed class PipelineOrchestrator : IDisposable
         MoveWithRetry(tmp, file);
     }
 
-    private static string? DetectGameVersionQuick(string gameDir)
-    {
-        try
-        {
-            var vt = Path.Combine(gameDir, "SilverPalace", "Saved", "Version", "Version.txt");
-            if (File.Exists(vt))
-            {
-                var m = System.Text.RegularExpressions.Regex.Match(File.ReadAllText(vt), @"\d+(?:\.\d+){2,}");
-                if (m.Success) return m.Value;
-            }
-        }
-        catch (IOException) { }
-        return null;
-    }
+    private static string? DetectGameVersionQuick(string gameDir) =>
+        DeducerSettings.ReadVersionFromGameDir(gameDir);
 
     private static long GetFreeDiskBytes(string path)
     {

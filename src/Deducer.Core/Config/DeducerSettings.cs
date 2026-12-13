@@ -1,6 +1,8 @@
 using System.Runtime.Versioning;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using Deducer.Core.Archives;
 using Microsoft.Win32;
 
 namespace Deducer.Core.Config;
@@ -473,18 +475,35 @@ public sealed class DeducerSettings
         return results;
     }
 
-    private static string? ReadVersionFromGameDir(string gameDir)
+    internal static string? ReadVersionFromGameDir(string gameDir)
     {
         try
         {
-            var versionTxt = Path.Combine(gameDir, "SilverPalace", "Saved", "Version", "Version.txt");
-            if (File.Exists(versionTxt))
+            static string? FirstVersion(string file) =>
+                File.Exists(file) && Regex.Match(File.ReadAllText(file), @"\d+(?:\.\d+){2,}") is { Success: true } m ? m.Value : null;
+
+            if (FirstVersion(Path.Combine(gameDir, "SilverPalace", "Saved", "Version", "Version.txt")) is { } savedVer)
+                return savedVer;
+
+            var persistentPaks = Path.Combine(gameDir, "SilverPalace", "Saved", "PersistentDownloadDir", "Paks");
+            if (Directory.Exists(persistentPaks))
             {
-                var m = System.Text.RegularExpressions.Regex.Match(File.ReadAllText(versionTxt), @"\d+(?:\.\d+){2,}");
-                if (m.Success) return m.Value;
+                var best = Directory.EnumerateDirectories(persistentPaks)
+                    .Select(d => CopyRules.VersionOf(Path.GetFileName(d)))
+                    .Where(v => !string.IsNullOrEmpty(v))
+                    .OrderByDescending(v => Version.TryParse(v, out var parsed) ? parsed : new Version(0, 0, 0, 0))
+                    .ThenByDescending(v => v, StringComparer.Ordinal)
+                    .FirstOrDefault();
+                if (!string.IsNullOrEmpty(best)) return best;
             }
+
+            if (FirstVersion(Path.Combine(gameDir, "SilverPalace", "Content", "Paks", "version.txt")) is { } pakVer)
+                return pakVer;
+
+            if (FirstVersion(Path.Combine(gameDir, "SDKGamedata", "Version", "game.conf.dat")) is { } sdkVer)
+                return sdkVer;
         }
-        catch (IOException) { }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         return null;
     }
 
