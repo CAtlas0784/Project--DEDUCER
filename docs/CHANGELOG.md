@@ -2,6 +2,7 @@
 
 ## 0.7.24 (2026-12-13) — Shadows always on, safer start-up, rivers
 - **Shadows are always on in the Timeline (`Timeline.tsx`)**: the button is gone (user decision): shader preparation no longer makes them costly. Cut020_H: preparation 52 s with shadows (261 programs, was 21 s and 224 without) after the map loaded; one preparation only, no restart.
+- **Frames with shadows on (`culling_regression.js`, Cut020_H, Release)**: culling on 21 / 28 / 28 ms median at 0:12 / 0:28 / 0:51, culling off 35 / 35 / 42 ms: culling now saves a third of the frame time (with shadows off it saved almost nothing). Pictures: identical at 0:12, 0.7% and 0.5% of pixels differ at 0:28 and 0:51 (shadow casters outside the view are culled; not looked at closely).
 - **Planning skip is bound to the output folder (`PipelineOrchestrator.cs`)**: the key holds the folder's path and creation time, so clearing or moving the outputs brings planning back (a single deleted file is not noticed; verify redoes the check). Failed items from the same inputs (the container that waits for its key) no longer stop the skip. Measured: the first launch after a change plans in full (660 s on a cold disk, 45 s warm), the next launch logs "Planning skipped" and is ready in 21 s.
 - **Rivers (`Packages.cs`, `WorldSceneReader.cs`)**: `PCGWaterISMComponent` is read as an instanced static mesh, so its instances are drawn instead of left out (`world-scene-v3`); not seen on screen.
 
