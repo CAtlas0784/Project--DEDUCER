@@ -59,6 +59,26 @@ Each row says what is not done. A leftover that fits an existing version becomes
 | L28 | **Child actors** | Checked: the four groups examined are light blueprints, no mesh is lost (0.7.23) |
 | L29 | **Mesh components under unlisted class names** | Done (0.7.23); `PCGWaterISMComponent` instances are not read, so the rivers are missing (0.8) |
 
+## 0.7.x closing ledger (2026-12-13): every leftover as done, no data, needs the user, or needs a new renderer (0.8)
+
+| State | Rows |
+|---|---|
+| **Done** | L3 (cells by distance, scene cache, all-maps audit probe), L4, L5, L6, L7, L10, L11 (peak 4.9-5.9 GB measured), L12, L15, L16, L18 (cells; run-time layers are 0.8), L19, L20, L21, L22, L23, L25, L26, L27, L28 (child actors are light blueprints; the four groups and one blueprint template checked, not all 2,635), L29 |
+| **Done, not seen on screen** | L6 panel reload, L7 sky cube, L9 Mind Palace colours, L27 skeletal poses and scale, L29 water/road/proxy meshes, rivers (`PCGWaterISMComponent` registered as an instanced mesh) |
+| **No data** | L8 Cut014 eye (no attachment in the cooked files), the 24 night light actors in the persistent level (no data-layer property), `CustomPrimitiveDataTrack` effect (viewer materials have no inputs for it) |
+| **Needs the user** | L1 compare with the game (download of the clip), L13 tags (only when asked), shared texture store (quality choice), Beta 1.05 / Prod keys |
+| **Needs a new renderer or shaders (0.8)** | custom shader parameters of tracks (`ClotheEffectChange`, ...), `MaterialParameterCollectionTrack`, Cascade `ParticleTrack`, GPU data interfaces (leaves, feathers), lighting like Lumen, a real sky |
+| **Replaced** | L14 by L17; L2 by 0.7.17.10 (vector/bool tracks), 0.7.22 (geometry cache blending) and the grey-track work |
+
+## 0.8 start list (the user opens 0.8; nothing of it is started)
+
+1. Story mode (chapter, act, dialogue scenes and cutscenes in order, with choices).
+2. Texture streaming by screen size, a shared texture store, a texture budget, compressed formats kept compressed (the memory work; the app stays on WebView2).
+3. Lighting: screen-space GI/AO, light probes, volumetric shafts, a real sky.
+4. Per-parameter shader mapping for the tracks that stayed grey; Cascade or a replacement for `ParticleTrack`; material parameter collections.
+5. GPU data interfaces for `NS_FallingLeaves`, `NS_BurstLeavesArray`, `NS_FX_CrowFeathers_002`.
+6. Level index of every map and a cached per-scene audit; golden-image CI; Web Workers for parsing.
+
 ## 0.8.x: later, after the user opens it
 
 ### 0.8 lines of work (new category per 0.8.N)

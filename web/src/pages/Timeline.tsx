@@ -1,6 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { Aperture, AudioLines, Eye, SunDim, EyeOff, Globe, Loader2, Lock, Mic, Music, Maximize2, Minimize2, Pause, Play, Redo2, SkipBack, Sparkles, Undo2, Video, Volume2, VolumeX } from 'lucide-react'
+import { Aperture, AudioLines, Eye, EyeOff, Globe, Loader2, Lock, Mic, Music, Maximize2, Minimize2, Pause, Play, Redo2, SkipBack, Sparkles, Undo2, Video, Volume2, VolumeX } from 'lucide-react'
 import { Matrix4, PerspectiveCamera, Quaternion, Vector3, type Camera, type Mesh } from 'three'
 import type { PageProps } from '@/App'
 import { get, send, url, type CueSheet, type Section, type Sequence, type SequenceEnvironmentInfo } from '@/lib/api'
@@ -139,8 +139,9 @@ export default function Timeline({ params }: PageProps) {
   // The game camera's depth of field, for watching and for the exported video.
   const [focusBlur, setFocusBlur] = useState(true)
   const focusBlurRef = useRef(true)
-  // Off unless asked for: shadows draw the set again for each casting light and slow the preparation a lot.
-  const [shadows, setShadows] = useState(false)
+  // Always on (user decision 2026-12-13): the game has shadows, so there is no switch. Shader preparation now compiles each
+  // material once, which removed the cost that made them optional.
+  const shadows = true
   const [lock, setLock] = useState('none')
   const history = useRef<{ past: Snapshot[]; future: Snapshot[] }>({ past: [], future: [] })
   const audio = useRef<CuePlayer>(null)
@@ -927,8 +928,6 @@ export default function Timeline({ params }: PageProps) {
               <Button active={bloom} title={t('Bloom (HDR VFX)', 'Bloom (HDR VFX)')} icon={<Sparkles />} onClick={() => setBloom((b) => !b)}>{t('Bloom', 'Bloom')}</Button>
               <Button active={focusBlur} icon={<Aperture />} title={t('เบลอระยะตามเลนส์กล้องเกม (มีผลกับวิดีโอที่ export ด้วย)', "The game camera's depth of field (also in the exported video)")}
                 onClick={() => { focusBlurRef.current = !focusBlurRef.current; setFocusBlur(focusBlurRef.current); evalDirty.current = true }}>{t('เบลอระยะ', 'Focus blur')}</Button>
-              <Button active={shadows} icon={<SunDim />} title={t('เงาจากไฟของฉาก (กินเครื่องและเตรียม shader นานขึ้นมาก)', 'Shadows from the set lights (heavy, and the shaders take much longer to prepare)')}
-                onClick={() => setShadows((on) => !on)}>{t('เงา', 'Shadows')}</Button>
               <div className="flex items-center rounded border border-white/[.12] bg-neutral-900/80 p-0.5 text-[11px]">
                 <button type="button" onClick={() => setPreviewMode('preview')} className={`rounded px-2 py-0.5 ${previewMode === 'preview' ? 'bg-sky-500/25 text-sky-200 font-medium' : 'text-neutral-400 hover:text-neutral-200'}`}>{t('พรีวิว', 'Preview')}</button>
                 <button type="button" onClick={() => setPreviewMode('unreal')} title={t('ทดลอง: เรนเดอร์ผ่าน Unreal Engine 5.4 ยังไม่ครบเท่าตัวพรีวิว', 'Experimental: rendering through Unreal Engine 5.4 is not yet as complete as the preview')} className={`rounded px-2 py-0.5 ${previewMode === 'unreal' ? 'bg-amber-500/25 text-amber-200 font-medium' : 'text-neutral-400 hover:text-neutral-200'}`}>UE 5.4 <span className="text-[9px] uppercase tracking-wide text-amber-300/80">{t('ทดลอง', 'Experimental')}</span></button>

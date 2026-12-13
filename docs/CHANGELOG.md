@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.24 (2026-12-13) — Shadows always on, safer start-up, rivers
+- **Shadows are always on in the Timeline (`Timeline.tsx`)**: the button is gone (user decision): shader preparation no longer makes them costly. Cut020_H: preparation 52 s with shadows (261 programs, was 21 s and 224 without) after the map loaded; one preparation only, no restart.
+- **Planning skip is bound to the output folder (`PipelineOrchestrator.cs`)**: the key holds the folder's path and creation time, so clearing or moving the outputs brings planning back (the per-file check is still skipped for single deleted files; verify redoes it).
+- **Rivers (`Packages.cs`, `WorldSceneReader.cs`)**: `PCGWaterISMComponent` is read as an instanced static mesh, so its instances are drawn instead of left out (`world-scene-v3`); not seen on screen.
+
 ## 0.7.23 (2026-12-13) — Map content the World page missed, layers and paths
 
 _What the all-maps audit found missing, data layers per cell, the world around a placed set, and two more timeline tracks._

@@ -811,7 +811,9 @@ public sealed class PipelineOrchestrator : IDisposable
 
             // Same game files, keys, extractor and scope as a run that had nothing left to do: every output is still there, so
             // skip the per-file check (hundreds of thousands of stats, minutes on a busy disk). Verify or force re-extract redo it.
-            var planKey = $"{finalScan.Summary.InventoryFingerprint}|{discovery.CombinedFingerprint}|{ExtractionService.CurrentExtractorVersion}|{_activeScope}|{plannedEntries.Count}";
+            var planKey = $"{finalScan.Summary.InventoryFingerprint}|{discovery.CombinedFingerprint}|{ExtractionService.CurrentExtractorVersion}|{_activeScope}|{plannedEntries.Count}"
+                // The outputs' own folder, by path and creation time: clearing or moving it must bring planning back.
+                + $"|{extractedRoot}|{(Directory.Exists(extractedRoot) ? Directory.GetCreationTimeUtc(extractedRoot).Ticks : 0)}";
             var planUnchanged = !forceReExtract && !retryFailedOnly && !extractorUpgraded && checkpoint.FailedItems.Count == 0
                 && string.Equals(checkpoint.CleanPlanFingerprint, planKey, StringComparison.Ordinal);
             if (planUnchanged) Log("Planning skipped: game files, keys and scope unchanged since a complete run");

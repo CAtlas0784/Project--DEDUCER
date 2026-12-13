@@ -855,7 +855,7 @@ internal sealed class Backend : IDisposable
                 // CachedVfxJson answers null for a FileNotFoundException from the read (a missing map already threw while
                 // the key was made), so keep that exception: it names the file that is really missing.
                 FileNotFoundException? missing = null;
-                var scenePage = s.Media.CachedVfxJson($"world-scene-v2-{pageStart}-{pageSize}", scenePath, () =>
+                var scenePage = s.Media.CachedVfxJson($"world-scene-v3-{pageStart}-{pageSize}", scenePath, () =>
                 {
                     try { return s.Media.ReadWorldScene(scenePath, pageStart, pageSize); }
                     catch (FileNotFoundException notFound) { missing = notFound; throw; }

@@ -181,3 +181,9 @@
 ### 2026-12-13 (night) — Claude (Sonnet 5.5): 0.7.20.1, four agents in parallel
 - **Asked by**: user, "clear all 0.7.x work, several agents at once". **State**: see changelog 0.7.20.1 (what is and is not checked). Office anchor: not done (no pose found). L9 colours and the Mind Palace frame: not checked.
 - **Next, in order**: L21 (shader preparation wait), L22, L23, the flicker in cutscenes (near plane 0.02 and occlusion hysteresis are candidates), then the long items L17, L3, L18, L6, L10, L8, L7, L2 as one workflow. Needs the user: L1 (clip download), shared texture store, tags, Beta/Prod keys.
+
+### 2026-12-13 (night) — Claude (Sonnet 5.5, advisor Opus 5.5): 0.7.x closed, 0.8 not opened
+- **Asked by**: user: clear 0.7.xx, then prepare 0.8 without opening it ("0.8.0 is not pushed yet").
+- **State**: versions 0.7.20.1 to 0.7.23 committed and pushed; everything after (shadows always on, planning guard, water class registration, `world-scene-v3`) is described in the changelog under 0.7.24. Closing ledger and the 0.8 start list: `docs/ROADMAP.md`. No `0.8.0` heading, branch or tag exists. No tag was created for 0.7.8 to 0.7.23.
+- **Not checked on screen**: see the "Done, not seen on screen" row of the ledger. Failing tests `PipelineOrchestratorTests` (2, WAITING_FOR_INPUT) predate today (Gemini's 12-13 log) and do not pass through planning.
+- **Next**: when the user says so, open 0.8 with item 1 or 2 of the start list.
