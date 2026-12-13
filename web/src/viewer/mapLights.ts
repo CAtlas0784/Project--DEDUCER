@@ -105,7 +105,7 @@ function shadowed(light: THREE.SpotLight | THREE.DirectionalLight, size: number)
   light.shadow.normalBias = 0.03
 }
 
-interface Placed extends MapLightJson { level: string; world: THREE.Vector3; aim: THREE.Vector3 }
+interface Placed extends MapLightJson { level: string; world: THREE.Vector3; aim: THREE.Vector3; key?: string }
 /** A shot's own light level and the root time range it is loaded in. */
 interface ShotLights { start: number; end: number; level: string; lights: Placed[]; main: MapLightingJson['mainLight']; ev: number | null; reflections: Reflection[]; post: PostSettings | null; manualActor?: string; mainActor?: string }
 interface Reflection { shape: MapReflectionJson['shape']; centre: THREE.Vector3; extent: THREE.Vector3; volume: number; texture: THREE.DataTexture }
@@ -212,6 +212,8 @@ export class MapLightRig {
   private frames = 0
   private lastOff = ''
   private loadToken = 0
+  /** Keys (`level|id|actor`) of the lights in the pool after the last pick: they rank higher next time (hysteresis). */
+  private pooled = new Set<string>()
 
   constructor() {
     for (let i = 0; i < POINTS; i++) { const l = new THREE.PointLight(0xffffff, 0); this.points.push(l); this.group.add(l) }
@@ -439,7 +441,10 @@ export class MapLightRig {
       const d = Math.min(l.world.distanceTo(focus), fromCamera)
       if (d >= l.range) return 0
       const strength = l.exponent > 0 ? l.intensity * (1 - (d / l.range) ** 2) ** l.exponent : l.intensity / Math.max(d * d, 1)
-      return strength * Math.max(l.color[0], l.color[1], l.color[2])
+      // A light already in the pool keeps its place against one that ranks 25% higher: lights near the cut-off would
+      // otherwise swap in and out as the camera (or a keyed shot light) moves, and the picture blinks.
+      const key = (l.key ??= `${l.level}|${l.id}|${l.actor}`)
+      return strength * Math.max(l.color[0], l.color[1], l.color[2]) * (this.pooled.has(key) ? 1.25 : 1)
     }
     const all = shotLights.length ? [...this.lights, ...shotLights] : this.lights
     const pick = (kind: (l: Placed) => boolean, n: number) => all.filter(kind).map((l) => ({ l, r: rank(l) }))
@@ -449,6 +454,7 @@ export class MapLightRig {
     const ranked = pick((l) => l.kind !== 'point', SPOTS)
     const casting = ranked.filter((l) => l.shadows).slice(0, SHADOW_SPOTS)
     const spots: (Placed | undefined)[] = [...casting, ...Array<undefined>(SHADOW_SPOTS - casting.length), ...ranked.filter((l) => !casting.includes(l))]
+    this.pooled = new Set([...points, ...ranked].map((l) => l.key!))
     this.enrol()
     this.points.forEach((light, i) => this.assign(light, points[i]))
     this.spots.forEach((light, i) => this.assign(light, spots[i]))
@@ -485,11 +491,29 @@ export class MapLightRig {
     return grade
   }
 
-  /** The sun's shadow box sits around what the camera looks at. */
+  private readonly shadowX = new THREE.Vector3()
+  private readonly shadowY = new THREE.Vector3()
+  private readonly shadowZ = new THREE.Vector3()
+  private static readonly up = new THREE.Vector3(0, 1, 0)
+
+  /**
+   * The sun's shadow box sits around what the camera looks at. Its centre moves in whole shadow-map texels along the
+   * light's own axes: a box that follows the camera by fractions of a texel makes every shadow edge crawl and shimmer.
+   */
   private aimShadows(centre: THREE.Vector3) {
     const light = this.sun
     const travel = light.target.position.clone().sub(light.position).normalize()
     if (!travel.lengthSq()) return
+    // The shadow camera looks along `travel`; three.js's lookAt gives it z = -travel, x = up × z, y = z × x.
+    const z = this.shadowZ.copy(travel).negate()
+    const x = this.shadowX.crossVectors(MapLightRig.up, z)
+    if (x.lengthSq() > 1e-6) {
+      x.normalize()
+      const y = this.shadowY.crossVectors(z, x)
+      const texel = (2 * SHADOW_REACH) / light.shadow.mapSize.x
+      const a = Math.round(centre.dot(x) / texel) * texel, b = Math.round(centre.dot(y) / texel) * texel
+      centre = this.shadowZ.multiplyScalar(centre.dot(z)).addScaledVector(x, a).addScaledVector(y, b)
+    }
     light.target.position.copy(centre)
     light.position.copy(centre).addScaledVector(travel, -40)
     light.target.updateMatrixWorld()

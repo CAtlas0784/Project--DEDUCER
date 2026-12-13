@@ -566,6 +566,12 @@ public sealed class SequenceReader(ISequenceSource source)
             "MovieSceneEventTrack" => "call",
             // The game's own track: which shot maps (LGT/FX/ANIMap) are loaded over which time range.
             "SPLevelPrestreamingTrack" => "prestream",
+            // Parameter curves on the material in one slot of a mesh component (scalar, vector, colour by parameter name).
+            "MovieSceneComponentMaterialTrack" => "materialParam",
+            // A material set on a slot at a time (OverrideMaterials[n]).
+            "MovieScenePrimitiveMaterialTrack" => "materialSwap",
+            // An object property keyed over time; played only where it is a mesh (see Track). Others stay grey.
+            "MovieSceneObjectPropertyTrack" => "objectSwap",
             _ => "other",
         };
 
@@ -590,7 +596,33 @@ public sealed class SequenceReader(ISequenceSource source)
             var sections = new[] { "Sections", "AnimationSections", "ConstraintSections" }.SelectMany(list => Items(track[list])).Select(Follow).OfType<Node>()
                 .Where(s => s["bIsActive"]?.Value<bool>() != false)
                 .SelectMany(s => type == "prestream" ? Prestream(s) : [Section(s, type, raw)]).OrderBy(s => s.Start).ToList();
+            if (type is "materialParam" or "materialSwap" or "objectSwap") type = MaterialTrack(track, type, name, sections);
             return new SequenceTrack(Text(track.Value["Name"]) ?? raw, binding, type, raw, name, sections);
+        }
+
+        /// <summary>
+        /// Material and mesh tracks play only when the section keys were read and, for materials, the slot is known;
+        /// otherwise the track stays grey ("other") so the audit still counts it. Property names are those of UE 5.4's
+        /// UMovieSceneComponentMaterialTrack / UMovieScenePrimitiveMaterialTrack (FComponentMaterialInfo) and have not
+        /// been checked against this game's cooked JSON.
+        /// </summary>
+        private static string MaterialTrack(Node track, string type, string name, List<SequenceSection> sections)
+        {
+            var info = track["MaterialInfo"] as JObject;
+            if (Text(info?["MaterialType"])?.Contains("Overlay", StringComparison.OrdinalIgnoreCase) == true) return "other";
+            int? slot = null;
+            if (type != "objectSwap")
+            {
+                var index = info?["MaterialSlotIndex"] ?? track["MaterialIndex"] ?? track["MaterialSlotIndex"];
+                if (index is { Type: JTokenType.Integer or JTokenType.Float } && Number(index, -1) >= 0) slot = (int)Number(index, -1);
+                else if (Regex.Match(name, @"\[(\d+)\]") is { Success: true } m) slot = int.Parse(m.Groups[1].Value);
+                // An indexed slot 0 is not stored (the default value), only its name is.
+                else if (Text(info?["MaterialType"])?.Contains("Indexed", StringComparison.OrdinalIgnoreCase) == true) slot = 0;
+                if (slot == null) return "other";
+            }
+            else if (!Regex.IsMatch(name, "^(SkeletalMesh|SkeletalMeshAsset|SkinnedAsset|StaticMesh)$", RegexOptions.IgnoreCase)) return "other";
+            foreach (var s in sections) s.Slot = slot;
+            return sections.Any(s => s.Channels is { Count: > 0 }) ? type : "other";
         }
 
         /// <summary>One section per <c>LevelKeyframes</c> entry: the levels it names, loaded (Shown) or released.</summary>
@@ -730,12 +762,92 @@ public sealed class SequenceReader(ISequenceSource source)
                     result.Shown = Text(section["Visibility"])?.EndsWith("Hidden", StringComparison.Ordinal) != true;
                     result.Levels = Items(section["LevelNames"]).Select(n => Text(n)).OfType<string>().Where(n => n.Length > 0 && n != "None").ToArray();
                     break;
+                case "materialParam":
+                    {
+                        var parameters = MaterialParameters(section);
+                        if (parameters.Count > 0) result.Channels = parameters;
+                    }
+                    break;
+                case "materialSwap":
+                    ObjectChannel(result, section["MaterialChannel"] ?? section["ObjectChannel"], start);
+                    break;
+                case "objectSwap":
+                    ObjectChannel(result, section["ObjectChannel"] ?? section["MaterialChannel"], start);
+                    break;
                 case "vfx":
                     result.Vfx = Asset(section["System"] ?? section["NiagaraSystem"] ?? section["Asset"]);
                     result.StartOffset = Number(section["StartFrameOffset"]?["Value"], 0) / _tick;
                     break;
             }
             return result;
+        }
+
+        /// <summary>
+        /// Parameter curves of a UMovieSceneParameterSection by name: channel <c>s:Name</c> for a scalar, <c>v:Name:r|g|b|a</c> for a
+        /// vector (x, y, z read as r, g, b) or colour. Bool parameters are static switches in a material and are not read.
+        /// </summary>
+        private Dictionary<string, List<SequenceKey>> MaterialParameters(Node section)
+        {
+            var channels = new Dictionary<string, List<SequenceKey>>();
+            string? NameOf(JToken item) => Text(item["ParameterName"]) ?? Text(item["ParameterInfo"]?["Name"]);
+            // UE 5.4 keys them by ParameterInfo (…InfosAndCurves); older assets by name (…NamesAndCurves).
+            foreach (var item in Items(section["ScalarParameterInfosAndCurves"]).Concat(Items(section["ScalarParameterNamesAndCurves"])))
+                if (NameOf(item) is { Length: > 0 } scalar && _curves.Keys(item["ParameterCurve"], null) is { Count: > 0 } keys) channels[$"s:{scalar}"] = keys;
+            void Vector(string list, string[] fields, string[] components)
+            {
+                foreach (var item in Items(section[list]).Concat(Items(section[list.Replace("Names", "Infos")])))
+                    if (NameOf(item) is { Length: > 0 } vector)
+                        for (var i = 0; i < fields.Length; i++)
+                            if (_curves.Keys(item[fields[i]], null) is { Count: > 0 } keys) channels[$"v:{vector}:{components[i]}"] = keys;
+            }
+            Vector("VectorParameterNamesAndCurves", ["XCurve", "YCurve", "ZCurve"], ["r", "g", "b"]);
+            Vector("ColorParameterNamesAndCurves", ["RedCurve", "GreenCurve", "BlueCurve", "AlphaCurve"], ["r", "g", "b", "a"]);
+            return channels;
+        }
+
+        /// <summary>
+        /// An object channel (FMovieSceneObjectPathChannel: <c>Times</c> and <c>KeyValues</c>, with a <c>DefaultValue</c>) whose objects are
+        /// assets: <c>index</c> channel into <c>Paths</c>, -1 where a key holds no asset or one that cannot be found.
+        /// </summary>
+        private void ObjectChannel(SequenceSection result, JToken? channel, double start)
+        {
+            if (channel is not JObject) return;
+            var paths = new List<string>();
+            int IndexOf(JToken? value)
+            {
+                var file = ObjectFile(value);
+                if (file == null) return -1;
+                var at = paths.FindIndex(p => p.Equals(file, StringComparison.OrdinalIgnoreCase));
+                if (at < 0) { paths.Add(file); at = paths.Count - 1; }
+                return at;
+            }
+            var keys = new List<SequenceKey>();
+            var times = Items(channel["Times"]).Select(t => (t is JObject ? Number(t["Value"], 0) : Number(t, 0)) / _tick).ToArray();
+            var values = Items(channel["KeyValues"] ?? channel["Values"]).ToArray();
+            if (times.Length == 0)
+            {
+                if (channel["DefaultValue"] is { } fallback && IndexOf(fallback) is var only && only >= 0) keys.Add(new SequenceKey(start, only, "constant"));
+            }
+            else
+                for (var i = 0; i < times.Length && i < values.Length; i++) keys.Add(new SequenceKey(times[i], IndexOf(values[i]), "constant"));
+            if (keys.Count == 0 || paths.Count == 0) return;
+            result.Paths = paths.ToArray();
+            result.Channels = new() { ["index"] = keys };
+        }
+
+        /// <summary>File of the asset an object key points at: a hard reference (<c>ObjectPath</c>) or a soft path (<c>AssetPathName</c>).</summary>
+        private string? ObjectFile(JToken? value)
+        {
+            if (value is not JObject) return null;
+            // A primitive-material key holds { SoftPtr, HardPtr }: the soft path names the asset, the hard one may be null.
+            if (value["SoftPtr"] is { } soft && soft.Type != JTokenType.Null) return ObjectFile(soft is JObject ? soft : new JObject { ["AssetPathName"] = Text(soft) }) ?? ObjectFile(value["HardPtr"] as JObject);
+            var package = Reference(value)?.Package ?? Reference(value["Value"])?.Package
+                ?? new[] { value["AssetPathName"], (value["Value"] as JObject)?["AssetPathName"], (value["Path"] as JObject)?["AssetPathName"], (value["Object"] as JObject)?["AssetPathName"] }
+                    .Select(Text).FirstOrDefault(t => t is { Length: > 0 } && t != "None");
+            if (package == null) return null;
+            if (source.FilePath(package) is { } file) return file;
+            Miss(package);
+            return null;
         }
 
         private Dictionary<string, List<SequenceKey>> VectorChannels(Node section, string[] names, int count)

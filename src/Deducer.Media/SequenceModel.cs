@@ -44,6 +44,11 @@ public sealed class SequenceSection
     public bool? Shown { get; set; }
     /// <summary>Event keys: what each calls on its bound actor (<c>Bound</c> is the Director's property name for it).</summary>
     public List<SequenceEventCall>? Calls { get; set; }
+    /// <summary>Material tracks: the material slot (index into the mesh's slots) the section acts on.</summary>
+    public int? Slot { get; set; }
+    /// <summary>Material swap and mesh swap tracks: file paths of the assets the keys pick; the <c>index</c> channel holds an index into
+    /// this list, or -1 for "none" (the component's own material or mesh).</summary>
+    public string[]? Paths { get; set; }
 }
 
 public sealed record SequenceEventCall(double T, string? Bound, string Function, IReadOnlyList<string> Args);

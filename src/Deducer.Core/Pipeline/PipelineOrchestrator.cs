@@ -809,7 +809,13 @@ public sealed class PipelineOrchestrator : IDisposable
                 _currentItem = "Checking verified output cache...";
             }
 
-            Parallel.For(0, plannedEntries.Count, new ParallelOptions { MaxDegreeOfParallelism = planParallelism, CancellationToken = ct }, i =>
+            // Same game files, keys, extractor and scope as a run that had nothing left to do: every output is still there, so
+            // skip the per-file check (hundreds of thousands of stats, minutes on a busy disk). Verify or force re-extract redo it.
+            var planKey = $"{finalScan.Summary.InventoryFingerprint}|{discovery.CombinedFingerprint}|{ExtractionService.CurrentExtractorVersion}|{_activeScope}|{plannedEntries.Count}";
+            var planUnchanged = !forceReExtract && !retryFailedOnly && !extractorUpgraded && checkpoint.FailedItems.Count == 0
+                && string.Equals(checkpoint.CleanPlanFingerprint, planKey, StringComparison.Ordinal);
+            if (planUnchanged) Log("Planning skipped: game files, keys and scope unchanged since a complete run");
+            if (!planUnchanged) Parallel.For(0, plannedEntries.Count, new ParallelOptions { MaxDegreeOfParallelism = planParallelism, CancellationToken = ct }, i =>
             {
                 var entry = plannedEntries[i];
                 var fp = ExtractionService.FingerprintOf(entry);
@@ -895,6 +901,7 @@ public sealed class PipelineOrchestrator : IDisposable
                 planResults[i] = (false, entry, null);
             });
 
+            if (planUnchanged) skippedUnchanged = plannedEntries.Count;
             foreach (var r in planResults)
             {
                 if (r.Entry == null) continue;
@@ -1044,6 +1051,7 @@ public sealed class PipelineOrchestrator : IDisposable
                 if (!string.IsNullOrWhiteSpace(c.KeyGuid))
                     checkpoint.ContainerKeyGuids[c.ContainerName] = c.KeyGuid;
             }
+            checkpoint.CleanPlanFingerprint = checkpoint.FailedItems.Count == 0 && !ct.IsCancellationRequested ? planKey : "";
             if (_activeScope == ExtractScope.Full && !retryFailedOnly)
             {
                 checkpoint.ExtractorVersion = ExtractionService.CurrentExtractorVersion;

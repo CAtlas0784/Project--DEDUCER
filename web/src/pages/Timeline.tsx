@@ -47,6 +47,9 @@ const colors: Record<string, string> = {
   shadow: 'bg-stone-400/50',
   lightBool: 'bg-yellow-300/40',
   gradeVector: 'bg-teal-400/40',
+  materialParam: 'bg-fuchsia-400/40',
+  materialSwap: 'bg-fuchsia-300/40',
+  objectSwap: 'bg-indigo-300/40',
 }
 const played = new Set(Object.keys(colors))
 

@@ -4,7 +4,7 @@ import { get, getBinary, send, type Binding, type CharacterInfo, type Key, type 
 import { Character, loadModel, type ModelFile } from './character'
 import type { MaterialInfo } from './binary'
 import { parseClip, type Clip } from './clip'
-import { buildMaterial, tickAnimatedMaterials } from './material'
+import { buildMaterial, driveMaterial, resetDrivenMaterial, tickAnimatedMaterials } from './material'
 import type { TextureStore } from './textures'
 import type { EmitterRuntimeDiagnostics } from '@/ui/VfxDebugPanel'
 import { NiagaraVfxGroup } from './vfx'
@@ -145,10 +145,19 @@ type Actor = {
   aspect: { name: string; constant: boolean; sections: Section[] }[]
   keyed: { key: keyof ShotKeys; sections: Section[] }[]
   castShadow: Section[]
+  /** Material parameter curves per mesh slot (`ComponentMaterialTrack`): channels `s:Name` and `v:Name:r|g|b|a`. */
+  matParams: { slot: number; sections: Section[] }[]
+  /** Material set per mesh slot over time (`PrimitiveMaterialTrack`): the `index` channel picks from the section's `paths`. */
+  matSwaps: { slot: number; sections: Section[] }[]
+  /** Mesh set over time (`ObjectPropertyTrack` SkeletalMesh/StaticMesh), same `index`/`paths` form; -1 is the binding's own mesh. */
+  meshSwaps: Section[]
+  /** Character pool key of the binding's own mesh, and of each swapped-in mesh by model file. */
+  baseKey: string | null
+  swapKeys: Map<string, string>
   emptyAnchor: boolean
   lastAnimEvalTime?: number
 }
-type ActorSpec = { actor: Actor; key: string; modelPath: string; assemble: boolean; interval: [number, number] }
+type ActorSpec = { actor: Actor; key: string; modelPath: string; assemble: boolean; interval: [number, number]; swap?: boolean }
 type PoolEntry = { all: Character[]; free: Character[] }
 export type Level = { sequence: Sequence; actors: Map<string, Actor>; cuts: Section[]; shots: { section: Section; level: Level | null }[]; group: THREE.Group; up: Level | null; lastTime: number }
 
@@ -353,12 +362,19 @@ export class SequencePlayer {
           aspect: [],
           keyed: [],
           castShadow: [],
+          matParams: [],
+          matSwaps: [],
+          meshSwaps: [],
+          baseKey: null,
+          swapKeys: new Map(),
           emptyAnchor: binding.kind === 'spawnable' && authoredEmptySpawnables.has(binding.id) && !nonOriginLevelTx.has(binding.id),
         }
         level.actors.set(binding.id, actor)
         level.group.add(actor.object)
         if (binding.kind === 'camera') {
-          actor.camera = new THREE.PerspectiveCamera(40, 16 / 9, 0.02, 5000)
+          // Near 0.1 m is Unreal's own default clip plane (10 cm): a 24-bit depth step grows with distance² / near, so
+          // 0.02 gave 27 cm steps at 300 m (z-fighting of coplanar surfaces) and 0.1 gives 5 cm.
+          actor.camera = new THREE.PerspectiveCamera(40, 16 / 9, 0.1, 5000)
           actor.camera.quaternion.copy(cameraTurn)
           actor.object.add(actor.camera)
         } else if (binding.kind === 'vfx' || binding.kind === 'geocache') {
@@ -426,6 +442,9 @@ export class SequencePlayer {
         else if (actor && t.type === 'slots') actor.slots.push(...t.sections)
         else if (actor && t.type === 'aspect') actor.aspect.push({ name: t.name, constant: t.rawType === 'LevelCamera', sections: t.sections })
         else if (actor && t.type === 'niagara') actor.niagaraParams.push({ name: t.name, sections: t.sections })
+        else if (actor && t.type === 'materialParam') actor.matParams.push({ slot: t.sections[0]?.slot ?? -1, sections: t.sections })
+        else if (actor && t.type === 'materialSwap') actor.matSwaps.push({ slot: t.sections[0]?.slot ?? -1, sections: t.sections })
+        else if (actor && t.type === 'objectSwap') actor.meshSwaps.push(...t.sections)
         else if (actor && t.type === 'shadow') {
           if (/castshadows$/i.test(t.name)) actor.keyed.push({ key: 'castShadows', sections: t.sections })
           else actor.castShadow.push(...t.sections)
@@ -483,6 +502,23 @@ export class SequencePlayer {
     for (let i = 0; i < shotJobs.length; i++) await shotJobs[i]
     this.signal.throwIfAborted()
 
+    // Meshes and materials that timeline tracks swap in: each mesh gets a pool of its own, each material is built once.
+    const swapMaterials = new Set<string>()
+    const everywhere: [number, number] = [-Infinity, Infinity]
+    const scanSwaps = (lv: Level | null) => {
+      if (!lv) return
+      for (const a of lv.actors.values()) {
+        for (const { sections } of a.matSwaps) for (const s of sections) for (const p of s.paths ?? []) swapMaterials.add(p)
+        const assemble = a.binding.assemble !== false
+        for (const s of a.meshSwaps) for (const p of s.paths ?? []) {
+          if (p.toLowerCase().endsWith('.umap') || specs.some((x) => x.actor === a && x.modelPath === p && x.swap)) continue
+          specs.push({ actor: a, key: `${assemble ? 'a' : 'r'}:${p}`, modelPath: p, assemble, interval: everywhere, swap: true })
+        }
+      }
+      for (const sh of lv.shots) scanSwaps(sh.level)
+    }
+    scanSwaps(this.root)
+
     const byKey = new Map<string, ActorSpec[]>()
     for (const s of specs) {
       let list = byKey.get(s.key)
@@ -537,6 +573,10 @@ export class SequencePlayer {
       }
     }).finally(tick))
     for (const path of clipPaths) jobs.push(assetRun(() => this.loadClip(path)).finally(tick))
+    if (swapMaterials.size) {
+      total++
+      jobs.push(assetRun(() => this.loadSwapMaterials([...swapMaterials])).finally(tick))
+    }
     for (const [key, group] of byKey) {
       const { modelPath, assemble } = group[0]
       const needed = maxOverlap(group.map((g) => g.interval))
@@ -561,10 +601,13 @@ export class SequencePlayer {
           if (fatal && !this.signal.aborted) this.miss(modelPath, fatal instanceof Error ? fatal.message : 'notFound')
           return
         }
-        const overrides = group[0].actor.binding.materials
+        const overrides = group[0].swap ? undefined : group[0].actor.binding.materials
         if (overrides?.some(Boolean)) await this.applyOverrides(pool, overrides)
         this.charPool.set(key, { all: pool, free: [...pool] })
-        for (const s of group) s.actor.charKey = key
+        for (const s of group) {
+          if (s.swap) s.actor.swapKeys.set(s.modelPath, key)
+          else { s.actor.charKey = key; s.actor.baseKey = key }
+        }
       }).finally(tick))
     }
     await Promise.all(jobs)
@@ -601,6 +644,62 @@ export class SequencePlayer {
       for (const [slot, mat] of built) if (slot < list.length) list[slot] = mat
       mesh.material = list.length === 1 ? list[0] : list
     })
+  }
+
+  /** Materials that `PrimitiveMaterialTrack` keys put on a slot, built once and shared. */
+  private swapMaterials = new Map<string, THREE.Material>()
+  /** Material parameters a track keys that the viewer's material has no input for, as `parameter` (all materials). */
+  readonly unappliedParams = new Set<string>()
+  /** Original materials of a character's slots while a swap track has replaced them, by `part|slot`. */
+  private swapped = new WeakMap<Character, Map<string, THREE.Material>>()
+
+  private async loadSwapMaterials(paths: string[]) {
+    let infos: Record<string, MaterialInfo> = {}
+    try { infos = await send<Record<string, MaterialInfo>>('POST', 'world/materials', { paths }) } catch { return }
+    for (const path of paths) {
+      const info = infos[path]
+      if (info) this.swapMaterials.set(path, await buildMaterial(info, this.textures))
+      else this.miss(path, 'notFound')
+    }
+  }
+
+  /** The material list the drawn mesh reads: its own when an override list replaced the part's (see `applyOverrides`). */
+  private slotList(part: Character['parts'][number]): THREE.Material[] {
+    return part.mesh && Array.isArray(part.mesh.material) ? part.mesh.material : part.materials
+  }
+
+  /** Puts `wanted` on a slot, or the slot's own material back when it is null. */
+  private setSlotMaterial(character: Character, part: Character['parts'][number], slot: number, wanted: THREE.Material | null) {
+    const list = this.slotList(part), key = `${part.path}|${slot}`
+    const current = list[slot]
+    const record = this.swapped.get(character)
+    const original = record?.get(key)
+    if (!current) return
+    if (wanted) {
+      if (current === wanted) return
+      let own = record
+      if (!own) this.swapped.set(character, (own = new Map()))
+      if (!own.has(key)) own.set(key, current)
+      wanted.visible = (original ?? current).visible
+      list[slot] = wanted
+    } else if (original) {
+      list[slot] = original
+      record!.delete(key)
+    }
+  }
+
+  /** Gives a pooled character back its own materials after tracks changed them. */
+  private restoreMaterials(character: Character) {
+    const record = this.swapped.get(character)
+    for (const part of character.parts) {
+      const list = this.slotList(part)
+      if (record) for (const [key, original] of record) {
+        const [path, slot] = [key.slice(0, key.lastIndexOf('|')), Number(key.slice(key.lastIndexOf('|') + 1))]
+        if (path === part.path && slot < list.length) list[slot] = original
+      }
+      for (const m of part.materials) resetDrivenMaterial(m)
+    }
+    record?.clear()
   }
 
   private miss(path: string, reason: string, status?: string | null, container?: string | null, detail?: string | null) {
@@ -668,7 +767,7 @@ export class SequencePlayer {
     if (this.root) clearLevel(this.root)
     for (const pool of this.charPool.values()) {
       pool.free = [...pool.all]
-      for (const ch of pool.all) ch.group.removeFromParent()
+      for (const ch of pool.all) { this.restoreMaterials(ch); ch.group.removeFromParent() }
     }
   }
 
@@ -868,6 +967,7 @@ export class SequencePlayer {
     if (!ch) return
     ch.group.removeFromParent()
     actor.character = null
+    if (actor.matParams.length || actor.matSwaps.length || actor.owner?.matParams.length) this.restoreMaterials(ch)
     if (actor.charKey) this.charPool.get(actor.charKey)?.free.push(ch)
   }
 
@@ -955,15 +1055,18 @@ export class SequencePlayer {
 
   /** Hides what the blueprint hides in the actor's `Status` now, such as a weapon that is put away. */
   private applyState(actor: Actor, character: Character, time: number) {
-    const { hidden, state, model } = actor.binding
-    if (!hidden && !actor.slots.length && !this.stated.has(character)) return
+    const { state, model } = actor.binding
+    // A mesh swapped in by a track is another mesh: the base mesh's hidden sections and slot keys do not apply to it.
+    const swapped = actor.meshSwaps.length > 0 && actor.charKey !== actor.baseKey
+    const hidden = swapped ? undefined : actor.binding.hidden
+    if (!hidden && (swapped || !actor.slots.length) && !this.stated.has(character)) return
     const sections = actor.states.length ? actor.states : actor.owner?.states ?? []
     const section = at(sections, time) ?? lastEnded(sections, time)
     const value = Math.round((section && this.firstSampler(section)?.sample(time)) ?? state ?? 0)
     // -1 is the blueprint's `else` branch.
     const off = new Set(hidden?.[String(value)] ?? hidden?.['-1'] ?? [])
     // Event keys that switch single slots act from their first key on, over the state's choice.
-    for (const s of actor.slots) {
+    for (const s of swapped ? [] : actor.slots) {
       for (const [name, keys] of Object.entries(s.channels ?? {})) {
         if (!keys.length || time < keys[0].t) continue
         const index = Number(name.slice(4)), shown = (sampleKeys(keys, time) ?? 1) >= 0.5
@@ -1002,6 +1105,56 @@ export class SequencePlayer {
       const read = (local: number) => value(local + offset)
       vm.userAnim.set(name, read)
       vm.userAnim.set(`User.${name}`, read)
+    }
+  }
+
+  /** Picks the character pool of the mesh the tracks name now (the binding's own mesh where none is set). */
+  private applyMeshSwap(actor: Actor, time: number) {
+    const section = at(actor.meshSwaps, time) ?? lastEnded(actor.meshSwaps, time)
+    const index = section?.channels?.index?.length ? Math.round(sampleKeys(section.channels.index, time) ?? -1) : -1
+    const path = index >= 0 ? section?.paths?.[index] : undefined
+    // A mesh that could not be loaded keeps the binding's own.
+    const want = (path ? actor.swapKeys.get(path) : undefined) ?? actor.baseKey
+    if (want === actor.charKey) return
+    this.releaseCharacter(actor)
+    actor.charKey = want
+  }
+
+  /** Material swaps and material parameter curves of an actor's mesh slots at `time`. */
+  private applyMaterials(actor: Actor, level: Level, time: number) {
+    const host = actor.character ? actor : actor.binding.parent ? level.actors.get(actor.binding.parent) : undefined
+    const character = host?.character
+    if (!host || !character) return
+    const part = character.parts.find((p) => p.path === host.binding.model) ?? character.parts[0]
+    if (!part) return
+    for (const { slot, sections } of actor.matSwaps) {
+      if (slot < 0) continue
+      const section = at(sections, time) ?? lastEnded(sections, time)
+      const index = section?.channels?.index?.length ? Math.round(sampleKeys(section.channels.index, time) ?? -1) : -1
+      const path = index >= 0 ? section?.paths?.[index] : undefined
+      this.setSlotMaterial(character, part, slot, (path ? this.swapMaterials.get(path) : undefined) ?? null)
+    }
+    const scalars = new Map<number, Record<string, number>>(), vectors = new Map<number, Record<string, number[]>>()
+    for (const { slot, sections } of actor.matParams) {
+      const section = slot < 0 ? undefined : at(sections, time) ?? lastEnded(sections, time)
+      if (!section) continue
+      for (const [name, keys] of Object.entries(section.channels ?? {})) {
+        const value = sampleKeys(keys, time)
+        if (value === undefined) continue
+        const parts = name.split(':')
+        if (parts[0] === 's') (scalars.get(slot) ?? scalars.set(slot, {}).get(slot)!)[name.slice(2)] = value
+        else if (parts[0] === 'v' && parts.length >= 3) {
+          const channel = parts[parts.length - 1], parameter = name.slice(2, name.length - channel.length - 1)
+          const rgba = (vectors.get(slot) ?? vectors.set(slot, {}).get(slot)!)[parameter] ??= [0, 0, 0, 1]
+          rgba['rgba'.indexOf(channel)] = value
+        }
+      }
+    }
+    const list = this.slotList(part)
+    for (const slot of new Set(actor.matParams.map((m) => m.slot))) {
+      const material = slot >= 0 ? list[slot] : undefined
+      if (!material) continue
+      for (const name of driveMaterial(material, scalars.get(slot) ?? {}, vectors.get(slot) ?? {})) this.unappliedParams.add(name)
     }
   }
 
@@ -1099,6 +1252,7 @@ export class SequencePlayer {
         }
       }
     }
+    if (actor.meshSwaps.length && isVisible) this.applyMeshSwap(actor, time)
     if (actor.charKey && isVisible) {
       if (!actor.character) {
         const ch = this.charPool.get(actor.charKey)?.free.pop()
@@ -1140,6 +1294,7 @@ export class SequencePlayer {
         else this.cullStats.charsCulled++
       }
     }
+    if (isVisible && (actor.matParams.length || actor.matSwaps.length)) this.applyMaterials(actor, level, time)
     const shadowTracks = actor.castShadow.length ? actor.castShadow : actor.owner?.castShadow ?? []
     if (shadowTracks.length) {
       const sec = at(shadowTracks, time) ?? lastEnded(shadowTracks, time) ?? shadowTracks[0]
@@ -1245,6 +1400,8 @@ export class SequencePlayer {
     }
     disposeVfx(this.root)
     for (const pool of this.charPool.values()) for (const ch of pool.all) ch.dispose()
+    for (const m of this.swapMaterials.values()) m.dispose()
+    this.swapMaterials.clear()
     this.charPool.clear()
     this.files.clear()
     this.characterInfos.clear()

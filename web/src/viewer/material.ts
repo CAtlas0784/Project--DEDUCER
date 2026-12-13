@@ -171,6 +171,10 @@ export async function buildMaterial(info: MaterialInfo, textures: TextureStore):
   const rimFrac = Math.min(0.12, Math.max(0, cs?.rimFraction ?? 0.04))
   const rimExp = Math.max(1, cs?.rimExponent ?? 4)
 
+  // Uniform objects the sequence player drives later (see `driveMaterial`); the shader takes these very objects.
+  const emissiveColUniform = { value: new THREE.Vector4(emCol[0] ?? 1, emCol[1] ?? 0.5, emCol[2] ?? 0.1, Math.min(2.5, emCol[3] ?? 1)) }
+  const cameraFadeUniform = { value: cameraFade }
+
   material.onBeforeCompile = (shader) => {
     if (anyArray) {
       shader.uniforms.uBaseArray = { value: baseArray }
@@ -203,7 +207,7 @@ export async function buildMaterial(info: MaterialInfo, textures: TextureStore):
     shader.uniforms.uTime = timeUniform
     shader.uniforms.uEmissiveMask = { value: emissiveMask }
     shader.uniforms.uHasEmissiveMask = { value: emissiveMask ? 1 : 0 }
-    shader.uniforms.uEmissiveCol = { value: new THREE.Vector4(emCol[0] ?? 1, emCol[1] ?? 0.5, emCol[2] ?? 0.1, Math.min(2.5, emCol[3] ?? 1)) }
+    shader.uniforms.uEmissiveCol = emissiveColUniform
     shader.uniforms.uUvScaleOffset = { value: new THREE.Vector4(uvTr[0] ?? 1, uvTr[1] ?? 1, uvTr[2] ?? 0, uvTr[3] ?? 0) }
     shader.uniforms.uUvPan = { value: new THREE.Vector2(uvTr[4] ?? 0, uvTr[5] ?? 0) }
     shader.uniforms.uFlipbook = { value: new THREE.Vector3(fb[0] ?? 1, fb[1] ?? 1, fb[2] ?? 0) }
@@ -259,7 +263,7 @@ export async function buildMaterial(info: MaterialInfo, textures: TextureStore):
     // Alpha changes go before the alpha test: `patch` above has already written out `alphamap_fragment`, so its
     // include is no longer there to hook on (the bangs, cloud cards and flames silently lost these lines).
     if (cameraFade > 0) {
-      shader.uniforms.uCameraFade = { value: cameraFade }
+      shader.uniforms.uCameraFade = cameraFadeUniform
       shader.fragmentShader = 'uniform float uCameraFade;' + String.fromCharCode(10) + shader.fragmentShader.replace(
         '#include <alphatest_fragment>',
         `        #ifdef USE_MAP
@@ -406,7 +410,74 @@ export async function buildMaterial(info: MaterialInfo, textures: TextureStore):
     }
     material.userData.seeThrough = through
   }
+
+  // What a timeline's material parameter track can change on this material: only parameters the game material was
+  // read from above (the same names `Materials.ToPbr` takes tint, emissive colour, emissive intensity and fade distance from).
+  const emissiveFlood = !emissive && !!info.emissiveColor && !emissiveMask && (profile === 'emissiveFire' || blend === 'additive')
+  const emissiveShader = !!emissiveMask || profile === 'emissiveFire'
+  const through = material.userData.seeThrough as THREE.MeshStandardMaterial | undefined
+  const base = { color: material.color.clone(), emissive: material.emissive.clone(), intensity: material.emissiveIntensity, uniform: emissiveColUniform.value.clone() }
+  const scalarDrive = new Map<string, (v: number) => void>()
+  const vectorDrive = new Map<string, (c: number[]) => void>()
+  for (const name of cameraFade > 0 ? ['color', ...tintParameterNames] : tintParameterNames) vectorDrive.set(name, (c) => {
+    material.color.setRGB(clamp(c[0], 0, 1.25), clamp(c[1], 0, 1.25), clamp(c[2], 0, 1.25))
+    if (through?.color) through.color.copy(material.color)
+  })
+  if (emissiveShader || emissiveFlood) for (const name of emissiveTintParameterNames) vectorDrive.set(name, (c) => {
+    if (emissiveShader) emissiveColUniform.value.set(c[0], c[1], c[2], emissiveColUniform.value.w)
+    if (emissiveFlood) material.emissive.setRGB(c[0], c[1], c[2])
+  })
+  if (emissive || emissiveShader || emissiveFlood) for (const name of emissiveIntensityParameterNames) scalarDrive.set(name, (v) => {
+    const intensity = clamp(v, 0, 2.5)
+    if (emissive || emissiveFlood) material.emissiveIntensity = intensity
+    if (emissiveShader) emissiveColUniform.value.w = intensity
+  })
+  if (cameraFade > 0) scalarDrive.set('fadedistance', (v) => { cameraFadeUniform.value = Math.max(1e-4, v / 100) })
+  const drive: MaterialDrive = {
+    scalar: (name, v) => { const f = scalarDrive.get(normalizeParameter(name)); if (f) f(v); return !!f },
+    vector: (name, c) => { const f = vectorDrive.get(normalizeParameter(name)); if (f) f(c); return !!f },
+    reset: () => {
+      material.color.copy(base.color)
+      if (through?.color) through.color.copy(base.color)
+      material.emissive.copy(base.emissive)
+      material.emissiveIntensity = base.intensity
+      emissiveColUniform.value.copy(base.uniform)
+      cameraFadeUniform.value = cameraFade
+    },
+  }
+  material.userData.drive = drive
   return material
+}
+
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, Number.isFinite(v) ? v : lo))
+/** The game's parameter names compared with case and separators ignored, as the C# material reader does. */
+const normalizeParameter = (name: string) => name.toLowerCase().replace(/[^a-z0-9]/g, '')
+const tintParameterNames = ['basecolortint', 'basemapcolor', 'basecolor', 'basecolorcolor', 'tint', 'colortint', 'diffusecolor', 'maincolor']
+const emissiveTintParameterNames = ['emissivecolor', 'emissivetint', 'glowcolor', 'firecolor', 'flamecolor', 'emissive']
+const emissiveIntensityParameterNames = ['emissiveintensitylight', 'emissiveintensity', 'emissiveboost', 'emissivestrength', 'glowintensity', 'burnintensity', 'fireintensity']
+
+type MaterialDrive = { scalar: (name: string, v: number) => boolean; vector: (name: string, c: number[]) => boolean; reset: () => void }
+
+/**
+ * Sets the parameters a timeline keys on a material (by the game's parameter names). Everything this material can take is
+ * reset first, so values the tracks no longer set return to the material's own. Returns the names it has no input for:
+ * only tint, emissive colour and intensity, and a cloud card's fade distance are read from the game material into this
+ * viewer's materials, so no other parameter can be shown.
+ */
+export function driveMaterial(material: THREE.Material, scalars: Record<string, number>, vectors: Record<string, number[]>): string[] {
+  const drive = material.userData.drive as Partial<MaterialDrive> | undefined
+  const skipped: string[] = []
+  if (typeof drive?.reset !== 'function' || !drive.scalar || !drive.vector) return [...Object.keys(scalars), ...Object.keys(vectors)]
+  drive.reset()
+  for (const [name, v] of Object.entries(scalars)) if (!drive.scalar(name, v)) skipped.push(name)
+  for (const [name, c] of Object.entries(vectors)) if (!drive.vector(name, c)) skipped.push(name)
+  return skipped
+}
+
+/** Puts back what `driveMaterial` changed. */
+export function resetDrivenMaterial(material: THREE.Material) {
+  const drive = material.userData.drive as Partial<MaterialDrive> | undefined
+  if (typeof drive?.reset === 'function') drive.reset()
 }
 
 export type ParticleMaterialOptions = {

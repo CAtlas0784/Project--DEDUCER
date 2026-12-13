@@ -62,6 +62,33 @@ public static class TextureConverter
         }, blob);
     }
 
+    /// <summary>
+    /// A stored full-size DTEX cut to the mips no larger than <paramref name="maxSize"/> (the smallest is always kept). One
+    /// conversion and one cache entry per texture serve every size the viewer asks for.
+    /// </summary>
+    public static byte[] Smaller(byte[] dtex, int maxSize)
+    {
+        if (maxSize <= 0) return dtex;
+        var (json, blob) = Container.Unpack(dtex, "DTEX");
+        var mips = json.GetProperty("mips").EnumerateArray()
+            .Select(m => new Mip(m.GetProperty("offset").GetInt32(), m.GetProperty("length").GetInt32(), m.GetProperty("width").GetInt32(), m.GetProperty("height").GetInt32()))
+            .ToList();
+        var keep = mips.Where((m, i) => Math.Max(m.Width, m.Height) <= maxSize || i == mips.Count - 1).ToList();
+        if (keep.Count == mips.Count) return dtex;
+        var builder = new BlobBuilder();
+        var placed = keep.Select(m => new Mip(builder.AddBytes(blob.Span.Slice(m.Offset, m.Length)), m.Length, m.Width, m.Height)).ToList();
+        return Container.Pack("DTEX", new
+        {
+            Format = json.GetProperty("format").GetString(),
+            Srgb = json.GetProperty("srgb").GetBoolean(),
+            Normal = json.GetProperty("normal").GetBoolean(),
+            placed[0].Width,
+            placed[0].Height,
+            Layers = json.GetProperty("layers").GetInt32(),
+            Mips = placed,
+        }, builder);
+    }
+
     private static byte[] Pixels(EPixelFormat format, byte[] data, int count)
     {
         if (format is not (EPixelFormat.PF_B8G8R8A8 or EPixelFormat.PF_G8)) return data;

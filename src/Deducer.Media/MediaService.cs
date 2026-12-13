@@ -131,7 +131,7 @@ public sealed class MediaService
 
     /// <summary><c>GET texture</c>: DTEX. Throws <see cref="TextureException"/> when the GPU cannot read the format; use <see cref="TexturePng"/> then.</summary>
     public byte[] Texture(string path, int maxSize = 0) =>
-        CachedTexture("texture-v2", $"{Canonical(path)}|{maxSize}", () => TextureConverter.ToDtex(ReadTexture(path), maxSize));
+        TextureConverter.Smaller(CachedTexture("texture-v3", Canonical(path), () => TextureConverter.ToDtex(ReadTexture(path))), maxSize);
 
     /// <summary>A converted texture from disk or made now; a <see cref="TextureException"/> is remembered per kind and key.</summary>
     private byte[] CachedTexture(string kind, string key, Func<byte[]> convert)
@@ -147,7 +147,8 @@ public sealed class MediaService
     }
 
     /// <summary>A texture already converted on disk, or null. Never converts, never waits for a gate.</summary>
-    public byte[]? TryCachedTexture(string path, int maxSize = 0) => _cache.TryGet("texture-v2", $"{Canonical(path)}|{maxSize}");
+    public byte[]? TryCachedTexture(string path, int maxSize = 0) =>
+        _cache.TryGet("texture-v3", Canonical(path)) is { } full ? TextureConverter.Smaller(full, maxSize) : null;
 
     /// <summary><c>GET texture.png</c>.</summary>
     public byte[] TexturePng(string path, int maxSize = 0) =>
@@ -180,7 +181,7 @@ public sealed class MediaService
         MediaPage<SequenceItem>.Of(_index.Sequences.Where(s => Matches(s.Path, q)), offset, limit);
 
     /// <summary><c>GET sequence</c>: JSON bytes.</summary>
-    public byte[] Sequence(string path) => _cache.GetOrAdd("sequence-v26", Canonical(path),
+    public byte[] Sequence(string path) => _cache.GetOrAdd("sequence-v28", Canonical(path),
         () => WithGate(_seqGate, () => System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(ReadSequence(path), Container.Json)));
 
     private SequenceInfo SequenceMetadata(string path) =>
@@ -459,7 +460,7 @@ public sealed class MediaService
     public WorldOverview ReadWorldOverview(string path)
     {
         var canonical = Canonical(path);
-        return CachedIndexJson($"world-overview-v2|{canonical}", () => WorldScene.ReadOverview(canonical));
+        return CachedIndexJson($"world-overview-v3|{canonical}", () => WorldScene.ReadOverview(canonical));
     }
 
     private MapLightReader? _lights;

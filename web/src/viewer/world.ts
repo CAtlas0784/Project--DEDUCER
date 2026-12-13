@@ -244,6 +244,32 @@ function cellIntersectsFrustums(
   return frustums.some((f) => f.intersectsBox(cellBoxScratch))
 }
 
+/**
+ * World Partition data layers: an object (cell, level instance, actor) named in the layers it belongs to is drawn when it
+ * names none, none that the map lists, or at least one that is on (`layerOn`: lower-case short name to on/off).
+ */
+export function dataLayersOn(names: readonly string[] | null | undefined, layerOn: ReadonlyMap<string, boolean>): boolean {
+  if (!names || names.length === 0 || layerOn.size === 0) return true
+  let known = false
+  for (const n of names) {
+    const on = layerOn.get(n.toLowerCase())
+    if (on === undefined) continue
+    if (on) return true
+    known = true
+  }
+  return !known
+}
+
+/** Layers of a map by lower-case short name, from the overview: on when their initial state is Activated (see `WorldDataLayerInfo.active`). */
+export function dataLayerStates(ov: WorldOverview | null): Map<string, boolean> {
+  const m = new Map<string, boolean>()
+  for (const l of ov?.dataLayers ?? []) {
+    m.set(l.name.toLowerCase(), l.active)
+    if (l.instanceName) m.set(l.instanceName.toLowerCase(), l.active)
+  }
+  return m
+}
+
 export function selectStreamingCells(
   cells: WorldStreamingCellInfo[],
   source: THREE.Vector3,
@@ -266,6 +292,8 @@ export function selectStreamingCells(
   for (const c of cells) {
     if (c.isHlod !== opts.hlod || c.state !== 'readable' || !c.packagePath) continue
     if (opts.skip?.has(c.packagePath) || NON_GEOMETRY_GRID.test(c.gridName)) continue
+    // A cell whose data layers all start off (Dawn, Night and Rain actors while the game is at noon, dry) is not loaded.
+    if (c.dataLayerActive === false) continue
     if (![...c.center, c.extent[0], c.extent[2]].every(Number.isFinite)) continue
     const dist = cellDistanceXZ(c, source)
     const range = (c.loadingRange && c.loadingRange > 0 ? c.loadingRange : DEFAULT_LOADING_RANGE) * scale
@@ -406,6 +434,8 @@ export class WorldSceneStreamer {
   private disposed = false
   private activeAbort: AbortController | null = null
   private overview: WorldOverview | null = null
+  /** Data layers of the map by lower-case short name: on or off at the start. Empty for a map without data layers. */
+  private layerOn: ReadonlyMap<string, boolean> = new Map()
   private streamedCellPaths = new Set<string>()
   private streamedSublevels = 0
   /** What the first pass will load (sublevels kept, cells picked): the progress counts against these, not the whole world. */
@@ -780,6 +810,7 @@ export class WorldSceneStreamer {
       const ov = await get<WorldOverview>('world/overview', { path: mapPath }, ac.signal)
       if (ac.signal.aborted || this.disposed) return
       this.overview = ov
+      this.layerOn = dataLayerStates(ov)
       // Pick the cells now, so the progress counts against the final number from the start (it used to expect the
       // cutscene's 16, then 160 after the sublevels: 49 % fell to 23 %).
       const focus = ov.cells.length > 0
@@ -910,9 +941,11 @@ export class WorldSceneStreamer {
     const ownOnly = ov.cells.length > 0 && subs.some((s) => own(s) === 0)
     const foreign = (await this.skipSublevels?.catch(() => null)) ?? new Set<string>()
     if (ac.signal.aborted || this.disposed) return
-    const skip = (s: { packagePath?: string | null }) => foreign.has(levelKey(s.packagePath!)) && !this.requiredLevels.has(levelKey(s.packagePath!))
+    // A level instance in data layers that all start off is kept back like another world's level: a cutscene can still ask for it.
+    const held = (s: PlacedSublevel) => foreign.has(levelKey(s.packagePath!)) || s.dataLayerActive === false
+    const skip = (s: PlacedSublevel) => held(s) && !this.requiredLevels.has(levelKey(s.packagePath!))
     this.skippedSubs = subs.filter(skip)
-    const required = (s: { packagePath?: string | null }) => foreign.has(levelKey(s.packagePath!)) && this.requiredLevels.has(levelKey(s.packagePath!))
+    const required = (s: PlacedSublevel) => held(s) && this.requiredLevels.has(levelKey(s.packagePath!))
     const wanted = subs.filter((s) => !skip(s) && (!ownOnly || own(s) === 0 || required(s)))
     // An open world's level instances are places inside it (building interiors): only those near the view load.
     const range = this.sublevelRange()
@@ -1081,7 +1114,7 @@ export class WorldSceneStreamer {
       const catalog = new Map<string, WorldMeshRef>()
       for (const m of pg.meshCatalog) catalog.set(m.meshId, m)
 
-      await this.instantiateNodes(mapPath, pg.containerName ?? '', pg.renderables, catalog, parentMatrix, isHlod, signal)
+      await this.instantiateNodes(mapPath, pg.containerName ?? '', pg.renderables, catalog, parentMatrix, isHlod, signal, pg.actorDataLayers)
       if (!pg.hasMore) break
       offset += pg.limit
     }
@@ -1095,8 +1128,12 @@ export class WorldSceneStreamer {
     parentMatrix: THREE.Matrix4,
     isHlod: boolean,
     signal: AbortSignal,
+    actorDataLayers?: Record<string, string[]> | null,
   ) {
-    const newNodes = nodes.filter((n) => !this.nodeObjects.has(`${sourceMapPath}::${n.id}`))
+    // Actors in data layers that start off (a Dawn or Rain actor inside a cell that also holds noon ones) are not drawn.
+    const layered = actorDataLayers && this.layerOn.size > 0
+    const newNodes = nodes.filter((n) => !this.nodeObjects.has(`${sourceMapPath}::${n.id}`) &&
+      (!layered || dataLayersOn(actorDataLayers[n.actorId], this.layerOn)))
     if (!newNodes.length) return
 
     // Batch-resolve any OverrideMaterials not yet in cache

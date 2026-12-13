@@ -9,6 +9,14 @@ export interface OccluderEntry {
 const WIDTH = 64
 const HEIGHT = 36
 
+/**
+ * Temporal hysteresis: an object is hidden only after it tested occluded in this many builds in a row (it was last
+ * seen this many builds ago), and shown again at once. A test that flips on the 64x36 grid as the camera moves
+ * (occluder set, cell edges, coarsest-LOD occluders) otherwise makes the object blink every other frame.
+ */
+const HIDE_AFTER = 3
+const SEEN_SIZE = 1 << 20
+
 const MIP_DIMS: readonly [number, number][] = [
   [WIDTH, HEIGHT],
   [WIDTH >> 1, HEIGHT >> 1],
@@ -29,6 +37,14 @@ export class OcclusionCuller {
   private readonly nearPt = new THREE.Vector3()
   private readonly dir = new THREE.Vector3()
   private clipBuf = new Float32Array(256 * 4)
+  /** Counts `build` calls; starts above `HIDE_AFTER` so objects never seen count as long hidden. */
+  private buildIndex = 16
+  /** Hash of (centre, radius) to the build in which the object last tested visible. Collisions only delay hiding. */
+  private seen: Uint32Array | null = null
+  /** The projection's depth terms, for turning a stored NDC depth back into metres; `perspective` false for others. */
+  private perspective = false
+  private p10 = 0
+  private p14 = 0
 
   occludersDrawn = 0
   occluderTris = 0
@@ -45,6 +61,10 @@ export class OcclusionCuller {
     this.occludersDrawn = 0
     this.occluderTris = 0
     this.coveredPixels = 0
+    this.buildIndex++
+    const proj = camera instanceof THREE.PerspectiveCamera ? camera.projectionMatrix.elements : null
+    this.perspective = proj !== null && proj[11] === -1
+    if (proj) { this.p10 = proj[10]; this.p14 = proj[14] }
     const l0 = this.levels[0]
     l0.fill(1.0)
 
@@ -198,8 +218,27 @@ export class OcclusionCuller {
     }
   }
 
+  /**
+   * Whether the sphere is hidden behind the occluders drawn by the last `build`. A sphere that tests occluded is
+   * reported hidden only once it has done so in `HIDE_AFTER` builds running; one that tests visible shows at once.
+   */
   isSphereOccluded(center: THREE.Vector3, radius: number, cameraPos: THREE.Vector3): boolean {
     if (this.occludersDrawn === 0) return false
+    const seen = (this.seen ??= new Uint32Array(SEEN_SIZE))
+    let h = Math.imul(Math.round(center.x * 100), 73856093) ^ Math.imul(Math.round(center.y * 100), 19349663)
+      ^ Math.imul(Math.round(center.z * 100), 83492791) ^ Math.imul(Math.round(radius * 100), 40503)
+    h ^= h >>> 15
+    h = Math.imul(h, 2246822519)
+    h ^= h >>> 13
+    const slot = h & (SEEN_SIZE - 1)
+    if (!this.testSphere(center, radius, cameraPos)) {
+      seen[slot] = this.buildIndex
+      return false
+    }
+    return this.buildIndex - seen[slot] >= HIDE_AFTER
+  }
+
+  private testSphere(center: THREE.Vector3, radius: number, cameraPos: THREE.Vector3): boolean {
     const dist = center.distanceTo(cameraPos)
     if (dist - radius <= 12) return false
 
@@ -256,6 +295,15 @@ export class OcclusionCuller {
         const z = buf[row + x]
         if (z > maxZ) maxZ = z
       }
+    }
+    if (this.perspective) {
+      // Compare in metres, so the margin does not depend on the camera's near plane: an NDC margin means 2.5 m at
+      // 50 m with near 0.02 but 0.1 m with near 0.5. depth = P14 / (ndc + P10), the far plane where nothing is drawn.
+      const denom = (maxZ * 2 - 1) + this.p10
+      if (!(denom < -1e-9)) return false
+      const farthest = this.p14 / denom
+      const wCentre = pe[3] * center.x + pe[7] * center.y + pe[11] * center.z + pe[15]
+      return Math.min(nw, wCentre - radius) > farthest + Math.max(0.5, 0.02 * farthest)
     }
     const bias = Math.max(2e-5, (1 - maxZ) * 0.02)
     return nearestZ > maxZ + bias

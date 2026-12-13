@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.7.22 (2026-12-13) — Material tracks, data layers, flicker, faster start
+
+_Grey material tracks that now play, the open world's data layers, flicker sources, and start-up and texture time._
+- **Material tracks play (`SequenceReader.cs`, `SequenceModel.cs`, `sequence.ts`, `material.ts`, `Timeline.tsx`)**: `ComponentMaterialTrack` parameter curves (`ScalarParameterInfosAndCurves` and the vector and colour lists) and `PrimitiveMaterialTrack` material swaps (`MaterialChannel` of `SoftPtr` keys) are read with the names checked in Cut020_H Shot034a, and an `ObjectPropertyTrack` mesh swap is read too. Checked on Cut020_H: 3 parameter tracks and 3 swap tracks no longer grey. The viewer drives tint and emissive parameters only; this cut's own parameters (`ClotheEffectChange`, `ArmEffectChange`, `ShieldMask`, `WeaponEffectChange`, ...) belong to custom shaders and are listed in `player.unappliedParams`. Still grey: `CustomPrimitiveDataTrack`, `MaterialParameterCollectionTrack`, Cascade `ParticleTrack`, `3DPathTrack`. `sequence-v28`.
+- **Data layers read (`WorldSceneReader.cs`, `world.ts`)**: `SP_OW_Main`'s 17 `DataLayerInstanceWithAsset` exports are read with their parents and initial state; active: `Sky_World_Noon`, `Sky_Light_Day`, `Weather_NoRain`, `TOD`, `ProjectionMask` (the game's default noon and no rain; only `ProjectionMask` is `Activated` in the data, the rest is the default rule). Not done: which layer each cell belongs to (0 cells marked off), so Dawn, Night and Rain actors still load. `world-overview-v3`.
+- **Flicker sources (`sequence.ts`, `occlusion.ts`, `mapLights.ts`)**: cutscene cameras use Unreal's 10 cm near plane (was 2 cm: depth steps of 27 cm at 300 m); an object is occlusion-culled only after 3 passes in a row; the sun's shadow box moves in whole texels; lights near the pool's cut-off stop swapping. The user's flicker was not reproduced, so whether it is gone is not shown.
+- **Geometry caches blend between frames (`geocache.ts`)** where two frames share a mesh (4 of 21 caches in Cut020_H).
+- **Start-up skips planning (`PipelineOrchestrator.cs`, `PipelineModels.cs`)** when game files, keys, extractor and scope match a run that had nothing left to do: the backend was ready in 12 s twice in a row. The per-file check (hundreds of thousands of files) still runs after any change or a verify.
+- **One DTEX per texture (`MediaService.cs`, `Textures.cs`)**: stored once at full size; smaller sizes are cut from it per request (`texture-v3`).
+- **Memory**: peak 4.9 GB for the app and WebView2 over Cut011_H and the office cut (5.9 GB before on Cut020_H, other scenes; not the same test). The managed heap stays at 2.3 GB after 30 s idle: it is live caches, not garbage.
+- **Office cut (0.7.21)**: checked on screen: the actors stand in the office at 2 s and 12 s. From 20 s the shots look out of the office and the background is black: in the game the open world is around it, which DEDUCER does not load with a level instance (roadmap L26).
+- **Not fixed, no data**: the Cut014 Shot019a eye: the cooked sequence and systems hold no attachment to a head.
+
 ## 0.7.21 (2026-12-13) — Cutscene sets and open-world loading
 
 _Which map and which parts of it a cutscene shows, where a level instance stands, and what the Timeline tells about it._
