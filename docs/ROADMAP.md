@@ -49,7 +49,8 @@ Each row says what is not done. A leftover that fits an existing version becomes
 | L18 | **World Partition data layers and time of day**: the game switches `SkyManagerDataAsset` presets by weather and time and turns data layers on (`Sky_World_Noon`, `Sky_Light_Day`, `Weather_NoRain`); DEDUCER uses the level's default preset and loads cells of every layer (Dawn, Noon, Night and Rain actors together). Read each cell's data layers, load only the active ones; find which preset a cutscene uses (none found in the sequence or the persistent level beyond the default) | Not started |
 | L19 | **Subtitles show the literal "None"** | Done in 0.7.20.1 (not checked on screen) |
 | L20 | **Other worlds' sublevels** | Skipped instead of hidden (0.7.20.1). Cut020_H still loads 4,323 records: its extra levels are the same world in the game's table; skipping them would need the story state at load time |
-| L21 | **Shader preparation after the map has loaded** takes about 60 s on Cut020_H (its own timers add up to 17 s) and Cut011_H still showed "Preparing shaders 50%" after about 4 minutes | Found 2026-12-13, not started |
+| L21 | **Shader preparation wait** | Done in 0.7.20.2 |
+| L24 | **Cut011_H looks blown out** at 0:06 (white character and set); check the shot's exposure and lights | Not started |
 | L22 | **`SP_OW_Main` cutscenes load 24 of 33 sublevels**: none is named after the map, so the "own sublevels only" rule does nothing (warning "9 of 33 not loaded") | Found 2026-12-13, not started |
 | L23 | **Cut020 (Chapter800) office follows the anchor** (user decision): the actors stand near (1107, 332, 234) m, the office map loads at 0,0,0; `MoveActor` has a 3DAttach track whose target the sequence API does not return | Not started: find the target and its pose |
 

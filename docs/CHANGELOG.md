@@ -20,6 +20,9 @@ _Every rendering and simulation system now participates in culling: Hi-Z occlusi
 - **Textures and subtitles (`textures.ts`, `Materials.cs`, `MediaService.cs`, `AudioService.cs`)**: a texture that cannot be sent as DTEX falls back to PNG; a failing one is remembered; two more default stand-in textures are not drawn; a line with no words shows no subtitle instead of "None". Not checked on screen.
 - **Verified**: Release and web build, `Deducer.Media.Tests` 60/60, `ConfigTests`+audio 24/24, `scripts/selftest/culling_regression.js` (new) on Cut020_H; memory peak 5.9 GB (app and WebView2).
 
+### 0.7.20.2 (2026-12-13)
+- **Shader preparation takes seconds, not minutes (`warmup.ts`)**: every one of the up to 65 moments handed the whole scene, hidden objects included, to `compileAsync` again; on an open-world map that walked thousands of meshes each time, and the counter stayed at 50% meanwhile. Each material and object shape is now handed over once per light set, and the counter moves through this step. Measured (Release selftest): the wait after the map had loaded went from about 60 s to 21 s on Cut020_H (same 224 programs) and from over 4 minutes to 14 s on Cut011_H; no playback frame over 52 ms in the 8 s played.
+
 ## 0.7.19 (2026-12-13) — Multi-build cache preservation (Beta 1.05 prep)
 
 _Keep per-build media caches and keys side-by-side when switching between CBT and Beta 1.05._
