@@ -55,6 +55,9 @@ Each row says what is not done. A leftover that fits an existing version becomes
 | L23 | **Cut020 office follows the anchor** | Done (0.7.21, checked on screen 0.7.22) |
 | L25 | **Start-up planning** | Skipped when nothing changed (0.7.22) |
 | L26 | **Open world around a placed level instance** (Chapter800 Cut020 from 20 s looks out of the office: black) | Not started |
+| L27 | **Skeletal meshes placed in maps** (NPCs, creatures, props with bones): the all-maps audit (`WorldAuditProbe.cs`, 2026-12-13) found 21,433 `SkeletalMeshComponent`s in 1,573 maps that the World page and the cutscene sets do not draw. Draw them in their reference pose (or the animation their actor names), with their materials | Not started |
+| L28 | **Child actors**: 2,635 `ChildActorComponent`s in 120 maps are not expanded; load the child actor class's components at the parent's transform | Not started |
+| L29 | **Mesh components under unlisted class names**: `PCGWaterISMComponent` (90), `PCGWaterSMComponent` (53), `SPInteriorProxyMeshComponent` (8), `PCGRoadSnapshotStaticMeshComponent` (3) carry a static mesh but are skipped (water, roads, interior proxies) | Not started |
 
 ## 0.8.x: later, after the user opens it
 
@@ -85,6 +88,13 @@ Each row says what is not done. A leftover that fits an existing version becomes
 - **WebGPU renderer migration** (replaces the EffectComposer pipeline and shader patches); only if WebView2 exposes it. The app stays on WebView2 (user, 2026-12-13); memory work is texture streaming and a shared store, not a new engine.
 - **GPU data interfaces not yet supported**: Landscape, CollisionQuery, SkeletalMesh, WindField, AsyncGpuTrace, Camera
   (they hold back `NS_FallingLeaves` x9, `NS_BurstLeavesArray` and `NS_FX_CrowFeathers_002` in Cut020_H).
+- **Story mode: play the story as in the game** (new category, asked by the user 2026-12-13): pick a chapter and act and
+  watch it in order: the cutscenes, and between them the dialogue scenes where characters talk (the story graph's
+  dialogue nodes with speaker, portrait or the characters standing in the set, voice and subtitles, player choices
+  shown as branches), with the level states, music and fades the story graph sets. Builds on the story graph and
+  dialogue data the Timeline already reads (`AudioService`, `story/levels`, Event tracks). Needs: the story order of
+  chapters/acts/sections, the dialogue node types and their staging (camera, who stands where), and a player that
+  chains cutscenes and dialogue.
 - **Golden-image CI**: fixed-frame baselines with a pixel-diff gate (the one idea worth taking from the Nemotron
   document; its monorepo/IR/WebGPU-only plan does not fit this codebase).
 
