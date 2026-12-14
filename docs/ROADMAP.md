@@ -8,7 +8,7 @@ end of 0.8; Genshin is line 0.10.
 
 ## 0.8: new rendering and data architecture (open)
 
-Versions are given in the order categories finish (numbers only go forward), so the "Plan" label is not the version number. Done so far: 0.8.1 texture memory budget (part of plan 0.8.8), 0.8.2 world audit / level index / river planes (part of plan 0.8.9), 0.8.3 foliage species (part of plan 0.8.2).
+Versions are given in the order categories finish (numbers only go forward), so the "Plan" label is not the version number. Done so far: 0.8.1 texture memory budget (part of plan 0.8.8), 0.8.2 world audit / level index / river planes (part of plan 0.8.9), 0.8.3 foliage species (part of plan 0.8.2), 0.8.4 golden-image check and WebGPU probe (plan 0.8.3; WebGPU adapter confirmed here).
 
 | Plan | Category | Delivers | Done when |
 |---|---|---|---|
@@ -44,6 +44,9 @@ fast interactive view; native Unreal is the exact final render and the reference
 | Q8 | Process memory: C# backend 2-2.9 GB, total not clearly lower after 0.8.1; ~40 PNG-fallback/array textures never resized; texture scan 8-14 ms | plan 0.8.8 | Open |
 | Q9 | Map content not drawn: SkeletalMeshComponent with mesh only in the blueprint (20,788), PCGExpandManagedSMComponent (~17.5k), PCGManagedISMComponent (no cooked instances), map NiagaraComponents (~11k), ChildActor/LevelInstance/DynamicMesh/billboards; river planes white (no water material) | plan 0.8.9 | Open |
 | Q10 | Shader warm-up starts again on a second time jump and hides the view | 0.8 fix | Open |
+| Q11 | Mind Palace `Sq_Abyss_ToBatte`: `api/sequence` answers 500 ("Cannot access child value on JValue"), no golden shot for it | plan 0.8.3 / 0.8 fix | Open |
+| Q12 | Airship Cut014_H at 0.4 of its length renders almost fully blurred blue (depth of field or camera?) | plan 0.8.6 | Open |
+| Q13 | Golden shots depend on load history (record all ten in one start); a full run takes 10-12 min and is not in CI | 0.8 fix | Open |
 
 ## 0.9: the story (after the user moves to 0.9)
 
