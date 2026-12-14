@@ -966,6 +966,9 @@ export async function buildParticleMaterial(
         }
 
         rgb *= vColor.rgb * uEmissiveMul;
+        // A particle alpha above 1 is the effect's brightness boost (a glow keyed 5): it lifts the colour and does not
+        // make the surface more than opaque.
+        rgb *= max(1.0, vColor.a);
         alpha *= vColor.a;
       } else {
         vec4 tex = uHasMap > 0.5 ? sampleCrossfade(uMap, vUv, vUvNext, vSubBlend) : vec4(1.0);
@@ -1011,6 +1014,9 @@ export async function buildParticleMaterial(
         alpha = 1.0;
       } else if (uIsOpaque > 0.5) {
         alpha = 1.0;
+      } else {
+        // Normal blending on a float target does not clamp the source alpha: above 1 it subtracts the scene behind (black).
+        alpha = min(alpha, 1.0);
       }
 
       gl_FragColor = vec4(rgb, alpha);
