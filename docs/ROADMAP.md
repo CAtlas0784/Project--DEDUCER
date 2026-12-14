@@ -1,11 +1,70 @@
-# Roadmap: what is done, what is left in 0.7.x, what waits for 0.8.x
+# Roadmap: 0.8 → 0.9 → 0.10 → 1.0
 
-Rewritten 2026-12-09 by Claude (Sonnet 5.5) at the user's request. Version numbering is in `AGENTS.md` (`0.N.M` = one
-category, `0.N.M.K` = a fix or small change inside it). **0.7.x** = fix or finish something DEDUCER already does,
-small enough to check with a test or a screenshot. **0.8.x** = new rendering or data architecture, or work too large to
-land as a fix. 0.8.x does not start until the user says so.
+Rewritten 2026-12-14 by Claude (Opus 5.5) when the user opened 0.8. Version numbering is in `AGENTS.md`
+(`0.N.M` = one category, `0.N.M.K` = a fix or small change inside the newest). Only the user moves to the next line
+(0.9, 0.10, 1.0). Decisions of 2026-12-14: 1.0 = Silver Palace looks like the game **and** plays its story, plus
+Genshin Impact at a basic level; effects first, then lighting and sky; WebGPU inside 0.8; native Unreal render at the
+end of 0.8; Genshin is line 0.10.
 
-## Done in 0.7.x (see `docs/CHANGELOG.md`)
+## 0.8: new rendering and data architecture (open)
+
+| Ver | Category | Delivers | Done when |
+|---|---|---|---|
+| 0.8.1 | Niagara data interfaces (CPU VM) | `NiagaraDataInterfaceSpline` (from the FXMap `SplineComponent`), Camera, SkeletalMesh, CollisionQuery (depth approx), WindField; where the game places Cut020_H Shot009a/Shot014 FX | Shot009a fluid ribbons have real length in front of the camera; leaves/feathers emitters run |
+| 0.8.2 | Grey tracks and legacy particles | `MaterialParameterCollectionTrack`, custom shader parameters (`ClotheEffectChange`, ...), `CustomPrimitiveDataTrack` incl. foliage float 5 species, Cascade `ParticleTrack` (reader + CPU sim) | No grey track in the 70-cut audit except "no data" ones |
+| 0.8.3 | Golden-image CI and WebGPU probe | Fixed-frame baselines (10-20 shots: Cut020_H, Cut011_H, airship, Mind Palace), pixel-diff gate in selftest; WebGPU adapter in WebView2 checked. Watch list: orange squares of Cut020_H (~0:40), carrier actors, Play latch, export frames | Baselines in `docs/proof/golden/`; WebGPU adapter confirmed or fallback decided |
+| 0.8.4 | WebGPU renderer foundation | `WebGPURenderer` behind a switch (WebGL default until parity); `material.ts` patches as TSL node materials; `dof.ts`, `grade.ts`, `film.ts` as TSL passes | Golden diff within threshold on WebGPU; both renderers selectable |
+| 0.8.5 | GPU particles and GPU-driven culling | GPU emitters (now DXIL-to-JS on the CPU) as compute shaders; Hi-Z and frustum culling on the GPU with indirect draws; WebGPU becomes default | Cut020_H fps same or better than WebGL; golden diff passes |
+| 0.8.6 | Lighting like the game | Warm key light, volumetric shafts, SSGI/GTAO, reflection and light probes, clustered lights, AmbientLight sublevel lights | Cut020 frames match the four game frames in `docs/proof/cut020-vs-game/` by eye |
+| 0.8.7 | Real sky | `SkyAtmosphere`, volumetric clouds, `BP_Sky` sphere and cloud cards, second fog, aerial perspective, run-time data layers and time of day | Open-world cuts and airship windows show a sky |
+| 0.8.8 | Memory and loading | Mip streaming by screen size, texture budget with eviction, KTX2/BC kept compressed, shared texture store, Web Workers for parsing, shader cache across launches | Peak memory under 5.9 GB on Cut020_H; start time measured |
+| 0.8.9 | World completeness | Level index of every map, cached per-scene audit, HLOD/impostors for far cells, full `SP_OW_Main` streaming, `PCGWaterISMComponent` rivers | Audit shows no unknown component class on any map |
+| 0.8.10 | Native Unreal: full scene | Whole cutscene map in UE 5.4 (sublevels, lights, fog, sky), Lumen on, "render in UE" from Timeline | A Cut020_H shot renders in UE with its set and lights |
+| 0.8.11 | Native Unreal: materials | Game materials rebuilt from cooked `MaterialInstance` parameters on master materials matched to the shader code; liquid silver, hair, skin | Side-by-side with the game frames |
+| 0.8.12 | Native Unreal: effects and animation | Niagara systems re-created from the data read in 0.8.1, cameras, DoF, post volumes, all Sequencer tracks | A whole cutscene renders to MP4 in UE |
+
+Native Unreal builds on what exists (ADR-001): `UnrealRendererBackend`, `ue54_scene_importer.py`,
+`unreal_poc/DeducerUe54Poc`, GLB + LevelSequence export, `engine/render-frame` / `engine/render-video`. WebGPU is the
+fast interactive view; native Unreal is the exact final render and the reference for the WebGPU look.
+
+## 0.9: the story (after the user moves to 0.9)
+
+| Ver | Category |
+|---|---|
+| 0.9.1 | Story graph: chapter/act/section order, node types, level states per node |
+| 0.9.2 | Story player: chains cutscenes with fades, music, level states |
+| 0.9.3 | Dialogue scenes: speaker, portrait or staged characters, voice and subtitles, camera |
+| 0.9.4 | Choices as branches, saved position |
+| 0.9.5 | Whole-game compare with the CBT2 clip; fixes are 0.9.5.K |
+
+## 0.10: Genshin Impact (after the user moves to 0.10)
+
+Groundwork exists in `src/Deducer.Core/Engine` (`GameProfileRegistry`, `IAssetAdapter`, `NormalizedSceneContracts`,
+`UnityAssetAdapter`, `UnityInstallationProbe`, `UnityRendererBackend`; all NotValidated). Genshin is a custom Unity
+(2017.4 base) with encrypted `.blk` containers.
+
+| Ver | Category |
+|---|---|
+| 0.10.1 | Engine-agnostic split: Silver Palace code behind `IAssetAdapter`/`IRendererBackend`, game picker in Setup, per-game cache and config; Silver Palace golden set still passes |
+| 0.10.2 | Genshin reading: install probe, `.blk` containers (format and keys from the user's own install, none guessed), asset index, Files/Tables pages |
+| 0.10.3 | Genshin models and textures: meshes, skinned characters, toon shader inputs, Models page |
+| 0.10.4 | Genshin toon look: ramp, outline, face SDF shadow in WebGPU; then a native Unity URP backend |
+| 0.10.5 | Genshin cutscenes and world: timeline/animation clips, scenes, world blocks; story player of 0.9 reused |
+
+## 1.0: release
+
+Every Silver Palace chapter plays in story mode start to end; golden set passes; no crash in a full-story run; memory
+and fps budgets met; native Unreal renders a cutscene; Genshin models, textures, toon look and cutscenes work; install
+and README; known gaps listed. Beta 1.05 and Prod builds as far as the keys allow.
+
+## 0.7 (closed, tag `v0.7.24.3`, 2026-12-14)
+
+Full history: `docs/CHANGELOG.md`. Open items moved into 0.8: Cut020_H Shot009a/Shot014 FX (0.8.1), grey tracks and
+Cascade (0.8.2), orange squares, carrier actors, Play latch, export check (0.8.3 watch list), lighting and sky vs the
+game (0.8.6, 0.8.7), shared texture store (0.8.8), rivers and night lights (0.8.9, 0.8.7). Not solvable from the data:
+Cut014 eye (no attachment), Beta 1.05 keys (1 of 368 on the key page).
+
+### Done in 0.7.x
 
 | Version | Category | Main results |
 |---|---|---|
@@ -23,43 +82,7 @@ land as a fix. 0.8.x does not start until the user says so.
 | 0.7.19 | Multi-build cache preservation | `DiskCache` keeps sibling game-stamp caches side-by-side (`CBT` + `Beta 1.05`) under 3 GB trim |
 | 0.7.20 | Full multi-stage culling pipeline | Software Hi-Z occlusion, per-instance culling + LOD, shadow/light culling, VFX/DoF/character/geocache culling, animation LOD (L5) |
 
-## 0.7.x leftovers ("เก็บตก"): finish these before opening 0.8
-
-Each row says what is not done. A leftover that fits an existing version becomes its `0.7.N.K`; a new category gets the next `0.7.N`.
-
-| # | Work | State |
-|---|---|---|
-| L1 | **Compare with the game.** Fog and dust, reflections, pearl and crystal, geometry caches, GPU emitters were checked only against earlier builds. The user's four game frames and an app sweep are in `docs/proof/cut020-vs-game/`: the game has gold light with volumetric shafts, sparks and brighter fires where the app is cool and dark. Needs matching times in the CBT2 clip (download needs the user's OK) | Not done |
-| L2 | **Liquid silver.** Left: the tracks the viewer still ignores (Niagara vector parameter 1, custom primitive data 11, bool 76, byte 34, material parameter collection 4, component and primitive material 6), what the liquid looks like across cuts against the game, liquid-to-weapon at Cut020_H 0:11-0:45 | Partly (NaN fix, parameter tracks) |
-| L3 | **Open world.** Done: sublevel order and parallelism. Left: stream by distance and size to the camera, the 4-package scene cache (6 cells at once, no single-flight), disk cache for `world/overview` and `world/scene`, components skipped by a class whitelist, ISMs with no instances drawn as one mesh, instance cap 20,000, `SP_OW_Main` shows 40 of 17,418 cells after 2 minutes, and **an audit probe over every map** (skipped component classes, unresolved parents, sublevels listed against `c_dungeonsublevelsdata`) so maps are not checked one by one | Partly |
-| L4 | **Textures.** | Done (0.7.20.1, 0.7.22). Shared texture store is 0.8 (quality choice) |
-| L5 | **Culling leftovers.** | Done in 0.7.20 (`DofPass` empty-VFX skip, `MapEffects` & sequence VFX frustum culling, shadow-caster & light culling, `Character` frustum culling + animation LOD, `GeometryCacheMesh` frustum culling, plus software Hi-Z occlusion and per-instance culling/LOD) |
-| L6 | **Resolver panel** | Reason, remembered manual choice and grouped missing actors in 0.7.21 (not checked on screen) |
-| L7 | **Airship exterior** | Sky cube as background in 0.7.21; streaming `OB_Assets_Outside` is already in the story levels |
-| L8 | **Cut014 eye** | No data: no attachment in the cooked files (0.7.22) |
-| L9 | **Mind Palace white materials** (`M_Scene_MindGhost` / `MI_RMFMP_CombineTex*` fixed in `0.7.13` via `Diffuse BaseColorA/B`, `BaseColorA/B`, `ColorFresnel` rim, `mindGhost` profile; tested across 32+ assets) | Fixed (visual check pending) |
-| L10 | **Other users of the `T_Dump` placeholder**, and "what other placeholder textures does the game keep" | Not started |
-| L11 | **Memory.** | Measured 2026-12-13: peak 5.9 GB (app and WebView2, Cut020_H). Nothing older to compare |
-| L12 | **Release build.** | Rebuilt 2026-12-13 (0.7.20.1) |
-| L13 | **Tags.** `v0.7.17.4` and `v0.7.17.5` exist; later versions have none. Only when the user asks | Waiting |
-| L14 | **Audit of 20 sampled cutscenes** (417 sequences, 31 s; rerun with `Deducer.exe --selftest <dir> --script scripts/selftest/audit_sequences.js`, raise `N` for more cuts). Results of 2026-12-09: *harmless*: the bool and byte tracks (`bConstrainAspectRatio`, `bOverrideAspectRatioAxisConstraint`, `AspectRatioAxisConstraint`, 88 of 183 and 88 of 88 in 12 cuts are camera aspect settings, the viewer uses its own), `SPLevelPrestreamingTrack` (13 cuts). *Real gaps*: `ComponentMaterialTrack` and `PrimitiveMaterialTrack` (material swaps over time: 7 and 5 cuts, 60 and 41 tracks), `MovieSceneParticleTrack` (legacy Cascade particles, 5 cuts), `MovieSceneLevelVisibilityTrack` (14 cuts, check it against the story-level states), 349 actor bindings with a missing file in 14 cuts and 931 actor bindings with no model and no parent in all 20 (probably placed level actors; not checked). The script's environment status column read the wrong field (`env.?`) | Found, not fixed |
-| L17 | **Grey timeline tracks** | Material curves and swaps, mesh swap play (0.7.22). Left: `CustomPrimitiveDataTrack`, `MaterialParameterCollectionTrack`, custom shader parameters (need the shaders), Cascade `ParticleTrack`, `3DPathTrack` |
-| L15 | **Lighting of open-world cutscenes** | Done in 0.7.16 (default preset only; switching by weather/time and data layers is L18) |
-| L16 | **Play waits for the environment** | Done in 0.7.15 |
-| L18 | **Data layers and time of day** | Done for cells (0.7.23); the 24 night light actors in the persistent level and run-time layer switching are 0.8 |
-| L19 | **Subtitles show the literal "None"** | Done in 0.7.20.1 (not checked on screen) |
-| L20 | **Other worlds' sublevels** | Skipped instead of hidden (0.7.20.1). Cut020_H still loads 4,323 records: its extra levels are the same world in the game's table; skipping them would need the story state at load time |
-| L21 | **Shader preparation wait** | Done in 0.7.20.2 |
-| L24 | **Cut011_H blown out** | Not seen on 2026-12-13 (normal exposure at 6 s) |
-| L22 | **`SP_OW_Main` sublevels** | Done in 0.7.21 (by distance) |
-| L23 | **Cut020 office follows the anchor** | Done (0.7.21, checked on screen 0.7.22) |
-| L25 | **Start-up planning** | Skipped when nothing changed (0.7.22) |
-| L26 | **World around a placed level instance** | Done (0.7.23, checked on screen) |
-| L27 | **Skeletal meshes placed in maps** | Done (0.7.23), not checked on screen |
-| L28 | **Child actors** | Checked: the four groups examined are light blueprints, no mesh is lost (0.7.23) |
-| L29 | **Mesh components under unlisted class names** | Done (0.7.23); `PCGWaterISMComponent` instances are not read, so the rivers are missing (0.8) |
-
-## 0.7.x closing ledger (2026-12-13): every leftover as done, no data, needs the user, or needs a new renderer (0.8)
+### 0.7 closing ledger (2026-12-13): every leftover as done, no data, needs the user, or needs a new renderer (0.8)
 
 | State | Rows |
 |---|---|
@@ -70,56 +93,3 @@ Each row says what is not done. A leftover that fits an existing version becomes
 | **Needs the user** | L1 compare with the game (download of the clip), L13 tags (only when asked), shared texture store (quality choice), Beta 1.05 / Prod keys |
 | **Needs a new renderer or shaders (0.8)** | custom shader parameters of tracks (`ClotheEffectChange`, ...), `MaterialParameterCollectionTrack`, Cascade `ParticleTrack`, GPU data interfaces (leaves, feathers), lighting like Lumen, a real sky |
 | **Replaced** | L14 by L17; L2 by 0.7.17.10 (vector/bool tracks), 0.7.22 (geometry cache blending) and the grey-track work |
-
-## 0.8 start list (the user opens 0.8; nothing of it is started)
-
-1. Story mode (chapter, act, dialogue scenes and cutscenes in order, with choices).
-2. Texture streaming by screen size, a shared texture store, a texture budget, compressed formats kept compressed (the memory work; the app stays on WebView2).
-3. Lighting: screen-space GI/AO, light probes, volumetric shafts, a real sky.
-4. Per-parameter shader mapping for the tracks that stayed grey; Cascade or a replacement for `ParticleTrack`; material parameter collections.
-5. GPU data interfaces for `NS_FallingLeaves`, `NS_BurstLeavesArray`, `NS_FX_CrowFeathers_002`, and the Niagara **spline** data interface (`NiagaraDataInterfaceSpline`, none of the viewer's VM code handles it: the fluid ribbons of Cut020_H Shot009a/Shot014 come out as 64-vertex stubs of 0.1 m, so even at the right place they show nothing).
-6. Level index of every map and a cached per-scene audit; golden-image CI; Web Workers for parsing.
-
-## 0.8.x: later, after the user opens it
-
-### 0.8 lines of work (new category per 0.8.N)
-
-- **Lighting like a real engine**: screen-space GI/AO (GTAO, SSGI), baked light-probe volumes from the level,
-  reflection probes, then a Lumen-like path (radiance cascades or WebGPU/TSL); volumetric light shafts and the warm key
-  light seen in the game frames; an offline path-traced reference to judge looks.
-- **A real sky**: `SkyAtmosphere`, volumetric clouds, the `BP_Sky` sphere material and cloud cards, second fog and
-  aerial perspective, so interiors have a believable outside.
-- **Level index of every map** (streaming lists, bounds, WP flag), a cached per-scene audit table, and resolving a scene
-  from the level its bindings live in rather than by name.
-- **Performance the way game engines do it** (the techniques AAA games use):
-  - *Visibility*: hierarchical-Z or software occlusion culling, portals or cells for interiors (the airship rooms),
-    per-cluster frustum culling for instanced meshes, GPU-driven culling and indirect draws (needs WebGPU).
-  - *Level of detail*: HLOD proxies per cell, impostors and billboards for far foliage and props, LOD for instanced
-    meshes, animation LOD (update skinned characters at a lower rate with distance), mesh LOD streaming.
-  - *Texture streaming*: mip streaming by screen size, a texture memory budget with eviction, compressed GPU formats
-    (BC/KTX2) kept compressed, a shared texture store.
-  - *Effects scalability*: per-effect budgets by distance and screen size (like Niagara scalability), fewer emitters or
-    particles far away, GPU simulation for the heavy ones once WebGPU is there.
-  - *Shadows*: cascaded shadow maps with caster culling, cached static shadows, distance-faded contact shadows.
-  - *Lights*: clustered or tiled light culling instead of per-object light lists.
-  - *Frame pacing*: dynamic resolution, temporal upsampling (TAA or an FSR-like pass), frame-time budgets per system.
-  - *Loading*: a shader and pipeline cache across launches, asset prefetch by shot order, Web Workers (or a job system)
-    for JSON, container and mesh parsing, memory pools to avoid garbage-collector stalls, streaming priority by camera
-    distance and size.
-- **WebGPU renderer migration** (replaces the EffectComposer pipeline and shader patches); only if WebView2 exposes it. The app stays on WebView2 (user, 2026-12-13); memory work is texture streaming and a shared store, not a new engine.
-- **GPU data interfaces not yet supported**: Landscape, CollisionQuery, SkeletalMesh, WindField, AsyncGpuTrace, Camera
-  (they hold back `NS_FallingLeaves` x9, `NS_BurstLeavesArray` and `NS_FX_CrowFeathers_002` in Cut020_H).
-- **Story mode: play the story as in the game** (new category, asked by the user 2026-12-13): pick a chapter and act and
-  watch it in order: the cutscenes, and between them the dialogue scenes where characters talk (the story graph's
-  dialogue nodes with speaker, portrait or the characters standing in the set, voice and subtitles, player choices
-  shown as branches), with the level states, music and fades the story graph sets. Builds on the story graph and
-  dialogue data the Timeline already reads (`AudioService`, `story/levels`, Event tracks). Needs: the story order of
-  chapters/acts/sections, the dialogue node types and their staging (camera, who stands where), and a player that
-  chains cutscenes and dialogue.
-- **Golden-image CI**: fixed-frame baselines with a pixel-diff gate (the one idea worth taking from the Nemotron
-  document; its monorepo/IR/WebGPU-only plan does not fit this codebase).
-
-### 0.8.N.K (bug fixes and small changes inside a 0.8 version)
-
-Empty until 0.8 opens. Anything small that turns up while a 0.8.N category is being built goes here as `0.8.N.K`, not
-into the category's own entry.

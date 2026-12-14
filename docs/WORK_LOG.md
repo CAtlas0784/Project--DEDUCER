@@ -20,6 +20,16 @@
 - [x] **หมวด 4 — Mind Palace White Materials** (`MI_Scene_MindGhost*`, `MI_RMFMP_CombineTex*`): แก้ไขแล้ว (`Materials.cs`, `MediaService.cs`, `0.7.13`; รอเช็กภาพเทียบในเกม)
 - [x] **หมวด 5 — Test failures + regression + push** *(Claude 2026-12-09)*: `Phase10UnrealReadinessTests` และ `MultiEngineAndPocTests` แก้แล้ว (`b67d69a`), resolver test ผ่านแล้ว (`ff83a07`), เทสต์ 73 ตัวผ่าน, push แล้ว
 
+## 2026-12-14 — Claude (Opus 5.5), 0.7 closed, 0.8 opened, roadmap to 1.0
+
+- **Asked by**: user ("push, close 0.7, tag the last 0.7.m.k", then "start 0.8, plan to 1.0", add native render and Genshin).
+- **State**: done. Branch pushed, tag `v0.7.24.3` annotated and pushed. `docs/ROADMAP.md` rewritten (0.8.1-0.8.12,
+  0.9 story, 0.10 Genshin, 1.0 criteria), `AGENTS.md` version rule now 0.8.x, ADR-001 status note. No code changed.
+- **Decisions (user)**: 1.0 = game-like look + story + Genshin basic; effects first, then lighting/sky; WebGPU in 0.8;
+  native Unreal at the end of 0.8; Genshin is line 0.10. Plan with Opus; switch to Sonnet before implementing, and
+  tell the user before real work starts.
+- **Next**: 0.8.1 Niagara data interfaces (probe the spline DI data in the Cut020_H FXMap first).
+
 ## 2026-12-14 — Claude (Sonnet 5.5), bug list after 0.7.24
 - **Asked by**: user (fluid at Cut020_H 0:19, jerky figure, light beam at 0:50, orange squares, foliage colours, keys, missing bed, reactor core).
 - **State**: partly done. Committed but not seen on screen: key page source, foliage LUT decode, carrier actors, story-level latch. Not fixed: Shot009a fluid position (cause found), orange squares (not reproduced at Cut020_H 0:40 on this machine), jerky figure (not checked), bed, reactor core.

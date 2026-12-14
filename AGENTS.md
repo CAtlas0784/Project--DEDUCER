@@ -10,10 +10,11 @@ How the numbers work (decided with the user on 2026-12-09):
 | `0.N.M.K` (fourth digit) | A **bug fix or small change inside** version `0.N.M`: no new category, nothing the user needs to learn. | `0.7.9.1` a light that was off by one frame |
 | `0.N` (second digit) | A **line** of work. `0.7` finishes and fixes what DEDUCER already does; `0.8` is new rendering or data architecture. Only the user moves to the next line. | `0.8` |
 
-- Work is sorted into 0.7.x and 0.8.x in `docs/ROADMAP.md`. Do the 0.7.x list (including "Leftovers") first; 0.8.x work starts only when the user says so.
-- DEDUCER stays on **0.7.x** until the user says otherwise. The next category version is the highest `## 0.7.N`
-  heading in `docs/CHANGELOG.md` plus one; a small fix is a `0.7.N.K` of the newest version only (K counts from 1; see "Numbers only go forward").
-  Do not move to 0.8, 1.0 or any other line on your own.
+- 0.7 is closed (tag `v0.7.24.3`). The user opened **0.8** on 2026-12-14. The lines 0.8, 0.9 (story), 0.10 (Genshin)
+  and 1.0 are planned in `docs/ROADMAP.md`; work them in the order listed there.
+- DEDUCER stays on **0.8.x** until the user says otherwise. The next category version is the highest `## 0.8.N`
+  heading in `docs/CHANGELOG.md` plus one (the first is `0.8.1`); a small fix is a `0.8.N.K` of the newest version only
+  (K counts from 1; see "Numbers only go forward"). Do not move to 0.9, 0.10, 1.0 or any other line on your own.
 - Do not pile everything into the newest heading: one heading, one category. (The old 0.7.8 was split into
   0.7.8-0.7.11 on 2026-12-09 for this reason.) New work (a new category) opens the next version; it never goes back into an older heading.
 - **Numbers only go forward** (user rule 2026-12-10). Never renumber or relabel a version that is already written,
