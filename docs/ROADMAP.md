@@ -45,7 +45,7 @@ fast interactive view; native Unreal is the exact final render and the reference
 | Q9 | Map content not drawn: SkeletalMeshComponent with mesh only in the blueprint (20,788), PCGExpandManagedSMComponent (~17.5k), PCGManagedISMComponent (no cooked instances), map NiagaraComponents (~11k), ChildActor/LevelInstance/DynamicMesh/billboards; river planes white (no water material) | plan 0.8.9 | Open |
 | Q10 | Shader warm-up starts again on a second time jump and hides the view | 0.8 fix | Open |
 | Q11 | Mind Palace `Sq_Abyss_ToBatte`: `api/sequence` answers 500 ("Cannot access child value on JValue"), no golden shot for it | plan 0.8.3 / 0.8 fix | Open |
-| Q12 | Airship Cut014_H at 0.4 of its length renders almost fully blurred blue (depth of field or camera?) | plan 0.8.6 | Open |
+| Q12 | Airship Cut014_H at 0.4 of its length renders almost fully blurred blue | The blur is expected (user, 2026-12-15): the game draws the eye effect over it. Same shot as Q1; the golden baseline `airship_cut014h` must be re-recorded when Q1 is fixed. Game reference frame: scratchpad `ref/eye_game_frame.webp` (glowing white-blue sphere, dark centre, radial streaks) | Not a bug by itself |
 | Q13 | Golden shots depend on load history (record all ten in one start); a full run takes 10-12 min and is not in CI | 0.8 fix | Open |
 
 ## 0.9: the story (after the user moves to 0.9)
