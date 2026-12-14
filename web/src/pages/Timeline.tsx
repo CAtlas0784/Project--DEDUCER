@@ -177,6 +177,11 @@ export default function Timeline({ params }: PageProps) {
   /** Shader warm-up before playing; null when done or not started. */
   const [warming, setWarming] = useState<WarmUpProgress | null>(null)
   const warmingRef = useRef(false)
+  /** Every warm-up that started, with the key that started it (selftest diagnostics). */
+  const warmRunsRef = useRef<string[]>([])
+  /** The key of the last warm-up that ran to the end, and a counter that tells a run whether a newer one replaced it. */
+  const warmedKeyRef = useRef('')
+  const warmRunId = useRef(0)
   /** Play was pressed while the map was still streaming or shaders warming; starts once both are done (L16). */
   const [pendingPlay, setPendingPlay] = useState(false)
   /** The sequence's screen fade (Fade track), drawn over the view. */
@@ -256,6 +261,9 @@ export default function Timeline({ params }: PageProps) {
   // Resolve real Game Environment metadata for the selected sequence
   useEffect(() => {
     setEnvInfo(null)
+    // The previous cutscene's lights are not this one's: with the same map the lights effect does not re-run until the
+    // map's first pass is done, and a warm-up started on the stale flag was aborted when it did.
+    setLightsReady(false)
     setManualMapPath('')
     setEnvStats(null)
     setParentStats(null)
@@ -459,11 +467,17 @@ export default function Timeline({ params }: PageProps) {
   // Shader warm-up: once the sequence, the map and its lights are in, visit every shot off screen.
   // Wait for the final light set: a program compiled under other lights is a different program.
   // Also wait for the scene's environment info, which may turn the map on (showEnv) a moment after opening.
-  const warmReady = !!player && !!envInfo && (!showEnv || !effectiveEnvMap || (envReady && lightsReady && parentReady))
+  // Both must belong to this cutscene: for a render after a path change they are still the previous cutscene's, and a
+  // warm-up started on that mix is aborted a moment later by the real one.
+  const warmReady = !!player && player.root?.sequence.path === path && !!envInfo && (!envInfo.sequencePath || envInfo.sequencePath === path) && (!showEnv || !effectiveEnvMap || (envReady && lightsReady && parentReady))
   const warmKey = warmReady ? `${path}|${showEnv ? effectiveEnvMap : ''}|${mapLit}|${shadows}` : ''
   useEffect(() => {
     const v = viewport.current
     if (!warmKey || !player || !v || !applyTimeRef.current) return
+    // Already prepared under exactly this key: a flicker of the readiness flags (the key goes '' and back) is not new
+    // materials to compile, so a later seek or reload of a light must not hide the viewport again.
+    if (warmedKeyRef.current === warmKey) return
+    const run = ++warmRunId.current
     const c = clockRef.current
     const root = player.root
     if (!root) return
@@ -471,6 +485,7 @@ export default function Timeline({ params }: PageProps) {
     const resume = c.time, wasPlaying = c.playing
     c.playing = false
     warmingRef.current = true
+    warmRunsRef.current.push(warmKey)
     setWarming({ done: 0, total: 1 })
     const sections = [...root.shots.map((s) => s.section), ...root.cuts]
     const times = warmUpTimes(sections, root.sequence.start, root.sequence.end)
@@ -492,12 +507,15 @@ export default function Timeline({ params }: PageProps) {
     }, (camera) => v.sceneTarget(camera), () => v.renderNow(), setWarming, abort.signal)
       .catch(() => {})
       .finally(() => {
+        // An aborted run ends later than its successor starts: only the latest run gives the viewport back.
+        if (run !== warmRunId.current) return
         player.cullingEnabled = true
         canvas.style.visibility = ''
         v.suspended = false
         warmingRef.current = false
         setWarming(null)
         if (abort.signal.aborted) return
+        warmedKeyRef.current = warmKey
         c.time = resume
         c.playing = wasPlaying
         evalDirty.current = true
@@ -553,6 +571,7 @@ export default function Timeline({ params }: PageProps) {
     c.playing = false
     history.current = { past: [], future: [] }
     setLock('none')
+    warmedKeyRef.current = '' // a new player has none of the shaders and textures the last one prepared
     setPlayer(null)
     setState({ progress: [0, 1] })
     void (async () => {
@@ -720,7 +739,7 @@ export default function Timeline({ params }: PageProps) {
         }
         setState({})
         setPlayer(p)
-        window.deducer = { player: p, viewport: v, clock: c, audio: audio.current, apply: applyTime, record, get world() { return envStreamerRef.current }, get parentWorld() { return parentStreamerRef.current },get lights() { return mapLightsRef.current }, get warming() { return warmingRef.current }, get mapEffectStats() { return mapEffectsRef.current?.stats() }, get mapEffects() { return mapEffectsRef.current }, warmUpStats, textureMemory }
+        window.deducer = { player: p, viewport: v, clock: c, audio: audio.current, apply: applyTime, record, get world() { return envStreamerRef.current }, get parentWorld() { return parentStreamerRef.current },get lights() { return mapLightsRef.current }, get warming() { return warmingRef.current }, get warmRuns() { return warmRunsRef.current }, get mapEffectStats() { return mapEffectsRef.current?.stats() }, get mapEffects() { return mapEffectsRef.current }, warmUpStats, textureMemory }
       } catch (error) {
         if (!abort.signal.aborted) setState({ error: errorText(error) })
       }

@@ -761,8 +761,9 @@ public sealed class SequenceReader(ISequenceSource source)
                     for (var i = 0; i < Math.Min(callTimes.Length, callValues.Length); i++)
                     {
                         var ptrs = callValues[i]["Ptrs"];
-                        var bound = Text(ptrs?["BoundObjectProperty"]) ?? Text(ptrs?["BoundObjectProperty"]?["Path"]?.FirstOrDefault());
-                        var name = Text(ptrs?["Function"]?["ObjectName"]);
+                        // A pointer, its function or its property may be a bare value (a null or a name) instead of an object: reading a child of it threw.
+                        var bound = Text(ptrs?["BoundObjectProperty"]) ?? Text((ptrs?["BoundObjectProperty"] as JObject)?["Path"]?.FirstOrDefault());
+                        var name = Text((ptrs?["Function"] as JObject)?["ObjectName"]);
                         var entry = name?.Split(':').LastOrDefault()?.TrimEnd((char)39);
                         var package = Reference(ptrs?["Function"]) is { } fn ? source.FilePath(fn.Package) : null;
                         var calls = package != null && entry != null ? source.DirectorCalls(package, entry) : null;
