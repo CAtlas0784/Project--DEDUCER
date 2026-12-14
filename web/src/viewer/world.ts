@@ -159,6 +159,9 @@ export function cellDistanceXZ(cell: WorldStreamingCellInfo, p: THREE.Vector3): 
   return Math.hypot(dx, dz)
 }
 
+/** Debug switch for checking what the loading rules leave out: `window.deducerLoadEverything = true` before a map opens. */
+const loadEverything = () => (window as unknown as { deducerLoadEverything?: boolean }).deducerLoadEverything === true
+
 type PlacedSublevel = WorldOverview['streamingLevels'][number] & { boundsMin?: number[] | null; boundsMax?: number[] | null }
 
 /**
@@ -293,7 +296,7 @@ export function selectStreamingCells(
     if (c.isHlod !== opts.hlod || c.state !== 'readable' || !c.packagePath) continue
     if (opts.skip?.has(c.packagePath) || NON_GEOMETRY_GRID.test(c.gridName)) continue
     // A cell whose data layers all start off (Dawn, Night and Rain actors while the game is at noon, dry) is not loaded.
-    if (c.dataLayerActive === false) continue
+    if (c.dataLayerActive === false && !loadEverything()) continue
     if (![...c.center, c.extent[0], c.extent[2]].every(Number.isFinite)) continue
     const dist = cellDistanceXZ(c, source)
     const range = (c.loadingRange && c.loadingRange > 0 ? c.loadingRange : DEFAULT_LOADING_RANGE) * scale
@@ -942,14 +945,14 @@ export class WorldSceneStreamer {
     const foreign = (await this.skipSublevels?.catch(() => null)) ?? new Set<string>()
     if (ac.signal.aborted || this.disposed) return
     // A level instance in data layers that all start off is kept back like another world's level: a cutscene can still ask for it.
-    const held = (s: PlacedSublevel) => foreign.has(levelKey(s.packagePath!)) || s.dataLayerActive === false
+    const held = (s: PlacedSublevel) => !loadEverything() && (foreign.has(levelKey(s.packagePath!)) || s.dataLayerActive === false)
     const skip = (s: PlacedSublevel) => held(s) && !this.requiredLevels.has(levelKey(s.packagePath!))
     this.skippedSubs = subs.filter(skip)
     const required = (s: PlacedSublevel) => held(s) && this.requiredLevels.has(levelKey(s.packagePath!))
     const wanted = subs.filter((s) => !skip(s) && (!ownOnly || own(s) === 0 || required(s)))
     // An open world's level instances are places inside it (building interiors): only those near the view load.
     const range = this.sublevelRange()
-    const far = (s: PlacedSublevel) => !!focus && !this.requiredLevels.has(levelKey(s.packagePath!)) && sublevelDistanceXZ(s, focus) > range
+    const far = (s: PlacedSublevel) => !loadEverything() && !!focus && !this.requiredLevels.has(levelKey(s.packagePath!)) && sublevelDistanceXZ(s, focus) > range
     this.farSubs = wanted.filter(far)
     const ordered = wanted.filter((s) => !far(s)).map((s, i) => ({ s, i })).sort((a, b) => own(a.s) - own(b.s) || a.i - b.i).map((x) => x.s).slice(0, maxSublevels)
     this.plannedSublevels = ordered.length

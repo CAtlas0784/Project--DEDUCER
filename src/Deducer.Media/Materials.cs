@@ -25,6 +25,10 @@ public sealed class MaterialParameters
     public List<string> ParentNames { get; } = [];
     /// <summary>Base material's DynamicParameter channel names (X,Y,Z,W per parameter index), as authored.</summary>
     public string[] DynamicParameterNames { get; set; } = [];
+    /// <summary>Static switch parameters of the instances, nearest first (e.g. UseLut).</summary>
+    public Dictionary<string, bool> Switches { get; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Object paths of the textures the base material references (parameters or not), e.g. the foliage LUT.</summary>
+    public List<string> ReferencedTextures { get; } = [];
 }
 
 /// <summary>Name rules that turn a game material into a plain PBR description.</summary>
@@ -270,6 +274,31 @@ public static class MaterialRules
             ];
         }
 
+        // Foliage "Lut" (M_Foliage with the static switch UseLut, see FoliageLutParams): the DA atlas holds lookup values,
+        // not colours. Impostors (M_Impostor_Foliage) pack their atlas differently and are left alone.
+        FoliageLutParams? foliageLut = null;
+        if (p.Switches.TryGetValue("UseLut", out var useLut) && useLut && HasParent("M_Foliage") && baseColor != null && layout == "nr" && orm == normal && Suffix(normal!) == "nr")
+        {
+            var lutObject = p.ReferencedTextures.FirstOrDefault(t => t.Contains("ColorLUT", StringComparison.OrdinalIgnoreCase))
+                            ?? "/Game/ArtRes/Common/Textures/LUT/T_Foliage_ColorLUT2D.T_Foliage_ColorLUT2D";
+            if (file(lutObject) is { } lutFile)
+            {
+                // CPDSpecies packs the first row (integer part) and the rows per slot (first decimal digit, 0 = blocks of 4).
+                var species = ScalarOf(p, ["cpdspecies"], 0f);
+                var first = MathF.Floor(species);
+                var digit = (int)MathF.Round((species - first) * 10f);
+                var rowStart = first * (digit == 0 ? 4f : 1f);
+                var rowsPerSlot = digit == 0 ? 4f : digit;
+                // The material's own value is the default of a value each placement sets; 0 is the magenta (unused) rows of the LUT.
+                // 100 = a fresh plain green ramp (rows 100-103; the first block, 64-67, is dark olive).
+                var placeholder = first < 1f;
+                if (placeholder) (rowStart, rowsPerSlot) = (100f, 4f);
+                foliageLut = new FoliageLutParams(lutFile, Math.Max(1f, ScalarOf(p, ["lutnum"], 1f)), rowStart, rowsPerSlot, placeholder);
+                // The LUT permutation reads no base colour tint.
+                color = [1f, 1f, 1f, 1f];
+            }
+        }
+
         var shaderProfile = blend == "modulate" || HasParent("MIT_Eye_FakeShadow") ? "eyeModulate"
             : HasParent("MIT_EyeTrans") || HasParent("M_IrisRing") ? "eyeAdditive"
             : HasParent("MIT_EyeLenses") || HasParent("M_EyeMatcap") ? "eyeCornea"
@@ -279,6 +308,7 @@ public static class MaterialRules
             : isFire ? "emissiveFire"
             : isFrontHair ? "frontHair"
             : isHair ? "hair"
+            : foliageLut != null ? "foliageLut"
             : isFxAsh ? "fxAsh"
             : isMindGhost && baseColor == null ? "mindGhost"
             : HasParent("MIT_Pantyhose") || HasParent("M_Pantyhose") ? "characterPantyhose"
@@ -295,6 +325,8 @@ public static class MaterialRules
         float panU = ScalarOf(p, ["speedu", "pannerx", "uscrollspeed"], 0f);
         float panV = ScalarOf(p, ["speedv", "pannery", "vscrollspeed"], 0f);
         var warnings = new List<string>();
+        if (foliageLut is { PlaceholderSpecies: true })
+            warnings.Add("Foliage LUT: the species row comes from each placement's custom primitive data (not read by the viewer yet); a placeholder green ramp (rows 100-103) is drawn.");
         if (layered)
         {
             su *= ScalarOf(p, ["detailmapcolortiling"], 1f);
@@ -435,7 +467,7 @@ public static class MaterialRules
         return new MaterialInfo(p.Name, baseColor, normal, orm, layout, emissive, opacityOut, color,
             orm == null ? 0 : 1, orm == null ? 0.8f : 1, blend, p.Clip ?? 0.3333f, (p.TwoSided ?? false) || isHair,
             shadingNorm, shaderProfile, p.ParentPath, emissiveMask, emissiveColor, frontHairOpacity,
-            uvTransform, flipbook, fresnel, warnings.Count > 0 ? warnings : null, fxBaseNew, characterShader, cameraFade, Sheen(p, file, baseColor != null), ash);
+            uvTransform, flipbook, fresnel, warnings.Count > 0 ? warnings : null, fxBaseNew, characterShader, cameraFade, Sheen(p, file, baseColor != null), ash, foliageLut);
     }
 
     private static float? TryScalarOf(MaterialParameters p, string[] names)
@@ -533,6 +565,9 @@ public sealed class MaterialReader(Packages packages)
                 foreach (var v in c.VectorParameterValues ?? [])
                     if (v.ParameterValue is { } value) p.Vectors.TryAdd(v.Name, value);
             }
+            if (instance.StaticParameters?.StaticSwitchParameters is { } switches)
+                foreach (var sw in switches)
+                    if (sw.ParameterInfo?.Name.Text is { Length: > 0 } switchName) p.Switches.TryAdd(switchName, sw.Value);
             if (instance.BasePropertyOverrides is { } o)
             {
                 if (o.bOverride_BlendMode) p.Blend ??= o.BlendMode;
@@ -563,6 +598,9 @@ public sealed class MaterialReader(Packages packages)
             p.TwoSided ??= m.TwoSided;
             p.Clip ??= m.OpacityMaskClipValue;
             p.ShadingModel ??= m.ShadingModel.ToString();
+            if (m.ReferencedTextures is { } referenced)
+                foreach (var reference in referenced)
+                    if (Packages.ObjectPath(reference) is { Length: > 0 } referencedPath) p.ReferencedTextures.Add(referencedPath);
         }
         // RuntimeEntries is a fixed array in parameter type order: scalar, vector, double vector, texture, ...
         if (material.CachedExpressionData is not { } cached) return;

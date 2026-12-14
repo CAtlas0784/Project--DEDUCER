@@ -6,6 +6,13 @@
 - **Planning skip is bound to the output folder (`PipelineOrchestrator.cs`)**: the key holds the folder's path and creation time, so clearing or moving the outputs brings planning back (a single deleted file is not noticed; verify redoes the check). Failed items from the same inputs (the container that waits for its key) no longer stop the skip. Measured: the first launch after a change plans in full (660 s on a cold disk, 45 s warm), the next launch logs "Planning skipped" and is ready in 21 s.
 - **Rivers (`Packages.cs`, `WorldSceneReader.cs`)**: `PCGWaterISMComponent` is read as an instanced static mesh, so its instances are drawn instead of left out (`world-scene-v3`); not seen on screen.
 
+### 0.7.24.1 (2026-12-14)
+- **Key page (`KeyProviders.cs`, `DeducerSettings.cs`)**: `key_endpoint` (default the public `silverpalace-keys` page) is read as a key source; a key counts only if it opens a container of the selected game. CBT: 376/377 as before; Beta and Prod not tested (the run was stopped).
+- **Foliage colours (`Materials.cs`, `material.ts`, `MeshData.cs`, `binary.ts`)**: `M_Foliage` with `UseLut` is decoded through `T_Foliage_ColorLUT2D` as the compiled shader does (column = DA.r, row from the per-placement float 5). The viewer does not read that float yet, so every bush uses a placeholder green row; `model-v17`, `wmesh-v12`; built, **not seen on screen**.
+- **Carrier actors (`sequence.ts`)**: a hidden actor stays in the scene when a shown actor is attached to it (a prop on a hidden main character); built, **not proven** on the reactor core.
+- **Play waits for the story's levels (`Timeline.tsx`)**: the first-pass latch also needs the story's levels to be requested; **not checked** on the missing bed of Cut019 Shot007a (cause there not found: culling off still showed no bed).
+- **Found, not fixed**: Cut020_H Shot009a fluid effect `..._H_Shot009a_003` sits at world 0,0,0 while the camera is at x=-66, so it is culled; it also uses Niagara spline data interfaces.
+
 ## 0.7.23 (2026-12-13) — Map content the World page missed, layers and paths
 
 _What the all-maps audit found missing, data layers per cell, the world around a placed set, and two more timeline tracks._

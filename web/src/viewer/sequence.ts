@@ -1034,7 +1034,11 @@ export class SequencePlayer {
     level.lastTime = time
     this.attachedLevels.add(level)
     level.group.visible = true
+    // An actor that is not shown but that a shown one hangs on (the main character holding a prop the shot shows) still has
+    // to be placed: its place is the prop's. It stays in the scene without its own picture.
+    this.neededParents = this.parentsOfShown(level, time)
     for (const actor of level.actors.values()) this.evaluateActor(actor, level, time)
+    this.neededParents = new Set()
     for (const actor of level.actors.values()) if (actor.keyed.length) this.sampleKeys(actor, time)
     const cut = at(level.cuts, time)
     if (cut?.binding) {
@@ -1162,17 +1166,44 @@ export class SequencePlayer {
     }
   }
 
+  private neededParents = new Set<Actor>()
+
+  /** The actors a shown actor hangs on, directly or through other actors, that are themselves not shown. */
+  private parentsOfShown(level: Level, time: number): Set<Actor> {
+    const needed = new Set<Actor>()
+    for (const actor of level.actors.values()) {
+      if (!this.isActorVisible(actor, time)) continue
+      let up: Actor | undefined = actor
+      for (let depth = 0; up && depth < 8; depth++) {
+        const attach = at(up.attach, time)
+        const next: Actor | undefined = attach?.binding ? findActor(level, attach.binding) : up.binding.parent ? level.actors.get(up.binding.parent) : undefined
+        if (!next || next === up) break
+        if (!this.isActorVisible(next, time)) needed.add(next)
+        up = next
+      }
+    }
+    return needed
+  }
+
   private evaluateActor(actor: Actor, level: Level, time: number) {
     const { object, camera } = actor
-    const isVisible = this.isActorVisible(actor, time)
-    object.visible = isVisible
+    const shown = this.isActorVisible(actor, time)
+    // Not shown but carrying a shown actor: keep it in place, hide only what it draws itself.
+    const carrier = !shown && !camera && this.neededParents.has(actor)
+    const isVisible = shown
+    object.visible = shown || carrier
+    if (carrier) {
+      if (actor.character) actor.character.group.visible = false
+      if (actor.geo) actor.geo.mesh.visible = false
+      if (actor.vfxGroup) actor.vfxGroup.group.visible = false
+    }
     const b = actor.binding
     if (b.level && b.actor && !/\/SeqRes\//i.test(b.level)) {
       const key = `${levelKey(b.level)}|${b.actor.toLowerCase()}`
       if (!b.model || b.missing) this.mapActorShown.set(key, (this.mapActorShown.get(key) ?? true) && isVisible)
       else this.possessedNow.add(key)
     }
-    if (!isVisible && !camera) {
+    if (!isVisible && !camera && !carrier) {
       if (b.level && b.actor && /\/SeqRes\//i.test(b.level)) this.shotActors.set(`${levelKey(b.level)}|${b.actor.toLowerCase()}`, null)
       if (object.parent) object.removeFromParent()
       return

@@ -20,6 +20,12 @@
 - [x] **หมวด 4 — Mind Palace White Materials** (`MI_Scene_MindGhost*`, `MI_RMFMP_CombineTex*`): แก้ไขแล้ว (`Materials.cs`, `MediaService.cs`, `0.7.13`; รอเช็กภาพเทียบในเกม)
 - [x] **หมวด 5 — Test failures + regression + push** *(Claude 2026-12-09)*: `Phase10UnrealReadinessTests` และ `MultiEngineAndPocTests` แก้แล้ว (`b67d69a`), resolver test ผ่านแล้ว (`ff83a07`), เทสต์ 73 ตัวผ่าน, push แล้ว
 
+## 2026-12-14 — Claude (Sonnet 5.5), bug list after 0.7.24
+- **Asked by**: user (fluid at Cut020_H 0:19, jerky figure, light beam at 0:50, orange squares, foliage colours, keys, missing bed, reactor core).
+- **State**: partly done. Committed but not seen on screen: key page source, foliage LUT decode, carrier actors, story-level latch. Not fixed: Shot009a fluid position (cause found), orange squares (not reproduced at Cut020_H 0:40 on this machine), jerky figure (not checked), bed, reactor core.
+- **Evidence**: Release build and `tsc` pass; selftest scans of Cut020_H (seek 1 s, 0.25 s around 0:40, play 1x/5x) found no opaque orange sprite; `vfxCulled:1` for the Shot009a effect.
+- **Stopped because**: user asked for speed; Beta key run stopped on request, no result.
+
 ## 2026-12-09 — Claude (Sonnet 5.5), continuing 0.7.x
 
 - **Asked by**: user, "ทำงานค้างทั้งหมด", then "ทำ 0.7.xx ให้หมดก่อน; ถ้ามีข้อสงสัยให้ทำอย่างอื่นก่อนแล้วรวมถามทีเดียว".

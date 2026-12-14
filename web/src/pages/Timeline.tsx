@@ -400,11 +400,14 @@ export default function Timeline({ params }: PageProps) {
   // restarts the shader warm-up. Reset when the cutscene or the map changes.
   const [envFirstPass, setEnvFirstPass] = useState('')
   const envKey = `${path}|${effectiveEnvMap}`
+  // The story's levels (a room's level instance a shot needs) are asked for once the sequence is read, usually after the map's
+  // first pass: Play waits for that too, or the set comes in piece by piece after it starts.
+  const [levelsAsked, setLevelsAsked] = useState('')
   // Only this cutscene's own load counts: the streamer also reports between loads (culling, the previous scene),
   // and a "not loading" from before the load starts would release Play over an empty set.
   const envSawLoading = useRef('')
   if (envStats?.loading) envSawLoading.current = envKey
-  if (envStats && !envStats.loading && envStats.overview && envSawLoading.current === envKey && envFirstPass !== envKey) setEnvFirstPass(envKey)
+  if (envStats && !envStats.loading && envStats.overview && envSawLoading.current === envKey && levelsAsked === envKey && envFirstPass !== envKey) setEnvFirstPass(envKey)
   const envReady = envFirstPass === envKey
   // The same latch for the world around a level instance. No overview needed: a world that fails to load ends its
   // pass too, and must not hold Play (L16).
@@ -531,6 +534,7 @@ export default function Timeline({ params }: PageProps) {
     possessedLevelsRef.current = firstShown
     evalDirty.current = true
     void streamer?.requireLevels(firstShown.keys())
+    setLevelsAsked(`${path}|${effectiveEnvMap}`)
     if (!showEnv || !streamer || envLoading) { streamer?.setOwnedActors(new Set()); return }
     for (const a of player.placedActors()) {
       // Cinematic levels (a shot's ANIMap, LGTMap, FXMap) are loaded by the sequence itself.

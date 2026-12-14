@@ -66,13 +66,14 @@ export async function buildMaterial(info: MaterialInfo, textures: TextureStore):
     side: info.doubleSided ? THREE.DoubleSide : THREE.FrontSide,
   })
 
-  const [map, normal, orm, emissive, emissiveMask, opacity] = await Promise.all([
+  const [map, normal, orm, emissive, emissiveMask, opacity, lutTable] = await Promise.all([
     load(info.baseColor, true),
     load(info.normal, false),
     load(info.orm, false),
     load(info.emissive, true),
     load(info.emissiveMask, false),
     load(info.opacity === info.baseColor ? null : info.opacity, false),
+    load(info.foliageLut?.lut, true),
   ])
 
   // Texture2DArray materials (M_PBR_Building "TexArray"): each vertex picks its slice with the raw byte in
@@ -173,6 +174,10 @@ export async function buildMaterial(info: MaterialInfo, textures: TextureStore):
 
   // Uniform objects the sequence player drives later (see `driveMaterial`); the shader takes these very objects.
   const emissiveColUniform = { value: new THREE.Vector4(emCol[0] ?? 1, emCol[1] ?? 0.5, emCol[2] ?? 0.1, Math.min(2.5, emCol[3] ?? 1)) }
+  // Foliage LUT: x = LutNum, y = first row, z = rows per slot, w = 1 / LUT height. The NR texture (normal + mask) is the roughness map of this material.
+  const foliage = info.foliageLut && lutTable && map && orm && material.roughnessMap === orm ? info.foliageLut : null
+  const lutRowUniform = { value: new THREE.Vector4(foliage?.lutNum ?? 1, foliage?.rowStart ?? 0, foliage?.rowsPerSlot ?? 4, 1 / 1024) }
+  if (foliage) material.userData.foliageLut = { row: lutRowUniform, placeholderSpecies: foliage.placeholderSpecies }
   const cameraFadeUniform = { value: cameraFade }
 
   material.onBeforeCompile = (shader) => {
@@ -259,6 +264,26 @@ export async function buildMaterial(info: MaterialInfo, textures: TextureStore):
       (profile === 'emissiveFire' ? `uniform float uTime;\n` : '') +
       `uniform vec4 uEmissiveCol;\nuniform vec4 uFresnel;\nuniform float uFresnelB;\nuniform float uFrontHairOpacity;\nuniform vec3 uCharDivCol;\nuniform float uCharDivOff;\nuniform vec2 uCharRim;\n` +
       shader.fragmentShader
+
+    if (foliage) {
+      // M_Foliage with UseLut (pixel shader of MI_Gen_Foliage_Yard_Holly_A_Merge_Wood_03): where NR.b is on, the colour is the LUT at
+      // (DA.r, row), else the DA colour as it is. Level 0 and a texel-centred row: no mixing of neighbouring rows (magenta rows lie between species).
+      shader.uniforms.uLut = { value: lutTable }
+      shader.uniforms.uLutRow = lutRowUniform
+      shader.fragmentShader = 'uniform sampler2D uLut;\nuniform vec4 uLutRow;\n' + shader.fragmentShader.replace(
+        '#include <map_fragment>',
+        `#include <map_fragment>
+        #if defined( USE_MAP ) && defined( USE_ROUGHNESSMAP )
+        {
+          float lutOn = texture2D( roughnessMap, vRoughnessMapUv ).b;
+          float lutClass = floor( uLutRow.x * lutOn + 0.5 );
+          float lutRow = uLutRow.y + max( lutClass - 1.0, 0.0 ) * uLutRow.z;
+          vec2 lutUv = vec2( clamp( sampledDiffuseColor.r, 0.00390625, 0.99609375 ), ( lutRow + 0.5 ) * uLutRow.w );
+          diffuseColor.rgb = diffuse * mix( sampledDiffuseColor.rgb, textureLod( uLut, lutUv, 0.0 ).rgb, clamp( lutClass, 0.0, 1.0 ) );
+        }
+        #endif`,
+      )
+    }
 
     // Alpha changes go before the alpha test: `patch` above has already written out `alphamap_fragment`, so its
     // include is no longer there to hook on (the bangs, cloud cards and flames silently lost these lines).
@@ -376,7 +401,7 @@ export async function buildMaterial(info: MaterialInfo, textures: TextureStore):
     }
   }
 
-  material.customProgramCacheKey = () => `deducer-${sheen ? (sheen.matcap ? (sheen.metal ? 'matcapmetal' : 'matcap') : 'rim') : ''}${cameraFade > 0 ? 'fade' : ''}-${profile}-${JSON.stringify(layout)}-${hasAnimUv ? 1 : 0}-${emissiveMask ? 1 : 0}-${fr[0] > 0 ? 1 : 0}-${hasCharShader ? 1 : 0}-${baseArray ? 'arr' : ''}${normalArray ? 'n' : ''}${ormArray ? 'o' : ''}`
+  material.customProgramCacheKey = () => `deducer-${sheen ? (sheen.matcap ? (sheen.metal ? 'matcapmetal' : 'matcap') : 'rim') : ''}${cameraFade > 0 ? 'fade' : ''}${foliage ? 'lut' : ''}-${profile}-${JSON.stringify(layout)}-${hasAnimUv ? 1 : 0}-${emissiveMask ? 1 : 0}-${fr[0] > 0 ? 1 : 0}-${hasCharShader ? 1 : 0}-${baseArray ? 'arr' : ''}${normalArray ? 'n' : ''}${ormArray ? 'o' : ''}`
   if (profile === 'characterEye') {
     // Marks the eyes for the bangs in front of them (above).
     material.stencilWrite = true
@@ -447,6 +472,23 @@ export async function buildMaterial(info: MaterialInfo, textures: TextureStore):
   }
   material.userData.drive = drive
   return material
+}
+
+/**
+ * Sets the species of a foliage LUT material from custom primitive data float 5 of the game's M_Foliage: the integer part is the
+ * first LUT row, or the first block of 4 rows when the first decimal digit is 0; a digit k > 0 means k rows per colour slot.
+ * The material is shared by all its placements, so this is only right for one species; per-placement species need the value as an
+ * instance attribute (not wired). Returns false for a material that is no foliage LUT material.
+ */
+export function setFoliageSpecies(material: THREE.Material, customData5: number): boolean {
+  const lut = material.userData.foliageLut as { row: { value: THREE.Vector4 }; placeholderSpecies: boolean } | undefined
+  if (!lut || !Number.isFinite(customData5) || customData5 < 1) return false
+  const first = Math.floor(customData5)
+  const digit = Math.round((customData5 - first) * 10)
+  lut.row.value.y = first * (digit === 0 ? 4 : 1)
+  lut.row.value.z = digit === 0 ? 4 : digit
+  lut.placeholderSpecies = false
+  return true
 }
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, Number.isFinite(v) ? v : lo))

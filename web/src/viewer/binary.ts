@@ -72,6 +72,8 @@ export type MaterialInfo = {
   /** Pearl skin and crystal gloss: an additive matcap and a coloured rim; see `SheenParams`. */
   sheen?: { matcap: string | null; matcapLight: number; matcapShade: number; rimColor: number[] | null; rimStrength: number; rimWidth: number; rimSmooth: number; metal?: boolean } | null
   ash?: { colorDark: number[]; colorBright: number[]; dynamicParameterNames?: string[] | null } | null
+  /** Foliage "Lut" materials (shaderProfile 'foliageLut'): DA.r picks the column of a colour table, a species row the line; see `FoliageLutParams`. */
+  foliageLut?: { lut: string; lutNum: number; rowStart: number; rowsPerSlot: number; placeholderSpecies: boolean } | null
   uvTransform?: number[] | null; flipbook?: number[] | null; fresnel?: number[] | null; warnings?: string[] | null
   fxBaseNew?: FxBaseNewParams | null; characterShader?: CharacterShaderParams | null
 }

@@ -55,6 +55,16 @@ public sealed record SheenParams(string? Matcap, float MatcapLight, float Matcap
 /// <summary>M_FX_Ash particles: R is smoke thickness, G is dissolve ramp, ColorBright/ColorDark interpolate via R.</summary>
 public sealed record AshParams(float[] ColorDark, float[] ColorBright, string[]? DynamicParameterNames = null);
 
+/// <summary>
+/// Foliage "Lut" materials (M_Foliage and kin with the static switch UseLut): the colours of the atlas (DA) are not colours but
+/// a lookup. Per pixel, where the packed normal map's blue channel (NR.b) is on, the colour is
+/// <c>LUT(u = DA.r, v = (RowStart + slot * RowsPerSlot + 0.5) / 1024)</c> with <c>slot = max(round(LutNum * NR.b) - 1, 0)</c>;
+/// where it is off (bark) the DA colour is used as it is. RowStart / RowsPerSlot come from the placement's custom primitive
+/// data (float 5 of M_Foliage: the integer part is the first row, or the first block of 4 rows when the fraction is 0).
+/// <paramref name="PlaceholderSpecies"/>: the placement's value is not known here, so RowStart is a placeholder green ramp.
+/// </summary>
+public sealed record FoliageLutParams(string Lut, float LutNum, float RowStart, float RowsPerSlot, bool PlaceholderSpecies);
+
 public sealed record MaterialInfo(string Name, string? BaseColor, string? Normal, string? Orm, string? OrmLayout, string? Emissive,
     string? Opacity, float[] Color, float Metallic, float Roughness, string Blend, float AlphaCutoff, bool DoubleSided,
     string ShadingModel = "defaultLit",
@@ -72,7 +82,8 @@ public sealed record MaterialInfo(string Name, string? BaseColor, string? Normal
     /// <summary>Fake cloud / light cards (MIT_Fake_Cloud…): fully faded out when the camera is this close, in metres.</summary>
     float? CameraFadeDistance = null,
     SheenParams? Sheen = null,
-    AshParams? Ash = null);
+    AshParams? Ash = null,
+    FoliageLutParams? FoliageLut = null);
 
 public sealed record MeshSection(int Material, int First, int Count);
 

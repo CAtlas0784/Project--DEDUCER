@@ -113,6 +113,12 @@ public sealed class DeducerSettings
     public string UnrealProjectPath { get; private set; } = "";
     public string BlenderPath { get; private set; } = "";
     public string PreferredRenderer { get; private set; } = "";
+    /// <summary>
+    /// A web page that lists AES keys in FModel's format (<c>mainKey</c> and <c>dynamicKeys</c> of guid and key). Empty turns it
+    /// off. A key from it is used only when it opens a container of the selected game, so keys of another build change nothing.
+    /// </summary>
+    public string KeyEndpoint { get; private set; } = DefaultKeyEndpoint;
+    public const string DefaultKeyEndpoint = "https://formagGinoo.github.io/silverpalace-keys/keys.json";
     public int DefaultRenderWidth { get; private set; } = 1280;
     public int DefaultRenderHeight { get; private set; } = 720;
     public int DefaultRenderSamples { get; private set; } = 24;
@@ -175,6 +181,8 @@ public sealed class DeducerSettings
         s.UnrealProjectPath = Text(json, "unreal_project_path") ?? "";
         s.BlenderPath = Text(json, "blender_path") ?? "";
         s.PreferredRenderer = Text(json, "preferred_renderer") ?? "";
+        // Missing: the default page. Present and empty: the user turned it off.
+        s.KeyEndpoint = json.ContainsKey("key_endpoint") ? Text(json, "key_endpoint") ?? "" : DefaultKeyEndpoint;
         s.DefaultRenderWidth = Math.Clamp(Int(json, "default_render_width", 1280), 320, 3840);
         s.DefaultRenderHeight = Math.Clamp(Int(json, "default_render_height", 720), 240, 2160);
         s.DefaultRenderSamples = Math.Clamp(Int(json, "default_render_samples", 24), 4, 256);
