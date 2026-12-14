@@ -77,7 +77,7 @@ Each row says what is not done. A leftover that fits an existing version becomes
 2. Texture streaming by screen size, a shared texture store, a texture budget, compressed formats kept compressed (the memory work; the app stays on WebView2).
 3. Lighting: screen-space GI/AO, light probes, volumetric shafts, a real sky.
 4. Per-parameter shader mapping for the tracks that stayed grey; Cascade or a replacement for `ParticleTrack`; material parameter collections.
-5. GPU data interfaces for `NS_FallingLeaves`, `NS_BurstLeavesArray`, `NS_FX_CrowFeathers_002`.
+5. GPU data interfaces for `NS_FallingLeaves`, `NS_BurstLeavesArray`, `NS_FX_CrowFeathers_002`, and the Niagara **spline** data interface (`NiagaraDataInterfaceSpline`, none of the viewer's VM code handles it: the fluid ribbons of Cut020_H Shot009a/Shot014 come out as 64-vertex stubs of 0.1 m, so even at the right place they show nothing).
 6. Level index of every map and a cached per-scene audit; golden-image CI; Web Workers for parsing.
 
 ## 0.8.x: later, after the user opens it
