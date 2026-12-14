@@ -1209,7 +1209,10 @@ export class SequencePlayer {
       return
     }
     const attach = at(actor.attach, time)
-    const attachTarget = attach?.binding ? findActor(level, attach.binding) : undefined
+    // An attach track bound to its own actor (Cut014 Shot019a's eye effects) points at nothing: left as the parent it kept the
+    // actor out of the scene for good, because an object is never added to itself.
+    const attachFound = attach?.binding ? findActor(level, attach.binding) : undefined
+    const attachTarget = attachFound === actor ? undefined : attachFound
     const parentTarget = attachTarget ?? (actor.binding.parent ? level.actors.get(actor.binding.parent) : undefined)
     if (!this.fallbackAnchor && parentTarget?.emptyAnchor) this.fallbackAnchor = { anchor: parentTarget.binding.name, path: `${actor.binding.name} -> ${parentTarget.binding.name}` }
     const parent = parentTarget?.object || level.group
