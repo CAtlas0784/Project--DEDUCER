@@ -84,6 +84,9 @@ public static class TextureConverter
             Normal = json.GetProperty("normal").GetBoolean(),
             placed[0].Width,
             placed[0].Height,
+            // The viewer needs the full size to decide how far to raise a small texture.
+            FullWidth = json.TryGetProperty("fullWidth", out var fw) ? fw.GetInt32() : json.GetProperty("width").GetInt32(),
+            FullHeight = json.TryGetProperty("fullHeight", out var fh) ? fh.GetInt32() : json.GetProperty("height").GetInt32(),
             Layers = json.GetProperty("layers").GetInt32(),
             Mips = placed,
         }, builder);

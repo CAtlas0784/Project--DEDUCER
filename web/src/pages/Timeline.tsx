@@ -17,7 +17,7 @@ import { CuePlayer, voiceKey, type CueKind } from '@/viewer/audio'
 import { SoundKinds } from './SoundKinds'
 import { cameraKey, typing } from '@/viewer/navigator'
 import { SequencePlayer, type Level } from '@/viewer/sequence'
-import { TextureStore } from '@/viewer/textures'
+import { TextureStore, textureMemory } from '@/viewer/textures'
 import { Viewport } from '@/viewer/viewport'
 import { levelKey, WorldSceneStreamer, type WorldStreamStats } from '@/viewer/world'
 import { levelStateAt, type StoryLevels } from '@/viewer/storyLevels'
@@ -674,6 +674,7 @@ export default function Timeline({ params }: PageProps) {
           }
           audio.current?.update(c.time, c.playing, c.speed * p.slomoAt(c.time))
           v.activeCamera = c.gameCamera ? p.camera : null
+          if (!warmingRef.current) textureMemory.tick(v.scene, v.activeCamera ?? v.camera, v.renderer.domElement.clientHeight)
           if (streamer && !warmingRef.current) {
             const cam = v.activeCamera ?? v.camera
             if (cam !== v.camera && (cam as PerspectiveCamera).isPerspectiveCamera && (cam as PerspectiveCamera).aspect !== v.camera.aspect) {
@@ -719,7 +720,7 @@ export default function Timeline({ params }: PageProps) {
         }
         setState({})
         setPlayer(p)
-        window.deducer = { player: p, viewport: v, clock: c, audio: audio.current, apply: applyTime, record, get world() { return envStreamerRef.current }, get parentWorld() { return parentStreamerRef.current },get lights() { return mapLightsRef.current }, get warming() { return warmingRef.current }, get mapEffectStats() { return mapEffectsRef.current?.stats() }, get mapEffects() { return mapEffectsRef.current }, warmUpStats }
+        window.deducer = { player: p, viewport: v, clock: c, audio: audio.current, apply: applyTime, record, get world() { return envStreamerRef.current }, get parentWorld() { return parentStreamerRef.current },get lights() { return mapLightsRef.current }, get warming() { return warmingRef.current }, get mapEffectStats() { return mapEffectsRef.current?.stats() }, get mapEffects() { return mapEffectsRef.current }, warmUpStats, textureMemory }
       } catch (error) {
         if (!abort.signal.aborted) setState({ error: errorText(error) })
       }

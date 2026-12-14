@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.1 (2026-12-14) — Texture memory budget
+*How much texture memory the viewer holds: size by screen size, eviction under a budget.*
+- **Texture policy (`textures.ts`, `Timeline.tsx`, `record.ts`, `binary.ts`, `Textures.cs`)**: textures start at 512 px; every 15 frames the visible meshes' textures are raised to the size their screen size needs (mips swapped in the same texture object); over the budget (default 1200 MB, `localStorage.deducerTexBudgetMB`) textures unseen for 45 frames are freed, keeping only mips of 128 px or less. Video export holds every texture at full size. Switch off with `localStorage.deducerTexPolicy='off'`.
+- **Measured (Cut020_H at 40/70/95 s, selftest, Claude Sonnet agent)**: estimated texture GPU memory 1249 MB → 360-460 MB; JS heap 2.1 GB → 1.2-1.4 GB; frames compare at 0.1-0.6/255 mean difference. Total process memory did **not** clearly drop (7.4 GB before, 6.4-7.3 GB after, noisy): the C# backend (2-2.9 GB) is the next target. Not checked: video export path, World page, tiled textures on small meshes, frame time of the 8-14 ms scan.
+
 ## 0.8.0 (2026-12-14) — Opening the 0.8 line
 *Line opening: 0.7 closed and the plan to 1.0 written; no code changed.*
 - **0.7 closed**: last version `0.7.24.3`, annotated tag `v0.7.24.3` pushed; open 0.7 items moved into 0.8 rows.

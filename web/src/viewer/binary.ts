@@ -98,6 +98,8 @@ export type TextureJson = {
   format: 'bc1' | 'bc3' | 'bc4' | 'bc5' | 'bc6h' | 'bc7' | 'rgba8'; srgb: boolean; normal: boolean; width: number; height: number
   /** Slices of a Texture2DArray; each mip holds them back to back. */
   layers?: number
+  /** Size of the full texture when the host sent a smaller one. */
+  fullWidth?: number; fullHeight?: number
   mips: { offset: number; length: number; width: number; height: number }[]
 }
 export type AnimJson = {

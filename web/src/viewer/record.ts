@@ -1,5 +1,6 @@
 import { AudioBufferSource, CanvasSource, Mp4OutputFormat, Output, QUALITY_HIGH, QUALITY_VERY_HIGH, StreamTarget, type StreamTargetChunk } from 'mediabunny'
 import { url } from '@/lib/api'
+import { textureMemory } from './textures'
 
 export type RecordOptions = {
   canvas: HTMLCanvasElement
@@ -42,6 +43,8 @@ export async function record(o: RecordOptions): Promise<string> {
   const audio = o.sound && new AudioBufferSource({ codec: 'aac', bitrate: QUALITY_HIGH })
   if (audio) output.addAudioTrack(audio)
   await output.start()
+  // A recording must not show the small first picture of a texture: raise all to full size and stop evicting.
+  const release = await textureMemory.hold()
   try {
     if (audio) await audio.add(o.sound!)
     const frames = Math.max(1, Math.round((o.to - o.from) * o.fps))
@@ -62,6 +65,8 @@ export async function record(o: RecordOptions): Promise<string> {
   } catch (error) {
     await output.cancel()
     throw error
+  } finally {
+    release()
   }
   return savedPath
 }
