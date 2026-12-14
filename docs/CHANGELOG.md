@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.0 (2026-12-14) — Opening the 0.8 line
+*Line opening: 0.7 closed and the plan to 1.0 written; no code changed.*
+- **0.7 closed**: last version `0.7.24.3`, annotated tag `v0.7.24.3` pushed; open 0.7 items moved into 0.8 rows.
+- **Roadmap to 1.0 (`docs/ROADMAP.md`)**: 0.8.1-0.8.12 (Niagara data interfaces, grey tracks, golden-image CI, WebGPU, lighting, sky, memory, world, native Unreal), 0.9 story mode, 0.10 Genshin Impact, 1.0 criteria. Order and scope chosen by the user.
+- **Version rule (`AGENTS.md`)**: DEDUCER is on 0.8.x; the next category is `0.8.1`.
+
 ## 0.7.24 (2026-12-13) — Shadows always on, safer start-up, rivers
 - **Shadows are always on in the Timeline (`Timeline.tsx`)**: the button is gone (user decision): shader preparation no longer makes them costly. Cut020_H: preparation 52 s with shadows (261 programs, was 21 s and 224 without) after the map loaded; one preparation only, no restart.
 - **Frames with shadows on (`culling_regression.js`, Cut020_H, Release)**: culling on 21 / 28 / 28 ms median at 0:12 / 0:28 / 0:51, culling off 35 / 35 / 42 ms: culling now saves a third of the frame time (with shadows off it saved almost nothing). Pictures: identical at 0:12, 0.7% and 0.5% of pixels differ at 0:28 and 0:51 (shadow casters outside the view are culled; not looked at closely).

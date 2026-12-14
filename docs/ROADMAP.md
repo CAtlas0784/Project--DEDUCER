@@ -10,6 +10,7 @@ end of 0.8; Genshin is line 0.10.
 
 | Ver | Category | Delivers | Done when |
 |---|---|---|---|
+| 0.8.0 | Line opening | 0.7 closed (`v0.7.24.3`), this roadmap, version rule | Done 2026-12-14 |
 | 0.8.1 | Niagara data interfaces (CPU VM) | `NiagaraDataInterfaceSpline` (from the FXMap `SplineComponent`), Camera, SkeletalMesh, CollisionQuery (depth approx), WindField; where the game places Cut020_H Shot009a/Shot014 FX | Shot009a fluid ribbons have real length in front of the camera; leaves/feathers emitters run |
 | 0.8.2 | Grey tracks and legacy particles | `MaterialParameterCollectionTrack`, custom shader parameters (`ClotheEffectChange`, ...), `CustomPrimitiveDataTrack` incl. foliage float 5 species, Cascade `ParticleTrack` (reader + CPU sim) | No grey track in the 70-cut audit except "no data" ones |
 | 0.8.3 | Golden-image CI and WebGPU probe | Fixed-frame baselines (10-20 shots: Cut020_H, Cut011_H, airship, Mind Palace), pixel-diff gate in selftest; WebGPU adapter in WebView2 checked. Watch list: orange squares of Cut020_H (~0:40), carrier actors, Play latch, export frames | Baselines in `docs/proof/golden/`; WebGPU adapter confirmed or fallback decided |

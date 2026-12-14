@@ -13,7 +13,8 @@ How the numbers work (decided with the user on 2026-12-09):
 - 0.7 is closed (tag `v0.7.24.3`). The user opened **0.8** on 2026-12-14. The lines 0.8, 0.9 (story), 0.10 (Genshin)
   and 1.0 are planned in `docs/ROADMAP.md`; work them in the order listed there.
 - DEDUCER stays on **0.8.x** until the user says otherwise. The next category version is the highest `## 0.8.N`
-  heading in `docs/CHANGELOG.md` plus one (the first is `0.8.1`); a small fix is a `0.8.N.K` of the newest version only
+  heading in `docs/CHANGELOG.md` plus one (`0.8.0` opened the line, so the next is `0.8.1`); a line always opens with
+  `0.N.0` (closing the old line and writing the plan); a small fix is a `0.8.N.K` of the newest version only
   (K counts from 1; see "Numbers only go forward"). Do not move to 0.9, 0.10, 1.0 or any other line on your own.
 - Do not pile everything into the newest heading: one heading, one category. (The old 0.7.8 was split into
   0.7.8-0.7.11 on 2026-12-09 for this reason.) New work (a new category) opens the next version; it never goes back into an older heading.
