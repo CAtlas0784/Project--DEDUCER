@@ -14,7 +14,7 @@
 - **Found, not fixed**: Cut020_H Shot009a fluid effect `..._H_Shot009a_003` sits at world 0,0,0 while the camera is at x=-66, so it is culled; it also uses Niagara spline data interfaces.
 
 ### 0.7.24.3 (2026-12-14)
-- **Video export draws the map as culled for each frame (`Timeline.tsx`, `viewport.ts`)**: the export stops the frame loop, which is where the map's distance / frustum culling runs, so frames were drawn with the culling of the last live camera and left out places and props the shot shows (user report). The step of each exported frame now culls for its own camera. Checked on Chapter001 Cut011 (3 times, last live frame far away): visible meshes in held mode equal the live view (68 / 155 / 916); the count before the fix was not measured, and no full export file was compared.
+- **Video export draws the map as culled for each frame (`Timeline.tsx`, `viewport.ts`)**: the export stops the frame loop, which is where the map's distance / frustum culling runs, so frames were drawn with the culling of the last live camera and left out places and props the shot shows (user report). The step of each exported frame now culls for its own camera. Checked on Chapter001 Cut011 (3 times, last live frame far away): visible meshes in held mode equal the live view (68 / 155 / 916); without the per-frame culling the held frames showed 914 / 913 / 916 (the set of the last live camera, wrong for the first two). No exported MP4 was compared (no ffmpeg here).
 - **Seen on screen**: Cut019_H (Hugin) shows the reactor core (purple orb) in its shots; the bed of Cut019 Shot007a is present in two runs here (not reproduced).
 
 ### 0.7.24.2 (2026-12-14)
