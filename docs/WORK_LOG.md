@@ -20,6 +20,13 @@
 - [x] **หมวด 4 — Mind Palace White Materials** (`MI_Scene_MindGhost*`, `MI_RMFMP_CombineTex*`): แก้ไขแล้ว (`Materials.cs`, `MediaService.cs`, `0.7.13`; รอเช็กภาพเทียบในเกม)
 - [x] **หมวด 5 — Test failures + regression + push** *(Claude 2026-12-09)*: `Phase10UnrealReadinessTests` และ `MultiEngineAndPocTests` แก้แล้ว (`b67d69a`), resolver test ผ่านแล้ว (`ff83a07`), เทสต์ 73 ตัวผ่าน, push แล้ว
 
+## 2026-12-14 (evening) — Claude (Sonnet 5.5 / Opus 5.5 lead, Sonnet agents), 0.8 first categories
+
+- **Asked by**: user goal "work through 0.8.m.k, queue bugs, use agents/ultracode"; fix the failing GitHub Actions; merge what finishes first.
+- **Done and checked**: 0.8.0.1 tests offline for keys (pushed to main, tag `v0.7.24.3` moved to `4163991` at the user's request, GitHub run 49259418870 started); 0.8.1 texture memory budget, 0.8.2 world audit / level index / river planes, 0.8.3 foliage species (agents in worktrees; tsc clean, web and Release build OK after merge). Numbers given in finishing order.
+- **Not done / uncommitted**: spline data interface work for Cut020_H Shot009a (`NiagaraVfxReader.Vm.cs`, `niagaraVm.ts`, `niagaraVmHost.ts`, `vfx.ts`, `sequence.ts`, `mapEffects.ts`) is in the tree, not committed: ribbons not on screen yet (bug queue Q3). Eye effect Q1: found as three placed Niagara systems, still invisible; agent working in worktree `eye-q1`. Golden-image CI agent still running. Bugs Q7-Q10 queued from the agents.
+- **RAM**: keep about 3 agents running the app at most; one app at a time via `%TEMP%\deducer-app-lock`.
+
 ## 2026-12-14 — Claude (Opus 5.5), 0.7 closed, 0.8 opened, roadmap to 1.0
 
 - **Asked by**: user ("push, close 0.7, tag the last 0.7.m.k", then "start 0.8, plan to 1.0", add native render and Genshin).

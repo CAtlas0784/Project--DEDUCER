@@ -8,7 +8,9 @@ end of 0.8; Genshin is line 0.10.
 
 ## 0.8: new rendering and data architecture (open)
 
-| Ver | Category | Delivers | Done when |
+Versions are given in the order categories finish (numbers only go forward), so the "Plan" label is not the version number. Done so far: 0.8.1 texture memory budget (part of plan 0.8.8), 0.8.2 world audit / level index / river planes (part of plan 0.8.9), 0.8.3 foliage species (part of plan 0.8.2).
+
+| Plan | Category | Delivers | Done when |
 |---|---|---|---|
 | 0.8.0 | Line opening | 0.7 closed (`v0.7.24.3`), this roadmap, version rule | Done 2026-12-14 |
 | 0.8.1 | Niagara data interfaces (CPU VM) | `NiagaraDataInterfaceSpline` (from the FXMap `SplineComponent`), Camera, SkeletalMesh, CollisionQuery (depth approx), WindField; where the game places Cut020_H Shot009a/Shot014 FX | Shot009a fluid ribbons have real length in front of the camera; leaves/feathers emitters run |
@@ -27,6 +29,21 @@ end of 0.8; Genshin is line 0.10.
 Native Unreal builds on what exists (ADR-001): `UnrealRendererBackend`, `ue54_scene_importer.py`,
 `unreal_poc/DeducerUe54Poc`, GLB + LevelSequence export, `engine/render-frame` / `engine/render-video`. WebGPU is the
 fast interactive view; native Unreal is the exact final render and the reference for the WebGPU look.
+
+## 0.8 bug queue (anything found while building 0.8 goes here with its version; fixes are `0.8.N.K` of the newest version)
+
+| # | Bug | Where it is planned | State |
+|---|---|---|---|
+| Q1 | **Cut014 Shot019a glowing eye effect** (the game covers the blurred set with a sharp glowing eye; DEDUCER draws nothing). 0.7 marked it "no data: no attachment to a head in the cooked files", which only means the attach is not in the sequence; the effect is probably placed by a Niagara camera data interface, a post-process or a Cascade/legacy track. | **0.8.1** (Niagara data interfaces: Camera DI) and **0.8.2** (Cascade `ParticleTrack`); must be shown on screen before 0.8.2 closes | Found 2026-12-14: the eye is three placed Niagara systems in `C000_A001_S001_C014_Shot019a_FXMap` (eyeGlow_plane, EyeGlance, FluidDrop), not attached to a head and not using the Camera DI; they are in front of the camera and counted as drawn, but nothing shows (scale or alpha 0 suspected). Open: find why |
+| Q2 | Orange opaque squares in Cut020_H around 0:40 (user), not reproduced | 0.8.3 golden set (watch frames at 0:38-0:43) | Open, needs the user's full screenshot |
+| Q3 | Cut020_H Shot009a fluid and Shot014 `pengfa` FX (spline data interface; placement) | plan 0.8.1 | In progress: spline data read, unit distance is input 1, owner matrix fixed; ribbons still not on screen (one-shot burst of 100 particles never killed; renderer keeps 32 sorted by age). Work uncommitted in the tree |
+| Q4 | Vertical light beam at Cut020_H 0:50.67 (`Shot017_SkyLight_01`): thin white line, not compared with the game | 0.8.1 / 0.8.6 | Open |
+| Q5 | Carrier-actor fix, Play latch, jerky-figure fix and export culling not seen on screen / against an MP4 | 0.8.3 golden set (frames), export compare needs ffmpeg | Open |
+| Q6 | Beta 1.05 keys: 1 of 368 containers open with the key page | needs the user (keys) | Open |
+| Q7 | Sequence `CustomPrimitiveDataTrack` (20 of 70 cuts), `MaterialParameterCollectionTrack`, Cascade `ParticleTrack` still grey | plan 0.8.2 | Open |
+| Q8 | Process memory: C# backend 2-2.9 GB, total not clearly lower after 0.8.1; ~40 PNG-fallback/array textures never resized; texture scan 8-14 ms | plan 0.8.8 | Open |
+| Q9 | Map content not drawn: SkeletalMeshComponent with mesh only in the blueprint (20,788), PCGExpandManagedSMComponent (~17.5k), PCGManagedISMComponent (no cooked instances), map NiagaraComponents (~11k), ChildActor/LevelInstance/DynamicMesh/billboards; river planes white (no water material) | plan 0.8.9 | Open |
+| Q10 | Shader warm-up starts again on a second time jump and hides the view | 0.8 fix | Open |
 
 ## 0.9: the story (after the user moves to 0.9)
 
@@ -62,8 +79,8 @@ and README; known gaps listed. Beta 1.05 and Prod builds as far as the keys allo
 
 Full history: `docs/CHANGELOG.md`. Open items moved into 0.8: Cut020_H Shot009a/Shot014 FX (0.8.1), grey tracks and
 Cascade (0.8.2), orange squares, carrier actors, Play latch, export check (0.8.3 watch list), lighting and sky vs the
-game (0.8.6, 0.8.7), shared texture store (0.8.8), rivers and night lights (0.8.9, 0.8.7). Not solvable from the data:
-Cut014 eye (no attachment), Beta 1.05 keys (1 of 368 on the key page).
+game (0.8.6, 0.8.7), shared texture store (0.8.8), rivers and night lights (0.8.9, 0.8.7). Cut014 eye is Q1 in the bug queue below (not
+solved; 0.7 only found no attachment in the sequence). Beta 1.05 keys (1 of 368 on the key page) need the user.
 
 ### Done in 0.7.x
 
@@ -89,7 +106,7 @@ Cut014 eye (no attachment), Beta 1.05 keys (1 of 368 on the key page).
 |---|---|
 | **Done** | L3 (cells by distance, scene cache, all-maps audit probe), L4, L5, L6, L7, L10, L11 (peak 4.9-5.9 GB measured), L12, L15, L16, L18 (cells; run-time layers are 0.8), L19, L20, L21, L22, L23, L25, L26, L27, L28 (child actors are light blueprints; the four groups and one blueprint template checked, not all 2,635), L29 |
 | **Done, not seen on screen** | L6 panel reload, L7 sky cube, L9 Mind Palace colours, L27 skeletal poses and scale, L29 water/road/proxy meshes, rivers (`PCGWaterISMComponent` registered as an instanced mesh) |
-| **No data** | L8 Cut014 eye (no attachment in the cooked files), the 24 night light actors in the persistent level (no data-layer property), `CustomPrimitiveDataTrack` effect (viewer materials have no inputs for it) |
+| **No data** | L8 Cut014 eye (no attachment found in the sequence; not proven missing: bug queue Q1), the 24 night light actors in the persistent level (no data-layer property), `CustomPrimitiveDataTrack` effect (viewer materials have no inputs for it) |
 | **Open after 0.7.24.3 (2026-12-14)** | Cut020_H FX of Shot009a (`..._H_Shot009a_003`, `Shot009a_Water`) and Shot014 `pengfa` are keyed near the world origin while the game camera is at x -85 to -74 (`MoveActor` and its anchor are at the origin too, the SHOTSEQ has no bindings): where the game puts them is not in the data read so far, so they are culled or off stage; they also use Niagara spline data interfaces. The orange opaque squares of Cut020_H (user, about 0:40) were not reproduced here (seek, 0.25 s steps, play at 1x and 5x); Beta 1.05 keys are not on the key page (1 of 368). Carrier actors and the Play latch were not shown to change anything on screen. |
 | **Needs the user** | L1 compare with the game (download of the clip), L13 tags (only when asked), shared texture store (quality choice), Beta 1.05 / Prod keys |
 | **Needs a new renderer or shaders (0.8)** | custom shader parameters of tracks (`ClotheEffectChange`, ...), `MaterialParameterCollectionTrack`, Cascade `ParticleTrack`, GPU data interfaces (leaves, feathers), lighting like Lumen, a real sky |
