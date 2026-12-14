@@ -6,6 +6,9 @@
 - **Roadmap to 1.0 (`docs/ROADMAP.md`)**: 0.8.1-0.8.12 (Niagara data interfaces, grey tracks, golden-image CI, WebGPU, lighting, sky, memory, world, native Unreal), 0.9 story mode, 0.10 Genshin Impact, 1.0 criteria. Order and scope chosen by the user.
 - **Version rule (`AGENTS.md`)**: DEDUCER is on 0.8.x; the next category is `0.8.1`.
 
+### 0.8.0.1 (2026-12-14)
+- **Tests no longer ask the network for keys (`DeducerSettings.cs`, `tests/*/NoNetworkKeys.cs`)**: since 0.7.24.1 a missing `key_endpoint` means the default key page, so `KeyDiscoveryService.Discover` in two `KeyAndContainerTests` also fetched real keys, added a conflicting candidate and failed on GitHub Actions for tag `v0.7.24.3` (job 151515280944). The tests were not run before that tag. The default page is now skipped when `DEDUCER_NO_DEFAULT_KEY_ENDPOINT=1`, which every test project sets; a page named in settings is still used. Checked: `Deducer.Tests` `KeyAndContainerTests` 11 of 11 pass. Two `PipelineOrchestratorTests` fail on this machine (a game install is found) and also fail on `v0.7.17.5`: not caused by this change, and they pass on the CI runner. The tag `v0.7.24.3` itself is not moved.
+
 ## 0.7.24 (2026-12-13) — Shadows always on, safer start-up, rivers
 - **Shadows are always on in the Timeline (`Timeline.tsx`)**: the button is gone (user decision): shader preparation no longer makes them costly. Cut020_H: preparation 52 s with shadows (261 programs, was 21 s and 224 without) after the map loaded; one preparation only, no restart.
 - **Frames with shadows on (`culling_regression.js`, Cut020_H, Release)**: culling on 21 / 28 / 28 ms median at 0:12 / 0:28 / 0:51, culling off 35 / 35 / 42 ms: culling now saves a third of the frame time (with shadows off it saved almost nothing). Pictures: identical at 0:12, 0.7% and 0.5% of pixels differ at 0:28 and 0:51 (shadow casters outside the view are culled; not looked at closely).
