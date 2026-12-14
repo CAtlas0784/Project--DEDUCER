@@ -181,6 +181,8 @@ export class Viewport {
     this.timer.reset()
     this.renderer.setAnimationLoop(this.tick)
   }
+  /** True while a recording holds the viewport: the frame loop (and so the page's `onFrame`) is stopped. */
+  get holding() { return this.held !== null }
   draw() { this.render() }
 
   get bloom() { return this.bloomEnabled }

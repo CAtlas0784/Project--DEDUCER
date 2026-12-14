@@ -13,6 +13,10 @@
 - **Play waits for the story's levels (`Timeline.tsx`)**: the first-pass latch also needs the story's levels to be requested; **not checked** on the missing bed of Cut019 Shot007a (cause there not found: culling off still showed no bed).
 - **Found, not fixed**: Cut020_H Shot009a fluid effect `..._H_Shot009a_003` sits at world 0,0,0 while the camera is at x=-66, so it is culled; it also uses Niagara spline data interfaces.
 
+### 0.7.24.3 (2026-12-14)
+- **Video export draws the map as culled for each frame (`Timeline.tsx`, `viewport.ts`)**: the export stops the frame loop, which is where the map's distance / frustum culling runs, so frames were drawn with the culling of the last live camera and left out places and props the shot shows (user report). The step of each exported frame now culls for its own camera. Checked on Chapter001 Cut011 (3 times, last live frame far away): visible meshes in held mode equal the live view (68 / 155 / 916); the count before the fix was not measured, and no full export file was compared.
+- **Seen on screen**: Cut019_H (Hugin) shows the reactor core (purple orb) in its shots; the bed of Cut019 Shot007a is present in two runs here (not reproduced).
+
 ### 0.7.24.2 (2026-12-14)
 - **Jerky large figures (`sequence.ts`)**: the rate of posing a far character depended on distance only, so a boss at over 50 m was posed every other frame (15 fps). It now depends on apparent size (radius / distance; humans keep the old limits). Cut020_H at 50 s, frame-to-frame change at 1/30 s steps: alternating 4.6 / 9.7 before, 7.1 to 8.1 after.
 

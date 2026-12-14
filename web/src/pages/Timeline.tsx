@@ -629,6 +629,14 @@ export default function Timeline({ params }: PageProps) {
             camera.userData.fog = rig?.group.parent ? rig.fogNow : null
           }
           envStreamerRef.current?.driveActorVisibility(p.mapActorShown, p.possessedNow)
+          // A video export stops the frame loop, and the map's culling runs from it: without this the export drew the
+          // map as culled from the camera of the last live frame, so places and props the shot shows were left out.
+          if (v.holding && envStreamerRef.current && !warmingRef.current) {
+            camera.updateMatrixWorld(true)
+            camera.getWorldPosition(cullPos)
+            envStreamerRef.current.updateCulling(cullPos, 1400, 0.002, camera, v.renderer.shadowMap.enabled)
+            parentStreamerRef.current?.updateCulling(cullPos, 1400, 0.002, camera, v.renderer.shadowMap.enabled)
+          }
           return camera
         }
         applyTimeRef.current = applyTime
