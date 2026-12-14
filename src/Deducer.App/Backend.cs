@@ -834,6 +834,8 @@ internal sealed class Backend : IDisposable
                     Text("includeGenerated") is "1" or "true",
                     offset,
                     Number("limit") ?? 150));
+            case ("GET", "world/level-index"):
+                return Reply.Json(s.Media.WorldLevelIndex());
             case ("GET", "world/overview"):
                 return Reply.Json(s.Media.ReadWorldOverview(Need("path")));
             case ("GET", "world/lights"):
@@ -855,7 +857,7 @@ internal sealed class Backend : IDisposable
                 // CachedVfxJson answers null for a FileNotFoundException from the read (a missing map already threw while
                 // the key was made), so keep that exception: it names the file that is really missing.
                 FileNotFoundException? missing = null;
-                var scenePage = s.Media.CachedVfxJson($"world-scene-v3-{pageStart}-{pageSize}", scenePath, () =>
+                var scenePage = s.Media.CachedVfxJson($"world-scene-v4-{pageStart}-{pageSize}", scenePath, () =>
                 {
                     try { return s.Media.ReadWorldScene(scenePath, pageStart, pageSize); }
                     catch (FileNotFoundException notFound) { missing = notFound; throw; }

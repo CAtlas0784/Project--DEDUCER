@@ -21,8 +21,20 @@ public class WorldAuditProbe
 {
     private const int InstanceCap = 20_000; // mirrors the private WorldSceneReader.MaxInstancesPerComponent
 
+    /// <summary>
+    /// Classes the scene reader leaves out on purpose because they draw nothing here or are drawn by another route: lights
+    /// (MapLightReader), pure transforms, editor-only helpers, collision volumes and PCG generator logic. A class that is not
+    /// in this set and is skipped is a gap in the TSV column <c>skipped_unclassified_top3</c>.
+    /// </summary>
+    private static bool IsAccountedFor(string type) =>
+        type is "SceneComponent" or "PointLightComponent" or "SpotLightComponent" or "DirectionalLightComponent" or "RectLightComponent" or
+            "ArrowComponent" or "BillboardComponent" or "BrushComponent" or "BoxComponent" or "SphereComponent" or "CapsuleComponent" or
+            "SplineComponent" || type.StartsWith("PCG", StringComparison.Ordinal) && !type.Contains("Mesh", StringComparison.Ordinal)
+            && !type.Contains("ISM", StringComparison.Ordinal) && !type.Contains("SM", StringComparison.Ordinal);
+
     private sealed class Skipped
     {
+        public string Props = "";
         public int Count, AsStaticMeshComponent, WithStaticMesh, TakenAsActor, Maps;
 
         public void Add(Skipped o)
@@ -45,6 +57,7 @@ public class WorldAuditProbe
         public readonly SortedDictionary<string, int> ParentMissing = new(StringComparer.Ordinal);
         public readonly List<string> CapHits = [];
         public readonly List<string> Errors = [];
+        public int Components;
     }
 
     [Fact]
@@ -69,14 +82,25 @@ public class WorldAuditProbe
             .GroupBy(m => m.IsGenerated && m.ParentMapPath is { } p && persistent.Contains(p) ? p : m.Path, StringComparer.OrdinalIgnoreCase)
             .OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase)
             .ToArray();
+        // DEDUCER_AUDIT_FILTER: a regex on the map path. DEDUCER_AUDIT_TSV is appended to as maps finish and a map already in it is
+        // skipped, so a run that is stopped (a full run is hours) continues where it ended.
+        if (Environment.GetEnvironmentVariable("DEDUCER_AUDIT_FILTER") is { Length: > 0 } filter)
+            groups = groups.Where(g => System.Text.RegularExpressions.Regex.IsMatch(g.Key, filter)).ToArray();
+        var done = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        const string header = "map\tcomponents\tskipped_total\tskipped_top3\tskipped_unclassified\tskipped_unclassified_top3\tunresolved_parents\tunmapped_ism\tsublevels_listed\tsublevels_readable\tcells\tcells_unreadable\tpackages\tnotes";
+        var tsvFile = Environment.GetEnvironmentVariable("DEDUCER_AUDIT_TSV");
+        if (!string.IsNullOrWhiteSpace(tsvFile) && File.Exists(tsvFile))
+            foreach (var line in File.ReadLines(tsvFile).Skip(1)) done.Add(line.Split('\t')[0]);
+        else if (!string.IsNullOrWhiteSpace(tsvFile)) File.WriteAllText(tsvFile, header + "\n");
 
         var totals = new SortedDictionary<string, Skipped>(StringComparer.Ordinal);
         var listedBy = new Dictionary<string, SortedSet<string>>(StringComparer.OrdinalIgnoreCase); // sublevel file -> maps
-        File.WriteAllText(outFile, $"World audit: {groups.Length} maps, cells {(withCells ? "included" : "left out")}\n");
+        File.AppendAllText(outFile, $"World audit: {groups.Length} maps, cells {(withCells ? "included" : "left out")}\n");
 
         for (var g = 0; g < groups.Length; g++)
         {
             var map = groups[g].Key;
+            if (done.Contains(map)) continue;
             var stats = new MapStats();
             var tplCache = new Dictionary<string, UObject?>(StringComparer.OrdinalIgnoreCase);
             foreach (var item in groups[g])
@@ -87,11 +111,14 @@ public class WorldAuditProbe
 
             var unreadable = new List<string>();
             var cellStates = "";
+            int listed = 0, readable = 0, cellCount = 0, cellBad = 0;
             if (persistent.Contains(map))
             {
                 try
                 {
                     var overview = reader.ReadOverview(map);
+                    listed = overview.StreamingLevels.Count; readable = overview.StreamingLevels.Count(x => x.State == "readable");
+                    cellCount = overview.Cells.Count; cellBad = overview.Cells.Count(c => c.State != "readable");
                     foreach (var s in overview.StreamingLevels)
                     {
                         if (s.State != "readable") unreadable.Add($"{s.SourceKind} {s.Name}: {s.PackagePath} ({s.State})");
@@ -115,8 +142,16 @@ public class WorldAuditProbe
                 t.Maps++;
             }
 
+            var top3 = string.Join(" ", stats.Skipped.OrderByDescending(x => x.Value.Count).Take(3).Select(x => $"{x.Key}={x.Value.Count}"));
+            var gaps = stats.Skipped.Where(x => !IsAccountedFor(x.Key)).OrderByDescending(x => x.Value.Count).ToArray();
+            var gapTop3 = string.Join(" ", gaps.Take(3).Select(x => $"{x.Key}={x.Value.Count}"));
+            var note = string.Join("; ", new[] { stats.Errors.Count > 0 ? $"{stats.Errors.Count} errors" : null, stats.CapHits.Count > 0 ? $"{stats.CapHits.Count} cap hits" : null,
+                stats.EmptyIsm.Count > 0 ? $"empty ISM {Counts(stats.EmptyIsm)}" : null }.Where(x => x != null));
+            var row = (string.Join('\t', map, stats.Components, stats.Skipped.Values.Sum(x => x.Count), top3, gaps.Sum(x => x.Value.Count), gapTop3, stats.ParentMissing.Values.Sum() + stats.ParentInOtherPackage.Values.Sum(),
+                stats.UnmappedIsm.Values.Sum(), listed, readable, cellCount, cellBad, groups[g].Count(), note));
+            if (!string.IsNullOrWhiteSpace(tsvFile)) File.AppendAllText(tsvFile, row + "\n");
             var sb = new StringBuilder($"\n=== [{g + 1}/{groups.Length}] {map} ({groups[g].Count()} packages)\n");
-            foreach (var (name, s) in stats.Skipped) sb.AppendLine($"  skipped {name}: {s}");
+            foreach (var (name, s) in stats.Skipped) sb.AppendLine($"  skipped {name}: {s} first-properties=[{s.Props}]");
             if (stats.EmptyIsm.Count > 0) sb.AppendLine($"  ISM without instances: {Counts(stats.EmptyIsm)}");
             if (stats.UnmappedIsm.Count > 0) sb.AppendLine($"  ISM class whose instances are not read: {Counts(stats.UnmappedIsm)}");
             foreach (var (name, props) in stats.UnmappedIsmProperties) sb.AppendLine($"    {name} properties: {props}");
@@ -138,6 +173,21 @@ public class WorldAuditProbe
 
         try { File.AppendAllText(outFile, DungeonTable(lib, pkgs, listedBy)); }
         catch (Exception e) { File.AppendAllText(outFile, $"\nc_dungeonsublevelsdata ERROR {e.Message}\n"); }
+    }
+
+    /// <summary>Writes <see cref="WorldSceneReader.BuildLevelIndex"/> (every persistent map: streaming list, bounds, World Partition) to DEDUCER_LEVEL_INDEX_OUT.</summary>
+    [Fact]
+    public void LevelIndex()
+    {
+        var outFile = Environment.GetEnvironmentVariable("DEDUCER_LEVEL_INDEX_OUT");
+        if (string.IsNullOrWhiteSpace(outFile)) return;
+        var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
+        var settings = DeducerSettings.Load(root);
+        var scan = ContainerScanner.Scan(settings.GameDir!, KeyDiscoveryService.DiscoverAll(root, settings, new SecureKeyStore()));
+        using var lib = GameLibrary.Open(settings.GameDir!, scan.ValidatedKeys);
+        var pkgs = new Packages(lib.Provider);
+        var index = new WorldSceneReader(pkgs, new MaterialReader(pkgs)).BuildLevelIndex();
+        File.WriteAllText(outFile, System.Text.Json.JsonSerializer.Serialize(index, new System.Text.Json.JsonSerializerOptions { PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase }));
     }
 
     /// <summary>Follows the branch order of WorldSceneReader.BuildCachedScene.</summary>
@@ -172,12 +222,15 @@ public class WorldAuditProbe
                 var landscape = type.Equals("LandscapeComponent", StringComparison.OrdinalIgnoreCase);
                 var meshBranch = !landscape && (exp is UStaticMeshComponent || type is
                     "StaticMeshComponent" or "InstancedStaticMeshComponent" or "HierarchicalInstancedStaticMeshComponent" or
-                    "FoliageInstancedStaticMeshComponent" or "PCGBuildingStaticMeshComponent" or "PCGManagedISMComponent");
+                    "FoliageInstancedStaticMeshComponent" or "PCGBuildingStaticMeshComponent" or "PCGManagedISMComponent"
+                    // the reader's own rule for skeletal meshes and classes it does not name (water, road snapshots, interior proxies)
+                    || WorldSceneReader.IsSkeletalMeshComponent(exp) || WorldSceneReader.IsOtherStaticMeshComponent(exp));
 
                 var isComponent = meshBranch || landscape || type.EndsWith("Component", StringComparison.Ordinal) ||
                                   type.EndsWith("Component_C", StringComparison.Ordinal) ||
                                   exp.Properties.Any(p => p.Name.Text is "AttachParent" or "RelativeLocation");
                 if (!isComponent) continue;
+                stats.Components++;
 
                 if (Index(exp, "AttachParent", tplCache) is { IsNull: false } parent)
                 {
@@ -205,7 +258,7 @@ public class WorldAuditProbe
 
                 // Everything left draws nothing in the world reader, including the lights and SceneComponents it lists.
                 if (!stats.Skipped.TryGetValue(type, out var s)) stats.Skipped[type] = s = new Skipped();
-                s.Count++;
+                if (s.Count++ == 0) s.Props = string.Join(",", exp.Properties.Select(p => p.Name.Text).Take(24));
                 if (exp is UStaticMeshComponent) s.AsStaticMeshComponent++;
                 if (Index(exp, "StaticMesh", tplCache) is { IsNull: false }) s.WithStaticMesh++;
                 var sceneListed = type is "SceneComponent" or "PointLightComponent" or "SpotLightComponent" or "DirectionalLightComponent" or "ProceduralMeshComponent";

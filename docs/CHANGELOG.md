@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.2 (2026-12-14) — World audit, level index, river planes
+*Which map content the World reader still drops, a fast index of all maps, and the rivers' missing mesh.*
+- **Audit of every map (`WorldAuditProbe.cs`, `WorldSceneReader.cs`)**: all 23,657 audit groups (was 5,804): 698,309 components, 3,708 groups with a skipped class not accounted for, 0 unresolved parents, 6,409 of 6,412 sublevels readable, 261 unreadable cells. Table: `docs/proof/world-audit/summary.tsv` (re-runnable, resumable).
+- **River planes (`Packages.cs`)**: `/PCGToolLibrary/...RiverPlane` was "notFound" because the `SPEngine/PCGToolLibrary` plugin mount was unknown; SP_OW_Main cell 1L258O155A3XT83ETZCEZKEP7 now draws it (Missing 1 → 0). It is a flat white sheet: no water material is read. Proof: `docs/proof/world-audit/river-*.png`.
+- **Level index (`MediaService.WorldLevelIndex`, `GET api/world/level-index`)**: 6,859 persistent maps (277 World Partition), disk-cached; the viewer does not use it yet and the route was not called in the app.
+- **Gaps left (bug queue)**: `SkeletalMeshComponent` whose mesh is only in the blueprint template (20,788), `PCGExpandManagedSMComponent` (~17.5k), `PCGManagedISMComponent` (7,527, cooked cells hold no instances), map `NiagaraComponent`s (~11k), ChildActor, LevelInstance, DynamicMesh, billboards and others; HLOD/impostors not started.
+
 ## 0.8.1 (2026-12-14) — Texture memory budget
 *How much texture memory the viewer holds: size by screen size, eviction under a budget.*
 - **Texture policy (`textures.ts`, `Timeline.tsx`, `record.ts`, `binary.ts`, `Textures.cs`)**: textures start at 512 px; every 15 frames the visible meshes' textures are raised to the size their screen size needs (mips swapped in the same texture object); over the budget (default 1200 MB, `localStorage.deducerTexBudgetMB`) textures unseen for 45 frames are freed, keeping only mips of 128 px or less. Video export holds every texture at full size. Switch off with `localStorage.deducerTexPolicy='off'`.

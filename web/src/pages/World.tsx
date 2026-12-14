@@ -111,6 +111,7 @@ export default function World({ params }: PageProps) {
       setNodeVersion((v) => v + 1)
     })
     vp.scene.add(streamer.root)
+    ;(window as unknown as { deducerWorld?: unknown }).deducerWorld = { vp, streamer } // for the selftest scripts
 
     let cullAccum = 0
     const lastCullPos = new THREE.Vector3()

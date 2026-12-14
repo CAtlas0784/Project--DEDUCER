@@ -44,8 +44,33 @@ public sealed class Packages
             package = "Engine/Plugins/FX/Niagara/Content/" + package["/Niagara/".Length..];
         foreach (var ext in (string[])[".uasset", ".umap"])
             if (Find(Provider.FixPath(package + ext)) is { } found) return found;
+        // A game plugin nested in another one (SilverPalace/Plugins/SPEngine/PCGToolLibrary) mounts at /PCGToolLibrary/ in the
+        // object paths but the provider does not know that mount: the river plane mesh of the PCG water was "not found" for this.
+        if (package.Length > 1 && package[0] == '/' && package.IndexOf('/', 1) is var cut and > 1
+            && PluginRoots.Value.TryGetValue(package[1..cut], out var root))
+            foreach (var ext in (string[])[".uasset", ".umap"])
+                if (Find(root + package[(cut + 1)..] + ext) is { } viaPlugin) return viaPlugin;
         return null;
     }
+
+    /// <summary>Plugin name to its content folder (<c>SilverPalace/Plugins/SPEngine/PCGToolLibrary/Content/</c>), from the file list.</summary>
+    private Lazy<Dictionary<string, string>> PluginRoots => _pluginRoots ??= new(() =>
+    {
+        var roots = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var key in Provider.Files.Keys)
+        {
+            var at = key.IndexOf("/Plugins/", StringComparison.OrdinalIgnoreCase);
+            if (at < 0) continue;
+            var content = key.IndexOf("/Content/", at, StringComparison.OrdinalIgnoreCase);
+            if (content < 0) continue;
+            var folder = key[..(content + "/Content/".Length)];
+            var name = folder[..^"/Content/".Length];
+            name = name[(name.LastIndexOf('/') + 1)..];
+            roots.TryAdd(name, folder);
+        }
+        return roots;
+    });
+    private Lazy<Dictionary<string, string>>? _pluginRoots;
 
     private string? Find(string path) =>
         Provider.Files.TryGetValue(path, out var f) && f.Extension is "uasset" or "umap" ? f.Path : null;

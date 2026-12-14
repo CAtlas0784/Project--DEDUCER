@@ -78,6 +78,24 @@ public sealed record WorldDataLayerInfo(
     bool Active,
     string Reason);
 
+/// <summary>One persistent map in the level index: its streaming list, bounds and whether it is World Partition.</summary>
+public sealed record WorldLevelIndexEntry(
+    string Path,
+    string Name,
+    string Category,
+    long Bytes,
+    bool WorldPartition,
+    bool HasLandscape,
+    int GeneratedCells,
+    int Cells,
+    int CellsUnreadable,
+    int SublevelsListed,
+    int SublevelsReadable,
+    float[] BoundsMin,
+    float[] BoundsMax,
+    IReadOnlyList<string> Sublevels,
+    string? Error = null);
+
 public sealed record WorldOverview(
     string MapPath,
     string MapName,
@@ -280,6 +298,30 @@ public sealed class WorldSceneReader(Packages packages, MaterialReader materials
             .ThenByDescending(m => m.GeneratedCellCount)
             .ThenBy(m => m.Path, StringComparer.OrdinalIgnoreCase)
             .ToArray();
+    }
+
+    /// <summary>
+    /// Every persistent map (not the generated cells) with its streaming list, bounds and World Partition flag, for the viewer's
+    /// level picker. Built from <see cref="ReadOverview"/>; a map that cannot be read is listed with its error.
+    /// </summary>
+    public IReadOnlyList<WorldLevelIndexEntry> BuildLevelIndex()
+    {
+        var list = new List<WorldLevelIndexEntry>();
+        foreach (var m in BuildMapCatalog().Where(m => !m.IsGenerated))
+        {
+            try
+            {
+                var o = ReadOverview(m.Path);
+                list.Add(new WorldLevelIndexEntry(m.Path, m.Name, m.Category, m.SizeBytes, o.HasWorldPartition, o.HasLandscape, m.GeneratedCellCount,
+                    o.Cells.Count, o.Cells.Count(c => c.State != "readable"), o.StreamingLevels.Count, o.StreamingLevels.Count(x => x.State == "readable"),
+                    o.BoundsMin, o.BoundsMax, o.StreamingLevels.Select(x => x.PackagePath ?? x.Name).Take(200).ToArray()));
+            }
+            catch (Exception e)
+            {
+                list.Add(new WorldLevelIndexEntry(m.Path, m.Name, m.Category, m.SizeBytes, false, false, m.GeneratedCellCount, 0, 0, 0, 0, [], [], [], e.Message));
+            }
+        }
+        return list;
     }
 
     public WorldOverview ReadOverview(string path)
@@ -1081,14 +1123,14 @@ public sealed class WorldSceneReader(Packages packages, MaterialReader materials
     }
 
     /// <summary>A skeletal mesh placed in a map (an NPC, a creature, a prop with bones).</summary>
-    private static bool IsSkeletalMeshComponent(UObject exp) =>
+    public static bool IsSkeletalMeshComponent(UObject exp) =>
         exp.ExportType is "SkeletalMeshComponent" or "SkinnedMeshComponent" && exp.Properties.Any(p => p.Name.Text is "SkeletalMesh" or "SkinnedAsset");
 
     /// <summary>
     /// A mesh component of a class the lists above do not name (water, road snapshots, interior proxies): by its class name
     /// ending and a <c>StaticMesh</c> property, so new game classes of the same kind need no list entry.
     /// </summary>
-    private static bool IsOtherStaticMeshComponent(UObject exp) =>
+    public static bool IsOtherStaticMeshComponent(UObject exp) =>
         (exp.ExportType.EndsWith("StaticMeshComponent", StringComparison.Ordinal) || exp.ExportType.EndsWith("ISMComponent", StringComparison.Ordinal)
          || exp.ExportType.EndsWith("SMComponent", StringComparison.Ordinal) || exp.ExportType.EndsWith("ProxyMeshComponent", StringComparison.Ordinal))
         && exp.Properties.Any(p => p.Name.Text == "StaticMesh");

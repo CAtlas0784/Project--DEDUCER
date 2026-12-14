@@ -456,6 +456,10 @@ public sealed class MediaService
         };
     }
 
+    /// <summary>Every persistent map with streaming list, bounds and World Partition flag; built once, kept on disk.</summary>
+    public IReadOnlyList<WorldLevelIndexEntry> WorldLevelIndex() =>
+        CachedIndexJson("world-level-index-v1", () => WorldScene.BuildLevelIndex().ToArray());
+
     /// <summary>Kept on disk: SP_OW_Main's overview (17,418 cells) takes about 20 s to build, at every cutscene that opens it.</summary>
     public WorldOverview ReadWorldOverview(string path)
     {
