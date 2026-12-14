@@ -57,6 +57,10 @@ public sealed class MediaService
     // Resolving a sequence's environment can take over a minute; on the conversion gate it held a slot the whole time.
     private readonly SemaphoreSlim _envGate = new(1, 1);
 
+    // Textures the converter refused, so the next request is answered without parsing the package again. Kept in memory
+    // only: a build with a better converter starts empty and tries them again.
+    private readonly ConcurrentDictionary<string, string> _textureFailures = new(StringComparer.OrdinalIgnoreCase);
+
     public MediaService(DefaultFileProvider provider, string cacheDir, string gameDir, Func<string, PackageDiagnostic?>? diagnose = null)
     {
         _packages = new Packages(provider);
@@ -77,6 +81,7 @@ public sealed class MediaService
     public void ClearInMemoryCaches()
     {
         _materials.Clear();
+        _textureFailures.Clear();
         WorldScene.ClearCache();
         lock (_exportsGate)
         {
@@ -101,7 +106,7 @@ public sealed class MediaService
     }
 
     /// <summary><c>GET model</c>: DMDL.</summary>
-    public byte[] Model(string path) => _cache.GetOrAdd("model-v14", Canonical(path), () => WithGate(_convertGate, () => ReadModel(path).ToDmdl()));
+    public byte[] Model(string path) => _cache.GetOrAdd("model-v17", Canonical(path), () => WithGate(_convertGate, () => ReadModel(path).ToDmdl()));
 
     public MeshData ReadModel(string path) => IsSkeletal(path) ? _skeletal.Convert(path) : _static.Convert(path);
 
@@ -126,14 +131,28 @@ public sealed class MediaService
 
     /// <summary><c>GET texture</c>: DTEX. Throws <see cref="TextureException"/> when the GPU cannot read the format; use <see cref="TexturePng"/> then.</summary>
     public byte[] Texture(string path, int maxSize = 0) =>
-        _cache.GetOrAdd("texture-v2", $"{Canonical(path)}|{maxSize}", () => WithGate(_convertGate, () => TextureConverter.ToDtex(ReadTexture(path), maxSize)));
+        TextureConverter.Smaller(CachedTexture("texture-v3", Canonical(path), () => TextureConverter.ToDtex(ReadTexture(path))), maxSize);
+
+    /// <summary>A converted texture from disk or made now; a <see cref="TextureException"/> is remembered per kind and key.</summary>
+    private byte[] CachedTexture(string kind, string key, Func<byte[]> convert)
+    {
+        var failureKey = $"{kind}|{key}";
+        if (_textureFailures.TryGetValue(failureKey, out var message)) throw new TextureException(message);
+        try { return _cache.GetOrAdd(kind, key, () => WithGate(_convertGate, convert)); }
+        catch (TextureException e)
+        {
+            _textureFailures[failureKey] = e.Message;
+            throw;
+        }
+    }
 
     /// <summary>A texture already converted on disk, or null. Never converts, never waits for a gate.</summary>
-    public byte[]? TryCachedTexture(string path, int maxSize = 0) => _cache.TryGet("texture-v2", $"{Canonical(path)}|{maxSize}");
+    public byte[]? TryCachedTexture(string path, int maxSize = 0) =>
+        _cache.TryGet("texture-v3", Canonical(path)) is { } full ? TextureConverter.Smaller(full, maxSize) : null;
 
     /// <summary><c>GET texture.png</c>.</summary>
     public byte[] TexturePng(string path, int maxSize = 0) =>
-        _cache.GetOrAdd("png", $"{Canonical(path)}|{maxSize}", () => WithGate(_convertGate, () => TextureConverter.ToPng(ReadTexture(path), maxSize)));
+        CachedTexture("png", $"{Canonical(path)}|{maxSize}", () => TextureConverter.ToPng(ReadTexture(path), maxSize));
 
     /// <summary>Decodes a texture directly to PNG without writing a duplicate copy into the UI media cache.</summary>
     public byte[] TexturePngUncached(string path, int maxSize = 0) =>
@@ -162,7 +181,7 @@ public sealed class MediaService
         MediaPage<SequenceItem>.Of(_index.Sequences.Where(s => Matches(s.Path, q)), offset, limit);
 
     /// <summary><c>GET sequence</c>: JSON bytes.</summary>
-    public byte[] Sequence(string path) => _cache.GetOrAdd("sequence-v24", Canonical(path),
+    public byte[] Sequence(string path) => _cache.GetOrAdd("sequence-v29", Canonical(path),
         () => WithGate(_seqGate, () => System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(ReadSequence(path), Container.Json)));
 
     private SequenceInfo SequenceMetadata(string path) =>
@@ -276,7 +295,9 @@ public sealed class MediaService
     private WorldSceneReader WorldScene => _worldScene ??= new WorldSceneReader(_packages, _materials);
     private SequenceEnvironmentResolver SeqEnvResolver => _seqEnvResolver ??= new SequenceEnvironmentResolver(
         _packages, WorldScene, () => _packages.Provider.Files.Keys.Where(k => k.EndsWith(".umap", StringComparison.OrdinalIgnoreCase)).ToArray(),
-        p => { try { var c = Canonical(p); return new SequenceReader(new LocalSequenceSource(this, c)).Read(c); } catch { return null; } });
+        p => { try { var c = Canonical(p); return new SequenceReader(new LocalSequenceSource(this, c)).Read(c); } catch { return null; } },
+        (map, scan) => System.Text.Json.JsonSerializer.Deserialize<List<LevelPlacement>>(
+            _cache.GetOrAdd("liplace-v1", map, () => System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(scan(), Container.Json)), Container.Json)!);
 
     public byte[]? ReadLandscapeDmdl(string umapPath, int exportIndex) =>
         LandscapeReader.ReadComponentDmdl(_packages, _materials, Canonical(umapPath), exportIndex);
@@ -397,7 +418,7 @@ public sealed class MediaService
         // Walking the child sequences takes 10-60 s, so the answer is kept on disk (keyed to the game build like the rest).
         // A run that could not read the sequence is not kept: a later call may succeed.
         if (seq == null) return WithGate(_envGate, () => SeqEnvResolver.Resolve(canon, seq));
-        return System.Text.Json.JsonSerializer.Deserialize<SequenceEnvironmentInfo>(_cache.GetOrAdd("seqenv-v4", canon,
+        return System.Text.Json.JsonSerializer.Deserialize<SequenceEnvironmentInfo>(_cache.GetOrAdd("seqenv-v6", canon,
             () => WithGate(_envGate, () => System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(SeqEnvResolver.Resolve(canon, seq), Container.Json))), Container.Json)!;
     }
 
@@ -435,8 +456,12 @@ public sealed class MediaService
         };
     }
 
-    public WorldOverview ReadWorldOverview(string path) =>
-        WorldScene.ReadOverview(Canonical(path));
+    /// <summary>Kept on disk: SP_OW_Main's overview (17,418 cells) takes about 20 s to build, at every cutscene that opens it.</summary>
+    public WorldOverview ReadWorldOverview(string path)
+    {
+        var canonical = Canonical(path);
+        return CachedIndexJson($"world-overview-v4|{canonical}", () => WorldScene.ReadOverview(canonical));
+    }
 
     private MapLightReader? _lights;
     /// <summary>Point, spot and rect lights placed in a level.</summary>
@@ -458,7 +483,7 @@ public sealed class MediaService
     public byte[]? ReadEmbeddedWorldMeshDmdl(string umapPath, int exportIndex)
     {
         var canon = Canonical(umapPath);
-        return _cache.GetOrAdd("wmesh-v10", $"{canon}|{exportIndex}", () =>
+        return _cache.GetOrAdd("wmesh-v12", $"{canon}|{exportIndex}", () =>
             WorldScene.ReadEmbeddedStaticMeshDmdl(canon, exportIndex) ?? []);
     }
 

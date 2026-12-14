@@ -1,6 +1,6 @@
 # ADR-001: Multi-Engine Asset Exploration & Native Rendering Architecture
 
-**Status:** Accepted (Phase B)  
+**Status:** Accepted (Phase B). Scheduled in `docs/ROADMAP.md` (2026-12-14): native Unreal render 0.8.10-0.8.12, Unity/Genshin line 0.10.  
 **Date:** 2026-12-05  
 **Scope:** DEDUCER Core, Silver Palace (Unreal Engine 5.4), Future Unity Support (Genshin Impact / Unity 2017.4.30f1+), and Isolated Native Rendering Backends  
 

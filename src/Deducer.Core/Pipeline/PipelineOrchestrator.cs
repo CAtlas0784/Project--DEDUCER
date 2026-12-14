@@ -809,7 +809,15 @@ public sealed class PipelineOrchestrator : IDisposable
                 _currentItem = "Checking verified output cache...";
             }
 
-            Parallel.For(0, plannedEntries.Count, new ParallelOptions { MaxDegreeOfParallelism = planParallelism, CancellationToken = ct }, i =>
+            // Same game files, keys, extractor and scope as a run that had nothing left to do: every output is still there, so
+            // skip the per-file check (hundreds of thousands of stats, minutes on a busy disk). Verify or force re-extract redo it.
+            var planKey = $"{finalScan.Summary.InventoryFingerprint}|{discovery.CombinedFingerprint}|{ExtractionService.CurrentExtractorVersion}|{_activeScope}|{plannedEntries.Count}"
+                // The outputs' own folder, by path and creation time: clearing or moving it must bring planning back.
+                + $"|{extractedRoot}|{(Directory.Exists(extractedRoot) ? Directory.GetCreationTimeUtc(extractedRoot).Ticks : 0)}";
+            var planUnchanged = !forceReExtract && !retryFailedOnly && !extractorUpgraded
+                && string.Equals(checkpoint.CleanPlanFingerprint, planKey, StringComparison.Ordinal);
+            if (planUnchanged) Log("Planning skipped: game files, keys and scope unchanged since a complete run");
+            if (!planUnchanged) Parallel.For(0, plannedEntries.Count, new ParallelOptions { MaxDegreeOfParallelism = planParallelism, CancellationToken = ct }, i =>
             {
                 var entry = plannedEntries[i];
                 var fp = ExtractionService.FingerprintOf(entry);
@@ -895,6 +903,7 @@ public sealed class PipelineOrchestrator : IDisposable
                 planResults[i] = (false, entry, null);
             });
 
+            if (planUnchanged) skippedUnchanged = plannedEntries.Count;
             foreach (var r in planResults)
             {
                 if (r.Entry == null) continue;
@@ -1044,6 +1053,9 @@ public sealed class PipelineOrchestrator : IDisposable
                 if (!string.IsNullOrWhiteSpace(c.KeyGuid))
                     checkpoint.ContainerKeyGuids[c.ContainerName] = c.KeyGuid;
             }
+            // Failed items are kept as they are: they failed for the same inputs (a container waiting for its key stays waiting), and
+            // "retry failed" runs them again. Only a cancelled run records nothing.
+            checkpoint.CleanPlanFingerprint = !ct.IsCancellationRequested ? planKey : "";
             if (_activeScope == ExtractScope.Full && !retryFailedOnly)
             {
                 checkpoint.ExtractorVersion = ExtractionService.CurrentExtractorVersion;
@@ -1589,20 +1601,8 @@ public sealed class PipelineOrchestrator : IDisposable
         MoveWithRetry(tmp, file);
     }
 
-    private static string? DetectGameVersionQuick(string gameDir)
-    {
-        try
-        {
-            var vt = Path.Combine(gameDir, "SilverPalace", "Saved", "Version", "Version.txt");
-            if (File.Exists(vt))
-            {
-                var m = System.Text.RegularExpressions.Regex.Match(File.ReadAllText(vt), @"\d+(?:\.\d+){2,}");
-                if (m.Success) return m.Value;
-            }
-        }
-        catch (IOException) { }
-        return null;
-    }
+    private static string? DetectGameVersionQuick(string gameDir) =>
+        DeducerSettings.ReadVersionFromGameDir(gameDir);
 
     private static long GetFreeDiskBytes(string path)
     {

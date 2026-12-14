@@ -847,7 +847,23 @@ internal sealed class Backend : IDisposable
                 return Reply.Bytes(s.Media.ReflectionMap(Need("path"), tint, angle, Text("sky") is "1"));
             }
             case ("GET", "world/scene"):
-                return Reply.Json(s.Media.ReadWorldScene(Need("path"), offset, Number("limit") ?? 250));
+            {
+                // Kept on disk, so a second open of a map does not parse its cells again. The key holds the build id of
+                // the reader; offset and limit are clamped as ReadPage clamps them.
+                var scenePath = Need("path");
+                var (pageStart, pageSize) = (Math.Max(0, offset), Math.Clamp(Number("limit") ?? 250, 1, 2000));
+                // CachedVfxJson answers null for a FileNotFoundException from the read (a missing map already threw while
+                // the key was made), so keep that exception: it names the file that is really missing.
+                FileNotFoundException? missing = null;
+                var scenePage = s.Media.CachedVfxJson($"world-scene-v3-{pageStart}-{pageSize}", scenePath, () =>
+                {
+                    try { return s.Media.ReadWorldScene(scenePath, pageStart, pageSize); }
+                    catch (FileNotFoundException notFound) { missing = notFound; throw; }
+                }, Reply.JsonOptions);
+                return scenePage != null
+                    ? Reply.Bytes(scenePage, "application/json; charset=utf-8")
+                    : throw (missing ?? new FileNotFoundException($"{scenePath}: a file this map needs could not be read"));
+            }
             case ("POST", "world/materials"):
             {
                 var req = Body<WorldMaterialsRequest>();
@@ -1124,9 +1140,13 @@ internal sealed class Backend : IDisposable
                 return Reply.Json(s.Audio.VideoCues(video, Text("voice"), Text("text") ?? s.Settings.Language));
             case ("GET", "audio/cues"):
                 var sequence = s.Library.Get(Need("path")).Path;
-                var (start, fps, events) = s.Media.SequenceEvents(sequence);
-                return Reply.Json(s.Audio.SequenceCues(sequence, events.Select(e => new SequenceEvent(e.Time, e.Id)).ToArray(), start, fps,
-                    Text("voice"), Text("text") ?? s.Settings.Language));
+                var (voice, textLang) = (Text("voice"), Text("text") ?? s.Settings.Language);
+                // Kept on disk (about 20 s for an open-world cut, at every open and every reload).
+                return Reply.Json(s.Media.CachedIndexJson($"cues-v1|{sequence}|{voice}|{textLang}", () =>
+                {
+                    var (start, fps, events) = s.Media.SequenceEvents(sequence);
+                    return s.Audio.SequenceCues(sequence, events.Select(e => new SequenceEvent(e.Time, e.Id)).ToArray(), start, fps, voice, textLang);
+                }));
 
             case ("GET", "story/levels"):
                 var levelSequence = s.Library.Get(Need("path")).Path;
@@ -1183,6 +1203,19 @@ internal sealed class Backend : IDisposable
             using var proc = Process.GetCurrentProcess();
             var ws = proc.WorkingSet64;
             var managed = GC.GetTotalMemory(false);
+            // A few seconds after a load settles, give back what the garbage collector holds (no cache is dropped): loading a
+            // scene leaves gigabytes of garbage in the managed heap and the process keeps it until the next collection.
+            if (now - Interlocked.Read(ref _lastActivityTicks) >= 8_000 && elapsed >= 20_000 && managed > 500L * 1024 * 1024 && Interlocked.CompareExchange(ref _trimming, 1, 0) == 0)
+            {
+                try
+                {
+                    GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+                    GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+                    if (OperatingSystem.IsWindows()) SetProcessWorkingSetSize(proc.Handle, -1, -1);
+                }
+                finally { Interlocked.Exchange(ref _trimming, 0); Interlocked.Exchange(ref _lastAutoTrimTicks, Environment.TickCount64); }
+                return;
+            }
             var idle = now - Interlocked.Read(ref _lastActivityTicks) >= 60_000;
             var overIdleLimit = idle && elapsed >= 60_000 && (ws > 1_400L * 1024 * 1024 || managed > 950L * 1024 * 1024);
             var overHardLimit = ws > 2_200L * 1024 * 1024 || managed > 1_800L * 1024 * 1024;

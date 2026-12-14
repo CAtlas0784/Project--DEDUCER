@@ -1,6 +1,8 @@
 using System.Runtime.Versioning;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using Deducer.Core.Archives;
 using Microsoft.Win32;
 
 namespace Deducer.Core.Config;
@@ -111,6 +113,12 @@ public sealed class DeducerSettings
     public string UnrealProjectPath { get; private set; } = "";
     public string BlenderPath { get; private set; } = "";
     public string PreferredRenderer { get; private set; } = "";
+    /// <summary>
+    /// A web page that lists AES keys in FModel's format (<c>mainKey</c> and <c>dynamicKeys</c> of guid and key). Empty turns it
+    /// off. A key from it is used only when it opens a container of the selected game, so keys of another build change nothing.
+    /// </summary>
+    public string KeyEndpoint { get; private set; } = DefaultKeyEndpoint;
+    public const string DefaultKeyEndpoint = "https://formagGinoo.github.io/silverpalace-keys/keys.json";
     public int DefaultRenderWidth { get; private set; } = 1280;
     public int DefaultRenderHeight { get; private set; } = 720;
     public int DefaultRenderSamples { get; private set; } = 24;
@@ -173,6 +181,8 @@ public sealed class DeducerSettings
         s.UnrealProjectPath = Text(json, "unreal_project_path") ?? "";
         s.BlenderPath = Text(json, "blender_path") ?? "";
         s.PreferredRenderer = Text(json, "preferred_renderer") ?? "";
+        // Missing: the default page. Present and empty: the user turned it off.
+        s.KeyEndpoint = json.ContainsKey("key_endpoint") ? Text(json, "key_endpoint") ?? "" : DefaultKeyEndpoint;
         s.DefaultRenderWidth = Math.Clamp(Int(json, "default_render_width", 1280), 320, 3840);
         s.DefaultRenderHeight = Math.Clamp(Int(json, "default_render_height", 720), 240, 2160);
         s.DefaultRenderSamples = Math.Clamp(Int(json, "default_render_samples", 24), 4, 256);
@@ -473,18 +483,35 @@ public sealed class DeducerSettings
         return results;
     }
 
-    private static string? ReadVersionFromGameDir(string gameDir)
+    internal static string? ReadVersionFromGameDir(string gameDir)
     {
         try
         {
-            var versionTxt = Path.Combine(gameDir, "SilverPalace", "Saved", "Version", "Version.txt");
-            if (File.Exists(versionTxt))
+            static string? FirstVersion(string file) =>
+                File.Exists(file) && Regex.Match(File.ReadAllText(file), @"\d+(?:\.\d+){2,}") is { Success: true } m ? m.Value : null;
+
+            if (FirstVersion(Path.Combine(gameDir, "SilverPalace", "Saved", "Version", "Version.txt")) is { } savedVer)
+                return savedVer;
+
+            var persistentPaks = Path.Combine(gameDir, "SilverPalace", "Saved", "PersistentDownloadDir", "Paks");
+            if (Directory.Exists(persistentPaks))
             {
-                var m = System.Text.RegularExpressions.Regex.Match(File.ReadAllText(versionTxt), @"\d+(?:\.\d+){2,}");
-                if (m.Success) return m.Value;
+                var best = Directory.EnumerateDirectories(persistentPaks)
+                    .Select(d => CopyRules.VersionOf(Path.GetFileName(d)))
+                    .Where(v => !string.IsNullOrEmpty(v))
+                    .OrderByDescending(v => Version.TryParse(v, out var parsed) ? parsed : new Version(0, 0, 0, 0))
+                    .ThenByDescending(v => v, StringComparer.Ordinal)
+                    .FirstOrDefault();
+                if (!string.IsNullOrEmpty(best)) return best;
             }
+
+            if (FirstVersion(Path.Combine(gameDir, "SilverPalace", "Content", "Paks", "version.txt")) is { } pakVer)
+                return pakVer;
+
+            if (FirstVersion(Path.Combine(gameDir, "SDKGamedata", "Version", "game.conf.dat")) is { } sdkVer)
+                return sdkVer;
         }
-        catch (IOException) { }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         return null;
     }
 

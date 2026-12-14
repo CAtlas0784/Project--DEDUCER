@@ -113,14 +113,29 @@ export default function World({ params }: PageProps) {
     vp.scene.add(streamer.root)
 
     let cullAccum = 0
+    const lastCullPos = new THREE.Vector3()
+    const lastCullDir = new THREE.Vector3(0, 0, -1)
+    const curDir = new THREE.Vector3()
+    const lastStreamDir = new THREE.Vector3(0, 0, -1)
     vp.onFrame = (delta) => {
       cullAccum += delta
-      if (cullAccum >= 0.4) {
+      vp.camera.getWorldDirection(curDir)
+      if (
+        cullAccum >= 0.4
+        || vp.camera.position.distanceToSquared(lastCullPos) > 0.25
+        || curDir.dot(lastCullDir) < 0.9994
+      ) {
         cullAccum = 0
-        streamer.updateCulling(vp.camera.position, 1600)
-        if (autoStream && vp.orbit.target.distanceToSquared(lastStreamTargetRef.current) > 80 * 80) {
+        lastCullPos.copy(vp.camera.position)
+        lastCullDir.copy(curDir)
+        streamer.updateCulling(vp.camera.position, 1600, undefined, vp.camera, vp.renderer.shadowMap.enabled)
+        if (
+          autoStream
+          && (vp.orbit.target.distanceToSquared(lastStreamTargetRef.current) > 80 * 80 || curDir.dot(lastStreamDir) < 0.82)
+        ) {
           lastStreamTargetRef.current.copy(vp.orbit.target)
-          void streamer.streamAround(vp.orbit.target, 80)
+          lastStreamDir.copy(curDir)
+          void streamer.streamAround(vp.orbit.target, 80, vp.camera)
         }
       }
       if (selHelperRef.current && selHelperRef.current.visible) {
@@ -202,7 +217,7 @@ export default function World({ params }: PageProps) {
       vp.orbit.update()
       vp.nav.setHome()
       lastStreamTargetRef.current.copy(target)
-      streamer.updateCulling(vp.camera.position, 2400)
+      streamer.updateCulling(vp.camera.position, 2400, undefined, vp.camera, vp.renderer.shadowMap.enabled)
       return
     }
 
@@ -230,7 +245,7 @@ export default function World({ params }: PageProps) {
       framedOnceRef.current = true
       vp.frame(box)
       lastStreamTargetRef.current.copy(vp.orbit.target)
-      streamer.updateCulling(vp.camera.position, 2400)
+      streamer.updateCulling(vp.camera.position, 2400, undefined, vp.camera, vp.renderer.shadowMap.enabled)
     }
   }, [stats?.renderables, stats?.streamedCells, stats?.loading])
 

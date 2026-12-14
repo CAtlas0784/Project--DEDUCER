@@ -93,6 +93,7 @@ export class Character {
   private skinned: Set<number> | null = null
   private morphsDirty = true
   private hadBoneEdits = true
+  private readonly restSphere = new THREE.Sphere()
 
   constructor(textures: TextureStore) { this.textures = textures }
 
@@ -145,6 +146,7 @@ export class Character {
         part.json = null
       }
     }
+    this.bounds().getBoundingSphere(this.restSphere)
     return errors
   }
 
@@ -653,6 +655,12 @@ export class Character {
       box.union(new THREE.Box3(new THREE.Vector3().fromArray(min), new THREE.Vector3().fromArray(max)))
     }
     return box
+  }
+
+  worldSphere(out: THREE.Sphere): THREE.Sphere {
+    this.point(-1, out.center)
+    out.radius = Math.max(1.2, this.restSphere.radius * this.group.matrixWorld.getMaxScaleOnAxis() * 1.45 + 1.0)
+    return out
   }
 
   dispose() {

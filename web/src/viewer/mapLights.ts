@@ -16,6 +16,8 @@ export interface MapLightJson {
   /** `unit` × the component's own intensity, and the temperature tint `color` holds: for a sequence's keys. */
   unit?: number
   tint?: [number, number, number] | null
+  useTemperature?: boolean
+  tempTint?: [number, number, number] | null
   /** Candelas (inverse-squared), raw brightness (exponent falloff) or lux (directional). */
   intensity: number
   range: number
@@ -55,7 +57,7 @@ export interface MapLightingJson {
   mainActor?: string | null
   grades?: { priority: number; min?: [number, number, number] | null; max?: [number, number, number] | null; blendRadius: number; values: Grade }[] | null
   effects?: { system: string; position: [number, number, number]; rotation: [number, number, number, number]; scale: [number, number, number] }[] | null
-  mainLight?: { intensity: number; color: [number, number, number]; direction: [number, number, number] } | null
+  mainLight?: { intensity: number; color: [number, number, number]; direction: [number, number, number]; useTemperature?: boolean; tempTint?: [number, number, number] | null } | null
 }
 
 // Unreal's exponent falloff, pow(1 - saturate(d²/R²), E), is far tighter than three.js's window for large E. A
@@ -103,7 +105,7 @@ function shadowed(light: THREE.SpotLight | THREE.DirectionalLight, size: number)
   light.shadow.normalBias = 0.03
 }
 
-interface Placed extends MapLightJson { level: string; world: THREE.Vector3; aim: THREE.Vector3 }
+interface Placed extends MapLightJson { level: string; world: THREE.Vector3; aim: THREE.Vector3; key?: string }
 /** A shot's own light level and the root time range it is loaded in. */
 interface ShotLights { start: number; end: number; level: string; lights: Placed[]; main: MapLightingJson['mainLight']; ev: number | null; reflections: Reflection[]; post: PostSettings | null; manualActor?: string; mainActor?: string }
 interface Reflection { shape: MapReflectionJson['shape']; centre: THREE.Vector3; extent: THREE.Vector3; volume: number; texture: THREE.DataTexture }
@@ -111,12 +113,14 @@ interface Reflection { shape: MapReflectionJson['shape']; centre: THREE.Vector3;
 /** `ReflectionCube.Width`/`Height`: RGBA half floats, which three.js turns into its PMREM cube itself. */
 const ENV_WIDTH = 1024, ENV_HEIGHT = 512
 const environments = new Map<string, Promise<THREE.DataTexture | null>>()
-function environment(r: MapReflectionJson): Promise<THREE.DataTexture | null> {
+/** `whole`: keep a sky's lower half, which lighting takes as black; seen as a background it is part of the picture. */
+function environment(r: MapReflectionJson, whole = false): Promise<THREE.DataTexture | null> {
+  const black = r.shape === 'sky' && !whole
   const tint = r.tint.map((v) => v.toFixed(4)).join(',')
-  const key = `${r.cubemap}|${tint}|${r.angle}|${r.shape === 'sky'}`
+  const key = `${r.cubemap}|${tint}|${r.angle}|${black}`
   let found = environments.get(key)
   if (!found) {
-    found = getBinary('world/cubemap', { path: r.cubemap, tint, angle: String(r.angle), sky: r.shape === 'sky' ? '1' : '0' })
+    found = getBinary('world/cubemap', { path: r.cubemap, tint, angle: String(r.angle), sky: black ? '1' : '0' })
       .then((buffer) => {
         const texture = new THREE.DataTexture(new Uint16Array(buffer), ENV_WIDTH, ENV_HEIGHT, THREE.RGBAFormat, THREE.HalfFloatType)
         texture.mapping = THREE.EquirectangularReflectionMapping
@@ -180,6 +184,8 @@ export class MapLightRig {
   /** What shiny surfaces reflect where the camera looks; null when the map has no authored cubemap. Set by `update`. */
   reflection: THREE.DataTexture | null = null
   private reflections: Reflection[] = []
+  /** The map's own sky cube, for the background; null when the map has none. */
+  sky: THREE.DataTexture | null = null
   /** The effects the levels place themselves; `MapEffects` runs them. */
   effects: MapEffect[] = []
   private grades: { level: string; priority: number; box: THREE.Box3 | null; blend: number; values: Grade }[] = []
@@ -206,6 +212,8 @@ export class MapLightRig {
   private frames = 0
   private lastOff = ''
   private loadToken = 0
+  /** Keys (`level|id|actor`) of the lights in the pool after the last pick: they rank higher next time (hysteresis). */
+  private pooled = new Set<string>()
 
   constructor() {
     for (let i = 0; i < POINTS; i++) { const l = new THREE.PointLight(0xffffff, 0); this.points.push(l); this.group.add(l) }
@@ -253,8 +261,13 @@ export class MapLightRig {
     this.lastPos.set(Infinity, 0, 0)
   }
 
-  /** Reads the lights of the map and every sublevel, placed with the sublevel's own transform. */
-  async load(mapPath: string, overview: WorldOverview, signal?: AbortSignal) {
+  /**
+   * Reads the lights of the map and every sublevel, placed with the sublevel's own transform. `world` is the map a level
+   * instance is placed in (its persistent level only, at the world's own coordinates). Only its sky cube (the background
+   * seen through windows) and its height fog are taken, each where the instance has none: its sun and sky light would
+   * light the interior through the ceiling while shadows are off, and its grades, lights and effects belong elsewhere.
+   */
+  async load(mapPath: string, overview: WorldOverview, signal?: AbortSignal, base = new THREE.Matrix4(), world?: string) {
     const token = ++this.loadToken
     this.lights = []
     this.sunSource = null
@@ -262,21 +275,33 @@ export class MapLightRig {
     this.exposure = null
     this.reflections = []
     this.reflection = null
+    this.sky = null
     this.effects = []
     this.grades = []
     this.fogs = []
-    const levels: { path: string; matrix: THREE.Matrix4 }[] = [{ path: mapPath, matrix: new THREE.Matrix4() }]
+    const levels: { path: string; matrix: THREE.Matrix4; around?: boolean }[] = [{ path: mapPath, matrix: base.clone() }]
     for (const s of overview.streamingLevels) {
       if (s.state !== 'readable' || !s.packagePath) continue
       const m = new THREE.Matrix4().compose(new THREE.Vector3(...s.position), new THREE.Quaternion(...s.rotation), new THREE.Vector3(...s.scale))
-      levels.push({ path: s.packagePath, matrix: m })
+      levels.push({ path: s.packagePath, matrix: base.clone().multiply(m) })
     }
+    if (world && world !== mapPath) levels.push({ path: world, matrix: new THREE.Matrix4(), around: true })
     for (const lv of levels) {
       const data = await get<MapLightingJson>('world/lights', { path: lv.path }, signal).catch(() => null)
       if (token !== this.loadToken || signal?.aborted) return
       if (!data) continue
       const level = levelKey(lv.path)
       const turn = new THREE.Matrix3().setFromMatrix4(lv.matrix)
+      if (lv.around) {
+        if (data.fog && !this.fogs.length) this.fogs.push({ level, fog: data.fog })
+        const skyCube = this.sky ? undefined : data.reflections?.find((r) => r.shape === 'sky')
+        if (skyCube) {
+          const texture = await environment(skyCube, true)
+          if (token !== this.loadToken || signal?.aborted) return
+          this.sky = texture
+        }
+        continue
+      }
       for (const l of data.lights) {
         if (!(l.intensity > 0) || l.affects === 'none') continue
         const placed: Placed = { ...l, level, world: new THREE.Vector3(...l.position).applyMatrix4(lv.matrix), aim: new THREE.Vector3(...l.direction).applyMatrix3(turn).normalize() }
@@ -295,6 +320,12 @@ export class MapLightRig {
       const reflections = await reflectionsOf(data.reflections, lv.matrix)
       if (token !== this.loadToken || signal?.aborted) return
       this.reflections.push(...reflections)
+      const skyCube = this.sky ? undefined : data.reflections?.find((r) => r.shape === 'sky')
+      if (skyCube) {
+        const texture = await environment(skyCube, true)
+        if (token !== this.loadToken || signal?.aborted) return
+        this.sky = texture
+      }
       if (data.sky && !this.skyBase) {
         this.skyBase = data.sky.sh.map((v, i) => v * data.sky!.intensity * data.sky!.color[i % 3])
       }
@@ -323,12 +354,22 @@ export class MapLightRig {
     this.lastPos.set(Infinity, 0, 0)
   }
 
+  private readonly lightFrustum = new THREE.Frustum()
+  private readonly lightInvMat = new THREE.Matrix4()
+  private readonly lightProjMat = new THREE.Matrix4()
+  private readonly lightSphere = new THREE.Sphere()
+
   /**
    * Fills the pool with the lights that light the view most: lights on, inside the game's draw distance, ranked
    * by their strength where the camera looks. Re-picks only when the view or the loaded levels change.
    */
   update(camera: THREE.Camera, levelsOff: ReadonlySet<string>, actorShown?: ReadonlyMap<string, boolean>,
-    time?: number, shotActors?: ReadonlyMap<string, THREE.Object3D | null>, keys?: ReadonlyMap<string, ShotKeys>) {
+    time?: number, shotActors?: ReadonlyMap<string, THREE.Object3D | null>, keys?: ReadonlyMap<string, ShotKeys>,
+    shotGrade?: Record<string, number[]> | null) {
+    camera.updateMatrixWorld(true)
+    this.lightInvMat.copy(camera.matrixWorld).invert()
+    this.lightProjMat.multiplyMatrices(camera.projectionMatrix, this.lightInvMat)
+    this.lightFrustum.setFromProjectionMatrix(this.lightProjMat)
     const pos = camera.getWorldPosition(new THREE.Vector3())
     const dir = camera.getWorldDirection(new THREE.Vector3())
     // The sequence hides some light actors itself (`level|actor` → shown).
@@ -339,8 +380,20 @@ export class MapLightRig {
     const keyed = (level: string, actor?: string) => (actor ? keys?.get(`${level}|${actor}`) : undefined)
     const mainShot = shot.find((s) => s.main) ?? null
     this.setMain(mainShot)
-    const mainKey = mainShot && keyed(mainShot.level, mainShot.mainActor)?.main
-    if (mainShot?.main) this.main.intensity = (mainKey ?? mainShot.main.intensity) * this.scale.main
+    const mainKeys = mainShot ? keyed(mainShot.level, mainShot.mainActor) : undefined
+    if (mainShot?.main) {
+      this.main.intensity = (mainKeys?.main ?? mainShot.main.intensity) * this.scale.main
+      const m = mainShot.main
+      const baseTemp = m.useTemperature ?? false
+      const wantTemp = mainKeys?.mainUseTemperature ?? baseTemp
+      const tt = m.tempTint
+      const mColor: [number, number, number] = baseTemp === wantTemp || !tt
+        ? m.color
+        : wantTemp
+          ? [m.color[0] * tt[0], m.color[1] * tt[1], m.color[2] * tt[2]]
+          : [tt[0] > 1e-4 ? m.color[0] / tt[0] : m.color[0], tt[1] > 1e-4 ? m.color[1] / tt[1] : m.color[1], tt[2] > 1e-4 ? m.color[2] / tt[2] : m.color[2]]
+      this.main.color.setRGB(-Math.max(mColor[0], 1e-4), mColor[1], mColor[2])
+    }
     // Unreal: exposure = 1 / (1.2 · 2^EV100).
     const exposed = shot.find((s) => s.ev != null)
     // Manual exposure: EV100 is minus the bias.
@@ -354,10 +407,21 @@ export class MapLightRig {
       const key = `${level_.level}|${level_.actor.toLowerCase()}`
       let l = level_
       const values = keys?.get(key)
-      if (values?.intensity !== undefined || values?.color) {
-        const tint = l.tint ?? [1, 1, 1]
-        l = { ...l, intensity: values.intensity !== undefined ? values.intensity * (l.unit ?? 1) : l.intensity,
-          color: values.color ? [values.color[0] * tint[0], values.color[1] * tint[1], values.color[2] * tint[2]] : l.color }
+      if (values?.intensity !== undefined || values?.color || values?.castShadows !== undefined || values?.useTemperature !== undefined) {
+        const restTemp = l.useTemperature ?? Boolean(l.tint)
+        const activeTemp = values.useTemperature ?? restTemp
+        const tt = l.tempTint ?? l.tint
+        let col = values.color
+        if (!col) {
+          col = restTemp && tt ? [tt[0] > 1e-4 ? l.color[0] / tt[0] : l.color[0], tt[1] > 1e-4 ? l.color[1] / tt[1] : l.color[1], tt[2] > 1e-4 ? l.color[2] / tt[2] : l.color[2]] : l.color
+        }
+        const tint = activeTemp && tt ? tt : [1, 1, 1]
+        l = {
+          ...l,
+          intensity: values.intensity !== undefined ? values.intensity * (l.unit ?? 1) : l.intensity,
+          color: [col[0] * tint[0], col[1] * tint[1], col[2] * tint[2]],
+          shadows: values.castShadows ?? l.shadows,
+        }
         // Keys change from frame to frame: the pool must be filled again.
         moving = true
       }
@@ -370,7 +434,8 @@ export class MapLightRig {
       moving = true
     }
     const off = [...levelsOff].sort().join(',') + '#' + [...hiddenActors].sort().join(',') + '#' + shot.map((s) => s.level).join(',')
-    this.gradeNow = this.gradeAt(pos, levelsOff)
+    const baseGrade = this.gradeAt(pos, levelsOff)
+    this.gradeNow = shotGrade ? { ...(baseGrade ?? {}), ...shotGrade } : baseGrade
     this.fogNow = this.fogs.find((f) => !levelsOff.has(f.level))?.fog ?? null
     // Also for meshes streamed while paused.
     this.aimShadows(pos.clone().addScaledVector(dir, 4))
@@ -388,10 +453,14 @@ export class MapLightRig {
       if (levelsOff.has(l.level) || hiddenActors.has(`${l.level}|${l.actor.toLowerCase()}`)) return 0
       const fromCamera = l.world.distanceTo(pos)
       if (l.maxDistance > 0 && fromCamera > l.maxDistance) return 0
+      if (fromCamera > l.range && !this.lightFrustum.intersectsSphere(this.lightSphere.set(l.world, l.range))) return 0
       const d = Math.min(l.world.distanceTo(focus), fromCamera)
       if (d >= l.range) return 0
       const strength = l.exponent > 0 ? l.intensity * (1 - (d / l.range) ** 2) ** l.exponent : l.intensity / Math.max(d * d, 1)
-      return strength * Math.max(l.color[0], l.color[1], l.color[2])
+      // A light already in the pool keeps its place against one that ranks 25% higher: lights near the cut-off would
+      // otherwise swap in and out as the camera (or a keyed shot light) moves, and the picture blinks.
+      const key = (l.key ??= `${l.level}|${l.id}|${l.actor}`)
+      return strength * Math.max(l.color[0], l.color[1], l.color[2]) * (this.pooled.has(key) ? 1.25 : 1)
     }
     const all = shotLights.length ? [...this.lights, ...shotLights] : this.lights
     const pick = (kind: (l: Placed) => boolean, n: number) => all.filter(kind).map((l) => ({ l, r: rank(l) }))
@@ -401,6 +470,7 @@ export class MapLightRig {
     const ranked = pick((l) => l.kind !== 'point', SPOTS)
     const casting = ranked.filter((l) => l.shadows).slice(0, SHADOW_SPOTS)
     const spots: (Placed | undefined)[] = [...casting, ...Array<undefined>(SHADOW_SPOTS - casting.length), ...ranked.filter((l) => !casting.includes(l))]
+    this.pooled = new Set([...points, ...ranked].map((l) => l.key!))
     this.enrol()
     this.points.forEach((light, i) => this.assign(light, points[i]))
     this.spots.forEach((light, i) => this.assign(light, spots[i]))
@@ -437,11 +507,29 @@ export class MapLightRig {
     return grade
   }
 
-  /** The sun's shadow box sits around what the camera looks at. */
+  private readonly shadowX = new THREE.Vector3()
+  private readonly shadowY = new THREE.Vector3()
+  private readonly shadowZ = new THREE.Vector3()
+  private static readonly up = new THREE.Vector3(0, 1, 0)
+
+  /**
+   * The sun's shadow box sits around what the camera looks at. Its centre moves in whole shadow-map texels along the
+   * light's own axes: a box that follows the camera by fractions of a texel makes every shadow edge crawl and shimmer.
+   */
   private aimShadows(centre: THREE.Vector3) {
     const light = this.sun
     const travel = light.target.position.clone().sub(light.position).normalize()
     if (!travel.lengthSq()) return
+    // The shadow camera looks along `travel`; three.js's lookAt gives it z = -travel, x = up × z, y = z × x.
+    const z = this.shadowZ.copy(travel).negate()
+    const x = this.shadowX.crossVectors(MapLightRig.up, z)
+    if (x.lengthSq() > 1e-6) {
+      x.normalize()
+      const y = this.shadowY.crossVectors(z, x)
+      const texel = (2 * SHADOW_REACH) / light.shadow.mapSize.x
+      const a = Math.round(centre.dot(x) / texel) * texel, b = Math.round(centre.dot(y) / texel) * texel
+      centre = this.shadowZ.multiplyScalar(centre.dot(z)).addScaledVector(x, a).addScaledVector(y, b)
+    }
     light.target.position.copy(centre)
     light.position.copy(centre).addScaledVector(travel, -40)
     light.target.updateMatrixWorld()
@@ -457,6 +545,7 @@ export class MapLightRig {
       const solid = [mesh.material].flat().some((m) => m.depthWrite && m.blending === THREE.NormalBlending)
       mesh.geometry.boundingSphere ?? mesh.geometry.computeBoundingSphere()
       mesh.castShadow = solid && (mesh.geometry.boundingSphere?.radius ?? 0) < 60
+      mesh.userData.baseCastShadow = mesh.castShadow
       mesh.receiveShadow = true
     })
   }

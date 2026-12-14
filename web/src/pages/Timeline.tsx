@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { Aperture, AudioLines, Eye, SunDim, EyeOff, Globe, Loader2, Lock, Mic, Music, Maximize2, Minimize2, Pause, Play, Redo2, SkipBack, Sparkles, Undo2, Video, Volume2, VolumeX } from 'lucide-react'
-import { Vector3, type Camera, type Mesh } from 'three'
+import { Aperture, AudioLines, Eye, EyeOff, Globe, Loader2, Lock, Mic, Music, Maximize2, Minimize2, Pause, Play, Redo2, SkipBack, Sparkles, Undo2, Video, Volume2, VolumeX } from 'lucide-react'
+import { Matrix4, PerspectiveCamera, Quaternion, Vector3, type Camera, type Mesh } from 'three'
 import type { PageProps } from '@/App'
 import { get, send, url, type CueSheet, type Section, type Sequence, type SequenceEnvironmentInfo } from '@/lib/api'
 import { go, useDebounced, usePaged } from '@/lib/hooks'
@@ -12,6 +12,7 @@ import { CameraBar, spots } from './models/CameraBar'
 import { ExportVideo } from './TimelineExport'
 import { record } from '@/viewer/record'
 import { TimelineEnvPanel, type TimelineEnvLayers, type TimelineVfxFilter } from './TimelineEnvPanel'
+import { ActorsNotInMap, TimelineEnvReason } from './TimelineEnvReason'
 import { CuePlayer, voiceKey, type CueKind } from '@/viewer/audio'
 import { SoundKinds } from './SoundKinds'
 import { cameraKey, typing } from '@/viewer/navigator'
@@ -42,6 +43,16 @@ const colors: Record<string, string> = {
   slots: 'bg-rose-300/40',
   aspect: 'bg-sky-300/40',
   prestream: 'bg-zinc-300/40',
+  slomo: 'bg-purple-500/40',
+  shadow: 'bg-stone-400/50',
+  lightBool: 'bg-yellow-300/40',
+  gradeVector: 'bg-teal-400/40',
+  materialParam: 'bg-fuchsia-400/40',
+  materialSwap: 'bg-fuchsia-300/40',
+  objectSwap: 'bg-indigo-300/40',
+  // A 3D path baked from its spline (the actor moves along it). `customData` (custom primitive data) is read but has no
+  // colour on purpose: no viewer material uses primitive data indices, so it stays grey.
+  path: 'bg-sky-400/40',
 }
 const played = new Set(Object.keys(colors))
 
@@ -86,6 +97,26 @@ function soundLanes(sheet: CueSheet | null, end: number, t: (th: string, en: str
   })
 }
 
+/** The world transform of a level instance used as a cutscene's set; undefined for a map drawn where it is. */
+function placementOf(info: SequenceEnvironmentInfo | null | undefined, map: string) {
+  const at = info?.candidateMaps?.find((m) => m.mapPath === map)?.placement
+  return at ? new Matrix4().compose(new Vector3(...at.position), new Quaternion(...at.quaternion), new Vector3(1, 1, 1)) : undefined
+}
+
+/** What the resolver adds to a placement since 0.7.22: the world the instance is placed in, and its cells holding the instance's copies. */
+type PlacedIn = { world?: string | null; cells?: string[] | null }
+
+/**
+ * The world a level instance used as the set is placed in (Cut020_H's office stands in SP_OW_Main): drawn around it, at the
+ * world's own coordinates, without the cells that hold the instance's own actor copies. Null for a map drawn where it is.
+ */
+function parentWorldOf(info: SequenceEnvironmentInfo | null | undefined, map: string) {
+  const at = info?.candidateMaps?.find((m) => m.mapPath === map)?.placement
+  const placedIn = at as (typeof at & PlacedIn) | null | undefined
+  if (!at || !placedIn?.world || placedIn.world.toLowerCase() === map.toLowerCase()) return null
+  return { world: placedIn.world, cells: placedIn.cells ?? [], center: [at.position[0], at.position[1], at.position[2]] as [number, number, number] }
+}
+
 export default function Timeline({ params }: PageProps) {
   const { t } = useLang()
   const path = params.get('path') ?? ''
@@ -108,8 +139,9 @@ export default function Timeline({ params }: PageProps) {
   // The game camera's depth of field, for watching and for the exported video.
   const [focusBlur, setFocusBlur] = useState(true)
   const focusBlurRef = useRef(true)
-  // Off unless asked for: shadows draw the set again for each casting light and slow the preparation a lot.
-  const [shadows, setShadows] = useState(false)
+  // Always on (user decision 2026-12-13): the game has shadows, so there is no switch. Shader preparation now compiles each
+  // material once, which removed the cost that made them optional.
+  const shadows = true
   const [lock, setLock] = useState('none')
   const history = useRef<{ past: Snapshot[]; future: Snapshot[] }>({ past: [], future: [] })
   const audio = useRef<CuePlayer>(null)
@@ -124,10 +156,15 @@ export default function Timeline({ params }: PageProps) {
   const [ueImage, setUeImage] = useState<{ path: string; ts: number } | null>(null)
   const [envInfo, setEnvInfo] = useState<SequenceEnvironmentInfo | null>(null)
   const [manualMapPath, setManualMapPath] = useState('')
+  const mapKey = (sequence: string) => `deducer.timelineMap:${sequence}`
   const [envLayers, setEnvLayers] = useState<TimelineEnvLayers>({ terrain: true, buildings: true, props: true, vegetation: true, other: true, atmosphere: true })
   const [envStats, setEnvStats] = useState<WorldStreamStats | null>(null)
   const [vfxFilter, setVfxFilter] = useState<TimelineVfxFilter>({ show: true, character: true, environment: true, particles: true })
   const envStreamerRef = useRef<WorldSceneStreamer | null>(null)
+  /** The world a level-instance set is placed in, streamed around it (`parentWorldOf`). */
+  const parentStreamerRef = useRef<WorldSceneStreamer | null>(null)
+  const parentLoadedRef = useRef('')
+  const [parentStats, setParentStats] = useState<WorldStreamStats | null>(null)
   const storyLevelsRef = useRef<StoryLevels | null>(null)
   /** The map's own lights; `mapLit` once a map with lights has loaded them. */
   const mapLightsRef = useRef<MapLightRig | null>(null)
@@ -163,13 +200,20 @@ export default function Timeline({ params }: PageProps) {
   }, [])
 
   // The same graph loads and unloads the dungeon's sublevels (Cut020 clears the banquet hall at its first frame).
+  // The places of other worlds that this cutscene's map lists: the streamer leaves them out.
+  const foreignLevelsRef = useRef<Promise<ReadonlySet<string>> | undefined>(undefined)
   useEffect(() => {
     storyLevelsRef.current = null
+    foreignLevelsRef.current = undefined
     if (!path) return
     const abort = new AbortController()
-    get<StoryLevels>('story/levels', { path }, abort.signal).then((s) => {
+    const story = get<StoryLevels>('story/levels', { path }, abort.signal)
+    foreignLevelsRef.current = story.then((s) => new Set((s.foreign ?? []).map(levelKey)), () => new Set<string>())
+    story.then((s) => {
       storyLevelsRef.current = s.levels.length ? s : null
       evalDirty.current = true
+      // A map kept from the previous cutscene may have skipped a level this one's story uses.
+      void envStreamerRef.current?.requireLevels(s.levels.map((l) => levelKey(l.path)))
     }).catch(() => {})
     return () => abort.abort()
   }, [path])
@@ -196,6 +240,8 @@ export default function Timeline({ params }: PageProps) {
     return () => {
       envStreamerRef.current?.dispose()
       envStreamerRef.current = null
+      parentStreamerRef.current?.dispose()
+      parentStreamerRef.current = null
       mapLightsRef.current?.dispose()
       mapLightsRef.current = null
       mapEffectsRef.current?.dispose()
@@ -212,21 +258,37 @@ export default function Timeline({ params }: PageProps) {
     setEnvInfo(null)
     setManualMapPath('')
     setEnvStats(null)
+    setParentStats(null)
     envLoadedMapRef.current = ''
+    parentLoadedRef.current = ''
     if (envStreamerRef.current) envStreamerRef.current.root.visible = false
+    if (parentStreamerRef.current) parentStreamerRef.current.root.visible = false
     if (!path) return
     const abort = new AbortController()
+    // The map chosen by hand for this cutscene comes back with the info, so it streams with the same stage.
+    const resolved = (info: SequenceEnvironmentInfo) => {
+      if (abort.signal.aborted) return
+      const chosen = localStorage.getItem(mapKey(path)) ?? ''
+      setEnvInfo(info)
+      setManualMapPath(chosen)
+      if (chosen || info.primaryMapPath) setShowEnv(true)
+    }
     get<SequenceEnvironmentInfo>('sequence/environment', { path }, abort.signal)
-      .then((info) => {
-        if (!abort.signal.aborted) {
-          setEnvInfo(info)
-          if (info.primaryMapPath) setShowEnv(true)
-        }
-      })
+      .then(resolved)
       // No environment info: play without a map rather than hold Play forever (L16).
-      .catch(() => { if (!abort.signal.aborted) setEnvInfo({} as SequenceEnvironmentInfo) })
+      .catch(() => resolved({ sequencePath: path, resolutionStatus: 'none', method: '', confidence: '', provenance: [], candidateMaps: [], selectedCells: [] }))
     return () => abort.abort()
   }, [path])
+
+  /** A map picked by hand is kept for this cutscene; picking the resolver's own goes back to Auto. */
+  const chooseMap = (map: string) => {
+    const manual = map === envInfo?.primaryMapPath ? '' : map
+    if (path) {
+      if (manual) localStorage.setItem(mapKey(path), manual)
+      else localStorage.removeItem(mapKey(path))
+    }
+    setManualMapPath(manual)
+  }
 
   // Lazily stream & display the real Game Environment without interrupting playback or audio
   const effectiveEnvMap = manualMapPath || envInfo?.primaryMapPath || ''
@@ -265,19 +327,71 @@ export default function Timeline({ params }: PageProps) {
     streamer.layers.vegetation.visible = envLayers.vegetation
     streamer.layers.other.visible = envLayers.other
     if (envLoadedMapRef.current !== effectiveEnvMap) {
+      if (!envInfo || (!manualMapPath && !player)) return
       envLoadedMapRef.current = effectiveEnvMap
       // cameraFocus is the stage (the shots' anchor, or the median of the actors), or the map's own focus when the stage is unknown.
       const center = envInfo?.cameraFocus ?? envInfo?.stageBounds?.center
       const stageCenter: [number, number, number] | null = center && center.length >= 3 ? [center[0], center[1], center[2]] : null
+      const aspect = v.camera.aspect > 0 ? v.camera.aspect : 16 / 9
+      const cameraFrustums = !manualMapPath && player ? player.collectCameraFrustums(aspect, clockRef.current.time) : undefined
       void streamer.loadMap(effectiveEnvMap, {
+        skipSublevels: foreignLevelsRef.current,
+        placement: placementOf(envInfo, effectiveEnvMap),
         stageCenter,
         recommendedCells: envInfo?.selectedCells ?? null,
-        maxInitialDetailCells: 160,
+        maxInitialDetailCells: cameraFrustums?.length ? 96 : 160,
         maxSublevels: 24,
         rangeScale: 0.5,
+        cameraFrustums: cameraFrustums?.length ? cameraFrustums : undefined,
       })
     }
-  }, [showEnv, effectiveEnvMap, envLayers, envInfo, mapLit, shadows])
+  }, [showEnv, effectiveEnvMap, envLayers, envInfo, mapLit, shadows, player, manualMapPath])
+
+  // A level instance used as the set stands in a world (Cut020_H's office in SP_OW_Main): the shots that look out of it
+  // see that world. Its cells within the game's loading ranges of the placement stream in a second streamer, at the
+  // world's own coordinates; the cells holding the instance's own copies stay hidden, since the instance draws them.
+  const parentWorld = useMemo(() => parentWorldOf(envInfo, effectiveEnvMap), [envInfo, effectiveEnvMap])
+  useEffect(() => {
+    const v = viewport.current
+    if (!v) return
+    if (!showEnv || !parentWorld) {
+      if (parentStreamerRef.current) parentStreamerRef.current.root.visible = false
+      return
+    }
+    envTexturesRef.current ??= new TextureStore(v.renderer, 2048)
+    if (!parentStreamerRef.current) {
+      const streamer = new WorldSceneStreamer(envTexturesRef.current, (st) => setParentStats(st))
+      streamer.missingGroup.visible = false
+      v.scene.add(streamer.root)
+      parentStreamerRef.current = streamer
+    }
+    const streamer = parentStreamerRef.current
+    streamer.root.visible = true
+    streamer.layers.terrain.visible = envLayers.terrain
+    streamer.layers.buildings.visible = envLayers.buildings
+    streamer.layers.props.visible = envLayers.props
+    streamer.layers.vegetation.visible = envLayers.vegetation
+    streamer.layers.other.visible = envLayers.other
+    const key = `${effectiveEnvMap}|${parentWorld.world}`
+    if (parentLoadedRef.current === key || !envInfo || (!manualMapPath && !player)) return
+    parentLoadedRef.current = key
+    const aspect = v.camera.aspect > 0 ? v.camera.aspect : 16 / 9
+    const cameraFrustums = !manualMapPath && player ? player.collectCameraFrustums(aspect, clockRef.current.time) : undefined
+    // The instance is drawn by the main streamer: a sublevel entry for it in the world must not load it again.
+    const own = levelKey(effectiveEnvMap)
+    const skip = (foreignLevelsRef.current ?? Promise.resolve(new Set<string>())).then((s) => new Set([...s, own]), () => new Set([own]))
+    void streamer.loadMap(parentWorld.world, {
+      skipSublevels: skip,
+      stageCenter: parentWorld.center,
+      maxInitialDetailCells: cameraFrustums?.length ? 96 : 160,
+      maxSublevels: 24,
+      // The world's own loading ranges around the placement (the main grid's for its cells).
+      rangeScale: 1,
+      cameraFrustums: cameraFrustums?.length ? cameraFrustums : undefined,
+    }).catch(() => {})
+    // loadMap reset the level states synchronously; cells that arrive later follow these.
+    if (parentWorld.cells.length) streamer.setLevelShown(new Map(parentWorld.cells.map((c) => [levelKey(c), false])))
+  }, [showEnv, parentWorld, effectiveEnvMap, envLayers, envInfo, player, manualMapPath])
 
   // Level actors the sequence possesses: like the game, bind them only when their level is loaded, and let the
   // sequence's copy replace the map's (a door it opens, a lamp it hides).
@@ -286,12 +400,23 @@ export default function Timeline({ params }: PageProps) {
   // restarts the shader warm-up. Reset when the cutscene or the map changes.
   const [envFirstPass, setEnvFirstPass] = useState('')
   const envKey = `${path}|${effectiveEnvMap}`
+  // The story's levels (a room's level instance a shot needs) are asked for once the sequence is read, usually after the map's
+  // first pass: Play waits for that too, or the set comes in piece by piece after it starts.
+  const [levelsAsked, setLevelsAsked] = useState('')
   // Only this cutscene's own load counts: the streamer also reports between loads (culling, the previous scene),
   // and a "not loading" from before the load starts would release Play over an empty set.
   const envSawLoading = useRef('')
   if (envStats?.loading) envSawLoading.current = envKey
-  if (envStats && !envStats.loading && envStats.overview && envSawLoading.current === envKey && envFirstPass !== envKey) setEnvFirstPass(envKey)
+  if (envStats && !envStats.loading && envStats.overview && envSawLoading.current === envKey && levelsAsked === envKey && envFirstPass !== envKey) setEnvFirstPass(envKey)
   const envReady = envFirstPass === envKey
+  // The same latch for the world around a level instance. No overview needed: a world that fails to load ends its
+  // pass too, and must not hold Play (L16).
+  const [parentFirstPass, setParentFirstPass] = useState('')
+  const parentKey = showEnv && parentWorld ? `${envKey}|${parentWorld.world}` : ''
+  const parentSawLoading = useRef('')
+  if (parentKey && parentStats?.loading) parentSawLoading.current = parentKey
+  if (parentKey && parentStats && !parentStats.loading && parentSawLoading.current === parentKey && parentFirstPass !== parentKey) setParentFirstPass(parentKey)
+  const parentReady = !parentKey || parentFirstPass === parentKey
   // The map's own lights, read once the map and its sublevels are known.
   useEffect(() => {
     const streamer = envStreamerRef.current
@@ -300,7 +425,8 @@ export default function Timeline({ params }: PageProps) {
     const abort = new AbortController()
     const rig = (mapLightsRef.current ??= new MapLightRig())
     setLightsReady(false)
-    void rig.load(effectiveEnvMap, overview, abort.signal).finally(() => {
+    // The world a level instance stands in brings the sky cube (seen through the windows) and fog the instance has none of.
+    void rig.load(effectiveEnvMap, overview, abort.signal, placementOf(envInfo, effectiveEnvMap), parentWorld?.world).finally(() => {
       if (abort.signal.aborted) return
       setMapLit(rig.count > 0)
       setLightsReady(true)
@@ -312,7 +438,7 @@ export default function Timeline({ params }: PageProps) {
       void effects.load(rig.effects, textures, abort.signal).finally(() => { evalDirty.current = true })
     })
     return () => abort.abort()
-  }, [showEnv, effectiveEnvMap, envReady])
+  }, [showEnv, effectiveEnvMap, envReady, parentWorld?.world])
 
   // Each shot's own lights (its LGTMap). They only fill the fixed light pool, so shaders do not change and the
   // warm-up need not wait for them.
@@ -333,7 +459,7 @@ export default function Timeline({ params }: PageProps) {
   // Shader warm-up: once the sequence, the map and its lights are in, visit every shot off screen.
   // Wait for the final light set: a program compiled under other lights is a different program.
   // Also wait for the scene's environment info, which may turn the map on (showEnv) a moment after opening.
-  const warmReady = !!player && !!envInfo && (!showEnv || !effectiveEnvMap || (envReady && lightsReady))
+  const warmReady = !!player && !!envInfo && (!showEnv || !effectiveEnvMap || (envReady && lightsReady && parentReady))
   const warmKey = warmReady ? `${path}|${showEnv ? effectiveEnvMap : ''}|${mapLit}|${shadows}` : ''
   useEffect(() => {
     const v = viewport.current
@@ -351,13 +477,22 @@ export default function Timeline({ params }: PageProps) {
     const canvas = v.renderer.domElement
     canvas.style.visibility = 'hidden'
     v.suspended = true
+    player.cullingEnabled = false
     void warmUp(v.renderer, v.scene, times, (t) => {
       const camera = applyTimeRef.current!(t)
+      if (camera !== v.camera && (camera as PerspectiveCamera).isPerspectiveCamera && (camera as PerspectiveCamera).aspect !== v.camera.aspect) {
+        ;(camera as PerspectiveCamera).aspect = v.camera.aspect
+        ;(camera as PerspectiveCamera).updateProjectionMatrix()
+      }
+      camera.getWorldPosition(cullPos)
+      envStreamerRef.current?.updateCulling(cullPos, 1400, 0.002, camera, v.renderer.shadowMap.enabled)
+      parentStreamerRef.current?.updateCulling(cullPos, 1400, 0.002, camera, v.renderer.shadowMap.enabled)
       v.activeCamera = c.gameCamera ? player.camera : null
       return camera
     }, (camera) => v.sceneTarget(camera), () => v.renderNow(), setWarming, abort.signal)
       .catch(() => {})
       .finally(() => {
+        player.cullingEnabled = true
         canvas.style.visibility = ''
         v.suspended = false
         warmingRef.current = false
@@ -398,6 +533,8 @@ export default function Timeline({ params }: PageProps) {
     }
     possessedLevelsRef.current = firstShown
     evalDirty.current = true
+    void streamer?.requireLevels(firstShown.keys())
+    setLevelsAsked(`${path}|${effectiveEnvMap}`)
     if (!showEnv || !streamer || envLoading) { streamer?.setOwnedActors(new Set()); return }
     for (const a of player.placedActors()) {
       // Cinematic levels (a shot's ANIMap, LGTMap, FXMap) are loaded by the sequence itself.
@@ -451,6 +588,7 @@ export default function Timeline({ params }: PageProps) {
         v.nav.setHome()
         let lastTime = c.time
         let lastCam = Boolean(p.camera)
+        let lastAnchor = p.runtimeAnchor?.anchor ?? ''
         evalDirty.current = false
         const applyTime = (time: number) => {
           // The last section ends at `end`, so stay just inside it.
@@ -471,10 +609,12 @@ export default function Timeline({ params }: PageProps) {
           if (levels) envStreamerRef.current?.setLevelShown(levels)
           const rig = mapLightsRef.current
           if (rig?.group.parent) {
-            rig.update(camera, envStreamerRef.current?.hiddenLevels ?? new Set(), p.mapActorShown, time, p.shotActors, p.shotKeys)
+            const grade = Object.keys(p.shotGrade).length ? p.shotGrade : null
+            rig.update(camera, envStreamerRef.current?.hiddenLevels ?? new Set(), p.mapActorShown, time, p.shotActors, p.shotKeys, grade)
             // Each shot fixes its own exposure; a uniform, so no shader changes.
             if (rig.exposureNow != null) v.renderer.toneMappingExposure = rig.exposureNow
             v.setReflection(rig.reflection)
+            v.setSky(rig.sky)
           }
           const effects = mapEffectsRef.current
           if (effects) {
@@ -489,19 +629,35 @@ export default function Timeline({ params }: PageProps) {
             camera.userData.fog = rig?.group.parent ? rig.fogNow : null
           }
           envStreamerRef.current?.driveActorVisibility(p.mapActorShown, p.possessedNow)
+          // A video export stops the frame loop, and the map's culling runs from it: without this the export drew the
+          // map as culled from the camera of the last live frame, so places and props the shot shows were left out.
+          if (v.holding && envStreamerRef.current && !warmingRef.current) {
+            camera.updateMatrixWorld(true)
+            camera.getWorldPosition(cullPos)
+            envStreamerRef.current.updateCulling(cullPos, 1400, 0.002, camera, v.renderer.shadowMap.enabled)
+            parentStreamerRef.current?.updateCulling(cullPos, 1400, 0.002, camera, v.renderer.shadowMap.enabled)
+          }
           return camera
         }
         applyTimeRef.current = applyTime
         let cullFrame = 0
+        let lastCullCam: Camera | null = null
+        const lastCullPos = new Vector3()
+        const lastCullDir = new Vector3(0, 0, -1)
+        let lastCullFov = -1
+        const cullDir = new Vector3()
+        let lastFreeStreamAt = 0
+        const lastFreeTarget = new Vector3()
+        const lastFreeDir = new Vector3(0, 0, -1)
         v.onFrame = (delta) => {
           let stopped = false
-          // Distance and screen-size culling of the map from the camera in use, a few times a second. A finer ratio than
+          // Distance, screen-size and camera-frustum culling of the map from the camera in use. A finer ratio than
           // the World page's: a cutscene looks at small props, so only what is a few pixels wide drops out.
           const streamer = envStreamerRef.current
           // A seek or cut changes the camera at once: cull from the new one, not the pose of the last pass.
           const jumped = evalDirty.current || Math.abs(c.time - lastTime) > 0.25
           if (c.playing) {
-            c.time += delta * c.speed
+            c.time += delta * c.speed * p.slomoAt(c.time)
             if (c.time >= sequence.end) {
               c.time = sequence.end
               c.playing = false
@@ -516,22 +672,54 @@ export default function Timeline({ params }: PageProps) {
             if (wideRangeRef.current) wideRangeRef.current.value = String(c.time)
             for (const fn of clockListeners.current) fn()
           }
-          audio.current?.update(c.time, c.playing, c.speed)
+          audio.current?.update(c.time, c.playing, c.speed * p.slomoAt(c.time))
           v.activeCamera = c.gameCamera ? p.camera : null
-          if (streamer && !warmingRef.current && (jumped || cullFrame++ % 8 === 0)) {
+          if (streamer && !warmingRef.current) {
             const cam = v.activeCamera ?? v.camera
+            if (cam !== v.camera && (cam as PerspectiveCamera).isPerspectiveCamera && (cam as PerspectiveCamera).aspect !== v.camera.aspect) {
+              ;(cam as PerspectiveCamera).aspect = v.camera.aspect
+              ;(cam as PerspectiveCamera).updateProjectionMatrix()
+            }
             cam.getWorldPosition(cullPos)
-            window.deducerCull = streamer.updateCulling(cullPos, 1400, 0.002, cam)
+            cam.getWorldDirection(cullDir)
+            const fov = (cam as PerspectiveCamera).isPerspectiveCamera ? (cam as PerspectiveCamera).fov : -1
+            if (
+              jumped
+              || cam !== lastCullCam
+              || cullPos.distanceToSquared(lastCullPos) > 0.25
+              || cullDir.dot(lastCullDir) < 0.9994
+              || Math.abs(fov - lastCullFov) > 0.5
+              || cullFrame++ % 16 === 0
+            ) {
+              lastCullCam = cam
+              lastCullPos.copy(cullPos)
+              lastCullDir.copy(cullDir)
+              lastCullFov = fov
+              window.deducerCull = streamer.updateCulling(cullPos, 1400, 0.002, cam, v.renderer.shadowMap.enabled)
+              parentStreamerRef.current?.updateCulling(cullPos, 1400, 0.002, cam, v.renderer.shadowMap.enabled)
+            }
+            if (!c.gameCamera && !streamer.isLoading) {
+              const now = performance.now()
+              if (now - lastFreeStreamAt > 500 && (v.orbit.target.distanceToSquared(lastFreeTarget) > 400 || cullDir.dot(lastFreeDir) < 0.85)) {
+                lastFreeStreamAt = now
+                lastFreeTarget.copy(v.orbit.target)
+                lastFreeDir.copy(cullDir)
+                void streamer.streamAround(v.orbit.target, 16, v.camera)
+                const around = parentStreamerRef.current
+                if (around?.root.visible && !around.isLoading) void around.streamAround(v.orbit.target, 16, v.camera)
+              }
+            }
           }
-          const hasCam = Boolean(p.camera)
-          if (stopped || (c.gameCamera && hasCam !== lastCam)) {
+          const hasCam = Boolean(p.camera), anchorName = p.runtimeAnchor?.anchor ?? ''
+          if (stopped || (c.gameCamera && hasCam !== lastCam) || anchorName !== lastAnchor) {
             lastCam = hasCam
+            lastAnchor = anchorName
             refresh()
           }
         }
         setState({})
         setPlayer(p)
-        window.deducer = { player: p, viewport: v, clock: c, audio: audio.current, apply: applyTime, record, get world() { return envStreamerRef.current }, get lights() { return mapLightsRef.current }, get warming() { return warmingRef.current }, get mapEffectStats() { return mapEffectsRef.current?.stats() }, get mapEffects() { return mapEffectsRef.current }, warmUpStats }
+        window.deducer = { player: p, viewport: v, clock: c, audio: audio.current, apply: applyTime, record, get world() { return envStreamerRef.current }, get parentWorld() { return parentStreamerRef.current },get lights() { return mapLightsRef.current }, get warming() { return warmingRef.current }, get mapEffectStats() { return mapEffectsRef.current?.stats() }, get mapEffects() { return mapEffectsRef.current }, warmUpStats }
       } catch (error) {
         if (!abort.signal.aborted) setState({ error: errorText(error) })
       }
@@ -708,9 +896,11 @@ export default function Timeline({ params }: PageProps) {
               {t('กำลังเตรียมเชดเดอร์', 'Preparing shaders')} {Math.round((warming.done / Math.max(1, warming.total)) * 100)}%
             </div>
           )}
-          {!warming && showEnv && !!effectiveEnvMap && !envReady && player && (
+          {!warming && showEnv && !!effectiveEnvMap && (!envReady || !parentReady) && player && (
             <div className="pointer-events-none absolute left-1/2 top-3 -translate-x-1/2 rounded-md bg-black/70 px-3 py-1.5 text-xs text-neutral-200">
-              {t('กำลังโหลดแผนที่', 'Loading map')} {Math.round((envStats?.progress ?? 0) * 100)}%
+              {envReady
+                ? <>{t('กำลังโหลดโลกรอบฉาก', 'Loading the world around the set')} {Math.round((parentStats?.progress ?? 0) * 100)}%</>
+                : <>{t('กำลังโหลดแผนที่', 'Loading map')} {Math.round((envStats?.progress ?? 0) * 100)}%</>}
               {pendingPlay && t(' · จะเล่นเมื่อพร้อม (กดอีกครั้งเพื่อเล่นเลย)', ' · plays when ready (press again to play now)')}
             </div>
           )}
@@ -750,8 +940,6 @@ export default function Timeline({ params }: PageProps) {
               <Button active={bloom} title={t('Bloom (HDR VFX)', 'Bloom (HDR VFX)')} icon={<Sparkles />} onClick={() => setBloom((b) => !b)}>{t('Bloom', 'Bloom')}</Button>
               <Button active={focusBlur} icon={<Aperture />} title={t('เบลอระยะตามเลนส์กล้องเกม (มีผลกับวิดีโอที่ export ด้วย)', "The game camera's depth of field (also in the exported video)")}
                 onClick={() => { focusBlurRef.current = !focusBlurRef.current; setFocusBlur(focusBlurRef.current); evalDirty.current = true }}>{t('เบลอระยะ', 'Focus blur')}</Button>
-              <Button active={shadows} icon={<SunDim />} title={t('เงาจากไฟของฉาก (กินเครื่องและเตรียม shader นานขึ้นมาก)', 'Shadows from the set lights (heavy, and the shaders take much longer to prepare)')}
-                onClick={() => setShadows((on) => !on)}>{t('เงา', 'Shadows')}</Button>
               <div className="flex items-center rounded border border-white/[.12] bg-neutral-900/80 p-0.5 text-[11px]">
                 <button type="button" onClick={() => setPreviewMode('preview')} className={`rounded px-2 py-0.5 ${previewMode === 'preview' ? 'bg-sky-500/25 text-sky-200 font-medium' : 'text-neutral-400 hover:text-neutral-200'}`}>{t('พรีวิว', 'Preview')}</button>
                 <button type="button" onClick={() => setPreviewMode('unreal')} title={t('ทดลอง: เรนเดอร์ผ่าน Unreal Engine 5.4 ยังไม่ครบเท่าตัวพรีวิว', 'Experimental: rendering through Unreal Engine 5.4 is not yet as complete as the preview')} className={`rounded px-2 py-0.5 ${previewMode === 'unreal' ? 'bg-amber-500/25 text-amber-200 font-medium' : 'text-neutral-400 hover:text-neutral-200'}`}>UE 5.4 <span className="text-[9px] uppercase tracking-wide text-amber-300/80">{t('ทดลอง', 'Experimental')}</span></button>
@@ -790,6 +978,11 @@ export default function Timeline({ params }: PageProps) {
               )}
               {wide && <input ref={wideRangeRef} type="range" aria-label={t('เวลา', 'Time')} className="min-w-40 flex-1" min={root.sequence.start} max={root.sequence.end} step={0.001} defaultValue={c.time} onPointerDown={remember} onChange={(e) => seek(+e.target.value)} />}
               {c.gameCamera && !player.camera && <span className="text-amber-300">{t('ช่วงนี้ไม่มีกล้องเกม', 'No game camera here')}</span>}
+              {player.runtimeAnchor && (
+                <span className="text-amber-300" title={player.runtimeAnchor.path}>
+                  {t(`ตำแหน่งนี้เกมกำหนดตอนรัน (${player.runtimeAnchor.anchor})`, `Position set by game at run time (${player.runtimeAnchor.anchor})`)}
+                </span>
+              )}
             </div>
             {!wide && <Lanes key={path} player={player} clock={c} listeners={clockListeners.current} onDirty={() => { evalDirty.current = true }} seek={seek} remember={remember} refresh={refresh} extra={extraLanes} audio={audio.current} />}
           </>
@@ -802,7 +995,7 @@ export default function Timeline({ params }: PageProps) {
             showEnv={showEnv}
             onToggleEnv={setShowEnv}
             manualMapPath={manualMapPath}
-            onManualMap={setManualMapPath}
+            onManualMap={chooseMap}
             layers={envLayers}
             onLayerChange={setEnvLayers}
             envStats={envStats}
@@ -814,23 +1007,23 @@ export default function Timeline({ params }: PageProps) {
             }}
             vfxSystems={player.activeVfx()}
           />
+          <TimelineEnvReason envInfo={envInfo} manualMapPath={manualMapPath} onAuto={() => chooseMap(envInfo?.primaryMapPath ?? '')} />
           <SoundSummary sheet={sheet} error={soundError} />
           <span className="font-semibold">{t('ไฟล์ที่ขาด', 'Missing files')} <Count value={player.missing.length} /></span>
           <div className="min-h-0 flex-1 overflow-y-auto">
             {!player.missing.length && <Note>{t('ไม่มีไฟล์ขาด', 'Nothing is missing')}</Note>}
-            {player.missing.map((m) => {
+            <ActorsNotInMap items={player.missing.filter((m) => m.reason === 'actorNotInMap')} />
+            {player.missing.filter((m) => m.reason !== 'actorNotInMap').map((m) => {
               const knownOnly = m.reason === 'knownPathOnly' || m.status === 'KNOWN_PATH_ONLY'
               const locked = m.reason === 'locked' || m.status === 'KEY_MISSING' || m.status === 'INDEX_LOCKED'
-              const actorOnly = m.reason === 'actorNotInMap'
-              const label = actorOnly ? t('ไม่มี actor ใน map', 'Actor not in map')
-                : knownOnly ? t('รู้ชื่อ (ยังไม่อ่านเนื้อหา)', 'Known path only')
+              const label = knownOnly ? t('รู้ชื่อ (ยังไม่อ่านเนื้อหา)', 'Known path only')
                 : locked ? t('ล็อก / ขาดคีย์', 'Locked / Key missing')
                   : m.reason === 'notFound' || m.status === 'FILE_MISSING' ? t('ไม่พบไฟล์', 'File missing')
                     : m.reason
               return (
                 <div key={m.path} className="mb-1 rounded-lg bg-well p-2" title={m.detail || m.path}>
                   <div className="flex flex-wrap items-center gap-1">
-                    <Badge tone={locked ? 'red' : knownOnly || actorOnly ? 'blue' : 'amber'}>{label}</Badge>
+                    <Badge tone={locked ? 'red' : knownOnly ? 'blue' : 'amber'}>{label}</Badge>
                     {m.container && <Badge>{m.container}</Badge>}
                   </div>
                   <div className="mt-1 break-all text-neutral-300">{baseName(m.path)}</div>

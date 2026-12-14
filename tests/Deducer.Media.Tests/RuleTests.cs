@@ -34,6 +34,13 @@ public class RuleTests
     [Fact] public void LayeredSurfaceWithoutBaseMapUsesItsDetailMap() =>
         Assert.Equal("/x/T_Rust_D", Pbr(("DetailColorMap", "/x/T_Rust_D")).BaseColor);
 
+    [Fact] public void WaterWithoutBaseMapTakesItsDeepColour()
+    {
+        var p = new MaterialParameters { Name = "MI_RiverWater_Opaque" };
+        p.Vectors["Color Deep"] = new FLinearColor(.0075f, .02325f, .06f, 1);
+        Assert.Equal([.0075f, .02325f, .06f, 1f], MaterialRules.ToPbr(p, _ => null, _ => false).Color);
+    }
+
     [Fact] public void TintComesFromTheVector()
     {
         var p = new MaterialParameters { Name = "m" };

@@ -77,6 +77,11 @@ public sealed class SequenceReader(ISequenceSource source)
             tracks.AddRange(fromLevel.Where(t => t.Name.StartsWith("Lens", StringComparison.Ordinal) || !animated.Contains((t.Binding, t.Type))));
             foreach (var track in tracks.Where(t => t is { Type: "transform", RawType: not "LevelTransform" }))
                 FillTransform(track, fromLevel.FirstOrDefault(t => t.Type == "transform" && t.Binding == track.Binding));
+            // A binding a camera cut points at is a camera, even when its actor's level was not found (Act017c Shot001a's
+            // CineCameraActor0): it used to stay an "actor", so the cut had no camera and the view fell back to the free one.
+            var cutTargets = tracks.Where(t => t.Type == "cameraCut").SelectMany(t => t.Sections).Select(x => x.Binding).OfType<string>().ToHashSet();
+            for (var i = 0; i < bindings.Count; i++)
+                if (cutTargets.Contains(bindings[i].Id) && bindings[i].Kind is "actor" or "spawnable") bindings[i] = bindings[i] with { Kind = "camera" };
             AddCameraAngles(tracks, bindings);
             EventCallsToStates(tracks, bindings);
             AddShotFxMap(bindings, tracks);
@@ -545,7 +550,10 @@ public sealed class SequenceReader(ISequenceSource source)
             "MovieSceneFloatTrack" or "MovieSceneDoubleTrack" => "float",
             "MovieSceneNiagaraSystemTrack" => "vfx",
             // A user parameter of a Niagara component driven over time (named by its Parameter, e.g. "Width").
-            "MovieSceneNiagaraFloatParameterTrack" => "niagara",
+            "MovieSceneNiagaraFloatParameterTrack" or "MovieSceneNiagaraVectorParameterTrack"
+                or "MovieSceneNiagaraBoolParameterTrack" or "MovieSceneNiagaraColorParameterTrack" => "niagara",
+            // Scales playback speed over time (FloatCurve, default 1.0).
+            "MovieSceneSlomoTrack" => "slomo",
             "MovieSceneGeometryCacheTrack" => "geocache",
             "MovieSceneColorTrack" => "color",
             // The game's own track: numbered keys that start dialogue nodes, which hold the voices.
@@ -558,6 +566,17 @@ public sealed class SequenceReader(ISequenceSource source)
             "MovieSceneEventTrack" => "call",
             // The game's own track: which shot maps (LGT/FX/ANIMap) are loaded over which time range.
             "SPLevelPrestreamingTrack" => "prestream",
+            // Parameter curves on the material in one slot of a mesh component (scalar, vector, colour by parameter name).
+            "MovieSceneComponentMaterialTrack" => "materialParam",
+            // A material set on a slot at a time (OverrideMaterials[n]).
+            "MovieScenePrimitiveMaterialTrack" => "materialSwap",
+            // An object property keyed over time; played only where it is a mesh (see Track). Others stay grey.
+            "MovieSceneObjectPropertyTrack" => "objectSwap",
+            // Moves the bound actor along another actor's spline by a 0-1 timing curve (see PathChannels).
+            "MovieScene3DPathTrack" => "path",
+            // Custom primitive data of a mesh component by index (UMovieSceneCustomPrimitiveDataSection, a parameter section
+            // whose parameter names are the first index). Read; no viewer material reads primitive data, so it stays grey.
+            "MovieSceneCustomPrimitiveDataTrack" => "customData",
             _ => "other",
         };
 
@@ -572,11 +591,51 @@ public sealed class SequenceReader(ISequenceSource source)
             // The camera's picture shape: letterbox on/off and which field of view is kept (see the camera constants below).
             if (raw == "MovieSceneBoolTrack" && name is "bConstrainAspectRatio" or "bOverrideAspectRatioAxisConstraint"
                 || raw == "MovieSceneByteTrack" && name == "AspectRatioAxisConstraint") type = "aspect";
+            // Shadow casting and light temperature bools that toggle the viewer's lights/meshes.
+            if (raw == "MovieSceneBoolTrack" && name is "CastShadow" or "CastShadows") type = "shadow";
+            if (raw == "MovieSceneBoolTrack" && name is "bUseTemperature" or "OverrideMainLightParam.bUseTemperature") type = "lightBool";
+            // Post-process colour saturation/contrast vector tracks played by FilmPass.
+            if (raw is "MovieSceneDoubleVectorTrack" or "MovieSceneFloatVectorTrack"
+                && name is "Settings.ColorSaturation" or "Settings.ColorContrast") type = "gradeVector";
             if (type == "niagara" && Text(track["Parameter"]?["Name"]) is { Length: > 0 } parameterName) name = parameterName;
             var sections = new[] { "Sections", "AnimationSections", "ConstraintSections" }.SelectMany(list => Items(track[list])).Select(Follow).OfType<Node>()
                 .Where(s => s["bIsActive"]?.Value<bool>() != false)
                 .SelectMany(s => type == "prestream" ? Prestream(s) : [Section(s, type, raw)]).OrderBy(s => s.Start).ToList();
+            if (type is "materialParam" or "materialSwap" or "objectSwap") type = MaterialTrack(track, type, name, sections);
+            // A path whose spline could not be found or read plays nothing: grey, so the audit still counts it.
+            if (type == "path" && !sections.Any(s => s.Channels is { Count: > 0 })) type = "other";
+            if (type == "customData")
+            {
+                var indices = sections.SelectMany(s => s.Channels?.Keys ?? Enumerable.Empty<string>()).Select(k => int.Parse(k[3..])).Distinct().Order().ToArray();
+                name = indices.Length == 0 ? "CustomPrimitiveData (no keys read)"
+                    : $"CustomPrimitiveData[{string.Join(",", indices)}] (read; no visible effect: the viewer's materials do not use primitive data indices)";
+            }
             return new SequenceTrack(Text(track.Value["Name"]) ?? raw, binding, type, raw, name, sections);
+        }
+
+        /// <summary>
+        /// Material and mesh tracks play only when the section keys were read and, for materials, the slot is known;
+        /// otherwise the track stays grey ("other") so the audit still counts it. Property names are those of UE 5.4's
+        /// UMovieSceneComponentMaterialTrack / UMovieScenePrimitiveMaterialTrack (FComponentMaterialInfo) and have not
+        /// been checked against this game's cooked JSON.
+        /// </summary>
+        private static string MaterialTrack(Node track, string type, string name, List<SequenceSection> sections)
+        {
+            var info = track["MaterialInfo"] as JObject;
+            if (Text(info?["MaterialType"])?.Contains("Overlay", StringComparison.OrdinalIgnoreCase) == true) return "other";
+            int? slot = null;
+            if (type != "objectSwap")
+            {
+                var index = info?["MaterialSlotIndex"] ?? track["MaterialIndex"] ?? track["MaterialSlotIndex"];
+                if (index is { Type: JTokenType.Integer or JTokenType.Float } && Number(index, -1) >= 0) slot = (int)Number(index, -1);
+                else if (Regex.Match(name, @"\[(\d+)\]") is { Success: true } m) slot = int.Parse(m.Groups[1].Value);
+                // An indexed slot 0 is not stored (the default value), only its name is.
+                else if (Text(info?["MaterialType"])?.Contains("Indexed", StringComparison.OrdinalIgnoreCase) == true) slot = 0;
+                if (slot == null) return "other";
+            }
+            else if (!Regex.IsMatch(name, "^(SkeletalMesh|SkeletalMeshAsset|SkinnedAsset|StaticMesh)$", RegexOptions.IgnoreCase)) return "other";
+            foreach (var s in sections) s.Slot = slot;
+            return sections.Any(s => s.Channels is { Count: > 0 }) ? type : "other";
         }
 
         /// <summary>One section per <c>LevelKeyframes</c> entry: the levels it names, loaded (Shown) or released.</summary>
@@ -648,8 +707,38 @@ public sealed class SequenceReader(ISequenceSource source)
                     if (colour.Count == 3) result.Channels = colour;
                     break;
                 case "float":
-                case "niagara":
+                case "slomo":
                     if (_curves.Keys(section["FloatCurve"] ?? section["DoubleCurve"], null) is { Count: > 0 } keys) result.Channels = new() { ["value"] = keys };
+                    break;
+                case "shadow":
+                case "lightBool":
+                    result.Channels = new() { ["value"] = _curves.Bools(section["BoolCurve"], false) };
+                    break;
+                case "gradeVector":
+                    var vec = VectorChannels(section, ["r", "g", "b", "a"], 4);
+                    if (vec.Count > 0) result.Channels = vec;
+                    break;
+                case "niagara":
+                    if (raw == "MovieSceneNiagaraVectorParameterTrack")
+                    {
+                        var count = Math.Clamp((int)Number(section["ChannelsUsed"], 4), 1, 4);
+                        var nvec = VectorChannels(section, ["x", "y", "z", "w"], count);
+                        if (nvec.Count > 0) result.Channels = nvec;
+                    }
+                    else if (raw == "MovieSceneNiagaraBoolParameterTrack")
+                    {
+                        result.Channels = new() { ["bool"] = _curves.Bools(section["BoolCurve"], false) };
+                    }
+                    else if (raw == "MovieSceneNiagaraColorParameterTrack")
+                    {
+                        var rgba = new (string Name, JToken? Curve)[] { ("r", section["RedCurve"]), ("g", section["GreenCurve"]), ("b", section["BlueCurve"]), ("a", section["AlphaCurve"]) };
+                        var ncol = rgba.Select(c => (c.Name, Keys: _curves.Keys(c.Curve, null))).Where(c => c.Keys is { Count: > 0 }).ToDictionary(c => c.Name, c => c.Keys!);
+                        if (ncol.Count > 0) result.Channels = ncol;
+                    }
+                    else if (_curves.Keys(section["FloatCurve"] ?? section["DoubleCurve"], null) is { Count: > 0 } nkeys)
+                    {
+                        result.Channels = new() { ["value"] = nkeys };
+                    }
                     break;
                 case "geocache":
                     var playback = section["Params"];
@@ -686,12 +775,246 @@ public sealed class SequenceReader(ISequenceSource source)
                     result.Shown = Text(section["Visibility"])?.EndsWith("Hidden", StringComparison.Ordinal) != true;
                     result.Levels = Items(section["LevelNames"]).Select(n => Text(n)).OfType<string>().Where(n => n.Length > 0 && n != "None").ToArray();
                     break;
+                case "materialParam":
+                    {
+                        var parameters = MaterialParameters(section);
+                        if (parameters.Count > 0) result.Channels = parameters;
+                    }
+                    break;
+                case "materialSwap":
+                    ObjectChannel(result, section["MaterialChannel"] ?? section["ObjectChannel"], start);
+                    break;
+                case "objectSwap":
+                    ObjectChannel(result, section["ObjectChannel"] ?? section["MaterialChannel"], start);
+                    break;
                 case "vfx":
                     result.Vfx = Asset(section["System"] ?? section["NiagaraSystem"] ?? section["Asset"]);
                     result.StartOffset = Number(section["StartFrameOffset"]?["Value"], 0) / _tick;
                     break;
+                case "path":
+                    result.Binding = Guid(section["ConstraintBindingID"]?["Guid"]);
+                    if (PathChannels(section, result.Binding, start, end) is { Count: > 0 } baked) result.Channels = baked;
+                    break;
+                case "customData":
+                    {
+                        var data = CustomPrimitiveData(section);
+                        if (data.Count > 0) result.Channels = data;
+                    }
+                    break;
             }
             return result;
+        }
+
+        /// <summary>
+        /// Custom primitive data curves as channels <c>cpdN</c>, N the data index. The section is a parameter section whose
+        /// parameter name is the first index (read from Cut020 Shot017a's LGTSEQ: <c>ColorParameterNamesAndCurves</c>, name "0"):
+        /// a colour fills four indices (R, G, B, A), a vector three, a 2D vector two, a scalar one.
+        /// </summary>
+        private Dictionary<string, List<SequenceKey>> CustomPrimitiveData(Node section)
+        {
+            var channels = new Dictionary<string, List<SequenceKey>>();
+            void Read(string list, string[] fields)
+            {
+                foreach (var item in Items(section[list]).Concat(Items(section[list.Replace("Names", "Infos")])))
+                {
+                    var raw = item["ParameterName"] ?? item["ParameterInfo"]?["Name"];
+                    var first = Text(raw) is { } text && int.TryParse(text, out var parsed) ? parsed : (int)Number(raw, -1);
+                    if (first < 0) continue;
+                    for (var i = 0; i < fields.Length; i++)
+                        if (_curves.Keys(item[fields[i]], null) is { Count: > 0 } keys) channels[$"cpd{first + i}"] = keys;
+                }
+            }
+            Read("ScalarParameterNamesAndCurves", ["ParameterCurve"]);
+            Read("Vector2DParameterNamesAndCurves", ["XCurve", "YCurve"]);
+            Read("VectorParameterNamesAndCurves", ["XCurve", "YCurve", "ZCurve"]);
+            Read("ColorParameterNamesAndCurves", ["RedCurve", "GreenCurve", "BlueCurve", "AlphaCurve"]);
+            return channels;
+        }
+
+        /// <summary>
+        /// A 3D path section baked to viewer-space position keys (<c>tx ty tz</c>, metres) at the display rate. As UE's path
+        /// system does: the timing curve (0-1, reversed when <c>bReverse</c>) times the spline's length is a distance along the
+        /// spline; the spline's <c>ReparamTable</c> turns it into an input key, and the <c>Position</c> curve (Hermite with its
+        /// stored tangents) gives the point, placed by the path actor's level transform. Property names read from Cut020_H
+        /// Shot009a's FXSEQ and its FXMap's SplineComponent. Rotation along the path (<c>bFollow</c>) is not applied.
+        /// </summary>
+        private Dictionary<string, List<SequenceKey>>? PathChannels(Node section, string? pathBinding, double start, double end)
+        {
+            if (pathBinding == null || !_targets.TryGetValue(pathBinding, out var target)) return null;
+            var spline = Type(target.Value).Contains("SplineComponent") ? target
+                : Components(target).FirstOrDefault(c => Type(c.Value).Contains("SplineComponent"));
+            if (spline.Exports == null || Inherited(spline, "SplineCurves") is not JObject curves) return null;
+            var points = Items(curves["Position"]?["Points"]).ToArray();
+            if (points.Length == 0) return null;
+            var looped = curves["Position"]?["bIsLooped"]?.Type == JTokenType.Boolean && (bool)curves["Position"]!["bIsLooped"]!;
+            var loopOffset = Number(curves["Position"]?["LoopKeyOffset"], 1);
+
+            Vector3 V(JToken? t) => new((float)Number(t?["X"], 0), (float)Number(t?["Y"], 0), (float)Number(t?["Z"], 0));
+            Vector3 PointAt(double key)
+            {
+                if (points.Length == 1 || key <= Number(points[0]["InVal"], 0)) return V(points[0]["OutVal"]);
+                var last = points.Length - 1;
+                int i;
+                JToken a, b;
+                double origin, span;
+                if (key >= Number(points[last]["InVal"], 0))
+                {
+                    if (!looped || loopOffset <= 0) return V(points[last]["OutVal"]);
+                    (a, b, origin, span) = (points[last], points[0], Number(points[last]["InVal"], 0), loopOffset);
+                }
+                else
+                {
+                    for (i = 0; i < last && Number(points[i + 1]["InVal"], 0) <= key; i++) { }
+                    (a, b, origin) = (points[i], points[i + 1], Number(points[i]["InVal"], 0));
+                    span = Number(b["InVal"], 0) - origin;
+                }
+                if (span <= 0) return V(a["OutVal"]);
+                var f = (float)((key - origin) / span);
+                var mode = Text(a["InterpMode"]) ?? "";
+                if (mode.Contains("Constant", StringComparison.Ordinal)) return V(a["OutVal"]);
+                if (mode.Contains("Linear", StringComparison.Ordinal)) return Vector3.Lerp(V(a["OutVal"]), V(b["OutVal"]), f);
+                // FMath::CubicInterp(P0, T0 * span, P1, T1 * span, f) with the leave tangent of a and the arrive tangent of b.
+                float f2 = f * f, f3 = f2 * f;
+                return (2 * f3 - 3 * f2 + 1) * V(a["OutVal"]) + (f3 - 2 * f2 + f) * (float)span * V(a["LeaveTangent"])
+                       + (f3 - f2) * (float)span * V(b["ArriveTangent"]) + (3 * f2 - 2 * f3) * V(b["OutVal"]);
+            }
+
+            // Distance along the spline to input key: the cooked table, or one measured here (10 steps a segment, like UE).
+            var table = Items(curves["ReparamTable"]?["Points"]).Select(p => (Distance: Number(p["InVal"], 0), Key: Number(p["OutVal"], 0))).ToList();
+            if (table.Count < 2)
+            {
+                table = [(0, Number(points[0]["InVal"], 0))];
+                var lastKey = Number(points[^1]["InVal"], 0) + (looped ? loopOffset : 0);
+                var firstKey = Number(points[0]["InVal"], 0);
+                var steps = Math.Max(1, (int)Math.Ceiling((lastKey - firstKey) * 10));
+                var previous = PointAt(firstKey);
+                var distance = 0.0;
+                for (var s = 1; s <= steps; s++)
+                {
+                    var key = firstKey + (lastKey - firstKey) * s / steps;
+                    var p = PointAt(key);
+                    distance += Vector3.Distance(previous, p);
+                    previous = p;
+                    table.Add((distance, key));
+                }
+            }
+            var length = table[^1].Distance;
+            if (length <= 0) return null;
+            double KeyAt(double distance)
+            {
+                if (distance <= table[0].Distance) return table[0].Key;
+                for (var i = 1; i < table.Count; i++)
+                    if (distance <= table[i].Distance)
+                    {
+                        var (d0, k0) = table[i - 1];
+                        var (d1, k1) = table[i];
+                        return d1 > d0 ? k0 + (k1 - k0) * (distance - d0) / (d1 - d0) : k1;
+                    }
+                return table[^1].Key;
+            }
+
+            var timing = _curves.Keys(section["TimingCurve"], null);
+            if (timing is not { Count: > 0 }) return null;
+            var reverse = section["bReverse"]?.Type == JTokenType.Boolean && (bool)section["bReverse"]!;
+            var root = Locate(target["RootComponent"]) ?? target;
+            // The spline below its actor's root, then the actor in its level (the spline itself hangs on a bound actor, so
+            // Placement alone would stop at it).
+            var world = (ReferenceEquals(spline.Exports, target.Exports) && spline.Index == target.Index ? Matrix4x4.Identity : BelowRoot(spline, root))
+                        * Placement(root, true);
+
+            var times = new SortedSet<double>(timing.Select(k => k.T).Where(t => t >= start && t <= end)) { start, end };
+            for (var t = start; t < end && times.Count < 20_000; t += 1 / _fps) times.Add(t);
+            var channels = new Dictionary<string, List<SequenceKey>> { ["tx"] = [], ["ty"] = [], ["tz"] = [] };
+            foreach (var t in times)
+            {
+                var amount = Math.Clamp(SequenceCurves.Sample(timing, t), 0, 1);
+                if (reverse) amount = 1 - amount;
+                var local = PointAt(KeyAt(amount * length));
+                var p = Vector3.Transform(new Vector3(local.X / 100, local.Z / 100, local.Y / 100), world);
+                channels["tx"].Add(new SequenceKey(t, p.X, "linear"));
+                channels["ty"].Add(new SequenceKey(t, p.Y, "linear"));
+                channels["tz"].Add(new SequenceKey(t, p.Z, "linear"));
+            }
+            return channels;
+        }
+
+        /// <summary>
+        /// Parameter curves of a UMovieSceneParameterSection by name: channel <c>s:Name</c> for a scalar, <c>v:Name:r|g|b|a</c> for a
+        /// vector (x, y, z read as r, g, b) or colour. Bool parameters are static switches in a material and are not read.
+        /// </summary>
+        private Dictionary<string, List<SequenceKey>> MaterialParameters(Node section)
+        {
+            var channels = new Dictionary<string, List<SequenceKey>>();
+            string? NameOf(JToken item) => Text(item["ParameterName"]) ?? Text(item["ParameterInfo"]?["Name"]);
+            // UE 5.4 keys them by ParameterInfo (…InfosAndCurves); older assets by name (…NamesAndCurves).
+            foreach (var item in Items(section["ScalarParameterInfosAndCurves"]).Concat(Items(section["ScalarParameterNamesAndCurves"])))
+                if (NameOf(item) is { Length: > 0 } scalar && _curves.Keys(item["ParameterCurve"], null) is { Count: > 0 } keys) channels[$"s:{scalar}"] = keys;
+            void Vector(string list, string[] fields, string[] components)
+            {
+                foreach (var item in Items(section[list]).Concat(Items(section[list.Replace("Names", "Infos")])))
+                    if (NameOf(item) is { Length: > 0 } vector)
+                        for (var i = 0; i < fields.Length; i++)
+                            if (_curves.Keys(item[fields[i]], null) is { Count: > 0 } keys) channels[$"v:{vector}:{components[i]}"] = keys;
+            }
+            Vector("VectorParameterNamesAndCurves", ["XCurve", "YCurve", "ZCurve"], ["r", "g", "b"]);
+            Vector("ColorParameterNamesAndCurves", ["RedCurve", "GreenCurve", "BlueCurve", "AlphaCurve"], ["r", "g", "b", "a"]);
+            return channels;
+        }
+
+        /// <summary>
+        /// An object channel (FMovieSceneObjectPathChannel: <c>Times</c> and <c>KeyValues</c>, with a <c>DefaultValue</c>) whose objects are
+        /// assets: <c>index</c> channel into <c>Paths</c>, -1 where a key holds no asset or one that cannot be found.
+        /// </summary>
+        private void ObjectChannel(SequenceSection result, JToken? channel, double start)
+        {
+            if (channel is not JObject) return;
+            var paths = new List<string>();
+            int IndexOf(JToken? value)
+            {
+                var file = ObjectFile(value);
+                if (file == null) return -1;
+                var at = paths.FindIndex(p => p.Equals(file, StringComparison.OrdinalIgnoreCase));
+                if (at < 0) { paths.Add(file); at = paths.Count - 1; }
+                return at;
+            }
+            var keys = new List<SequenceKey>();
+            var times = Items(channel["Times"]).Select(t => (t is JObject ? Number(t["Value"], 0) : Number(t, 0)) / _tick).ToArray();
+            var values = Items(channel["KeyValues"] ?? channel["Values"]).ToArray();
+            if (times.Length == 0)
+            {
+                if (channel["DefaultValue"] is { } fallback && IndexOf(fallback) is var only && only >= 0) keys.Add(new SequenceKey(start, only, "constant"));
+            }
+            else
+                for (var i = 0; i < times.Length && i < values.Length; i++) keys.Add(new SequenceKey(times[i], IndexOf(values[i]), "constant"));
+            if (keys.Count == 0 || paths.Count == 0) return;
+            result.Paths = paths.ToArray();
+            result.Channels = new() { ["index"] = keys };
+        }
+
+        /// <summary>File of the asset an object key points at: a hard reference (<c>ObjectPath</c>) or a soft path (<c>AssetPathName</c>).</summary>
+        private string? ObjectFile(JToken? value)
+        {
+            if (value is not JObject) return null;
+            // A primitive-material key holds { SoftPtr, HardPtr }: the soft path names the asset, the hard one may be null.
+            if (value["SoftPtr"] is { } soft && soft.Type != JTokenType.Null) return ObjectFile(soft is JObject ? soft : new JObject { ["AssetPathName"] = Text(soft) }) ?? ObjectFile(value["HardPtr"] as JObject);
+            var package = Reference(value)?.Package ?? Reference(value["Value"])?.Package
+                ?? new[] { value["AssetPathName"], (value["Value"] as JObject)?["AssetPathName"], (value["Path"] as JObject)?["AssetPathName"], (value["Object"] as JObject)?["AssetPathName"] }
+                    .Select(Text).FirstOrDefault(t => t is { Length: > 0 } && t != "None");
+            if (package == null) return null;
+            if (source.FilePath(package) is { } file) return file;
+            Miss(package);
+            return null;
+        }
+
+        private Dictionary<string, List<SequenceKey>> VectorChannels(Node section, string[] names, int count)
+        {
+            var channels = new Dictionary<string, List<SequenceKey>>();
+            for (var i = 0; i < count && i < names.Length; i++)
+            {
+                var field = i == 0 ? "Curves" : $"Curves[{i}]";
+                if (_curves.Keys(section[field], null) is { Count: > 0 } keys) channels[names[i]] = keys;
+            }
+            return channels;
         }
 
         private double InnerTick(string? sequence)

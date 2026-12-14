@@ -120,6 +120,15 @@ internal sealed class MainForm : Form
         if (kind is not (CoreWebView2ProcessFailedKind.BrowserProcessExited or CoreWebView2ProcessFailedKind.RenderProcessExited
             or CoreWebView2ProcessFailedKind.RenderProcessUnresponsive or CoreWebView2ProcessFailedKind.GpuProcessExited)) return;
         if (_selfTest != null) { _selfTest.Fail(new InvalidOperationException($"WebView2 {kind} ({e.Reason}, exit {e.ExitCode})")); return; }
+        // Each failure reloads the page, which loads the map and compiles the shaders again: keep a record of which kind
+        // it was (GPU process gone, page unresponsive, renderer out of memory) so the cause can be found.
+        try
+        {
+            var log = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DEDUCER", "view-failures.log");
+            Directory.CreateDirectory(Path.GetDirectoryName(log)!);
+            File.AppendAllText(log, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {kind} reason={e.Reason} exit={e.ExitCode} process={e.ProcessDescription}{Environment.NewLine}");
+        }
+        catch (IOException) { }
         _recoveries = DateTime.UtcNow - _lastRecovery > TimeSpan.FromMinutes(2) ? 1 : _recoveries + 1;
         _lastRecovery = DateTime.UtcNow;
         if (_recoveries > 3)

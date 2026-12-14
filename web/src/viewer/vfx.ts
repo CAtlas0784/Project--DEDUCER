@@ -70,6 +70,7 @@ export class NiagaraVfxGroup {
   /** Runs the cooked VectorVM scripts, when the system has them. */
   vm: VmSystemSim | null = null
   private vmEmitters = new Set<string>()
+  readonly boundingRadiusMeters: number
 
   private disposed = false
   private readonly ownMaterials: THREE.Material[] = []
@@ -79,6 +80,16 @@ export class NiagaraVfxGroup {
     this.data = data
     this.attachSocket = attachSocket
     this.group.name = `vfx:${data.name}`
+    let maxR = 6
+    for (const r of data.renderers) {
+      const sz = r.initialSize ? Math.hypot(r.initialSize[0] ?? 0, r.initialSize[1] ?? 0, r.initialSize[2] ?? 0) : 0
+      const vel = r.velocity ? Math.hypot(r.velocity[0] ?? 0, r.velocity[1] ?? 0, r.velocity[2] ?? 0) : 0
+      const lightR = r.lightSettings?.radiusMeters ?? 0
+      const life = Math.min(4, Math.max(0.5, r.lifetimeMax ?? r.lifetimeMin ?? 1))
+      const est = Math.max(sz, lightR, vel * life)
+      if (Number.isFinite(est) && est > maxR) maxR = est
+    }
+    this.boundingRadiusMeters = Math.min(40, Math.max(6, maxR))
   }
 
   static async load(
@@ -627,6 +638,13 @@ export class NiagaraVfxGroup {
         simulationMode: sim.simulationMode,
       }
     }
+    let anyActive = false
+    for (const em of this.emitters) {
+      if (em.kind === 'light') { if (em.light && em.light.intensity > 0) { anyActive = true; break } }
+      else if (em.kind === 'ribbon') { if (em.ribbonMesh?.visible) { anyActive = true; break } }
+      else if (em.mesh?.visible && em.mesh.count > 0) { anyActive = true; break }
+    }
+    this.group.userData.hasActiveParticles = anyActive
   }
 
   dispose() {

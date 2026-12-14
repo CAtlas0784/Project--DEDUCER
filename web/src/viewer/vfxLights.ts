@@ -31,28 +31,41 @@ const size = 4
 export class VfxLightPool {
   readonly group = new THREE.Group()
   private readonly lights = Array.from({ length: size }, () => new THREE.PointLight(0xffffff, 0, 1))
+  private readonly frustum = new THREE.Frustum()
+  private readonly invMat = new THREE.Matrix4()
+  private readonly projMat = new THREE.Matrix4()
+  private readonly sphere = new THREE.Sphere()
+  private readonly eye = new THREE.Vector3()
+  private readonly at = new THREE.Vector3()
 
   constructor() {
     this.group.add(...this.lights)
   }
 
   update(scene: THREE.Scene, camera: THREE.Camera) {
-    const eye = camera.getWorldPosition(new THREE.Vector3())
-    const wanted: { light: EffectLight; at: THREE.Vector3; score: number }[] = []
+    camera.updateMatrixWorld(true)
+    camera.getWorldPosition(this.eye)
+    this.invMat.copy(camera.matrixWorld).invert()
+    this.projMat.multiplyMatrices(camera.projectionMatrix, this.invMat)
+    this.frustum.setFromProjectionMatrix(this.projMat)
+    const wanted: { light: EffectLight; x: number; y: number; z: number; score: number }[] = []
     for (const light of all) {
       if (light.intensity <= 0) continue
       let node: THREE.Object3D | null = light
       while (node && node.visible && node !== scene) node = node.parent
       if (node !== scene) continue
-      const at = light.getWorldPosition(new THREE.Vector3())
-      wanted.push({ light, at, score: light.intensity / (1 + at.distanceToSquared(eye)) })
+      light.getWorldPosition(this.at)
+      const r = Math.max(light.distance, 2)
+      const d2 = this.at.distanceToSquared(this.eye)
+      if (d2 > r * r && !this.frustum.intersectsSphere(this.sphere.set(this.at, r))) continue
+      wanted.push({ light, x: this.at.x, y: this.at.y, z: this.at.z, score: light.intensity / (1 + d2) })
     }
     wanted.sort((a, b) => b.score - a.score)
     this.lights.forEach((slot, i) => {
       const w = wanted[i]
       slot.intensity = w?.light.intensity ?? 0
       if (!w) return
-      slot.position.copy(w.at)
+      slot.position.set(w.x, w.y, w.z)
       slot.color.copy(w.light.color)
       slot.distance = w.light.distance
     })

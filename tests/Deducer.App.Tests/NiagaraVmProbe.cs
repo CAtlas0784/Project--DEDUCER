@@ -304,6 +304,32 @@ public class NiagaraVmProbe
             File.WriteAllLines(outFile, pkgs.Provider.Files.Keys.Where(k => k.Contains(path[5..], StringComparison.OrdinalIgnoreCase)).Take(200));
             return;
         }
+        if (path.StartsWith("seqenv:"))
+        {
+            var media = new MediaService(lib.Provider, outFile + ".cache", settings.GameDir!);
+            var env = media.ResolveSequenceEnvironment(path[7..]);
+            File.WriteAllText(outFile, System.Text.Json.JsonSerializer.Serialize(new { env.PrimaryMapName, env.CandidateMaps, env.CameraFocus, env.Provenance, env.SelectedCells }, new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+            return;
+        }
+        if (path.StartsWith("liplace:"))
+        {
+            var maps = pkgs.Provider.Files.Keys.Where(k => k.EndsWith(".umap", StringComparison.OrdinalIgnoreCase)).ToArray();
+            foreach (var p in SequenceLevelInstance.Find(pkgs, path[8..], maps))
+                sb.AppendLine($"pos={string.Join(",", p.Position)} quat={string.Join(",", p.Quaternion)}");
+            File.WriteAllText(outFile, sb.ToString());
+            return;
+        }
+        if (path.StartsWith("grepraw:"))
+        {
+            // grepraw:<path substr>|<needle>: maps whose serialized bytes (name map included) contain the text.
+            var args = path[8..].Split('|');
+            var needle = System.Text.Encoding.ASCII.GetBytes(args[1]);
+            var hits = new System.Collections.Concurrent.ConcurrentBag<string>();
+            var files = pkgs.Provider.Files.Keys.Where(k => k.EndsWith(".umap", StringComparison.OrdinalIgnoreCase) && k.Contains(args[0], StringComparison.OrdinalIgnoreCase)).ToArray();
+            Parallel.ForEach(files, k => { try { if (pkgs.File(k).Read().AsSpan().IndexOf(needle) >= 0) hits.Add(k); } catch { } });
+            File.WriteAllLines(outFile, hits.Order().Prepend($"scanned={files.Length} hits={hits.Count}"));
+            return;
+        }
         if (path.StartsWith("findany:"))
         {
             var needles = path[8..].Split('|');

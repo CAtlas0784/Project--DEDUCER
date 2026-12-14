@@ -83,6 +83,12 @@ public static class KeyProviderRegistry
 
         var providersConfig = Path.Combine(fullRoot, "config", "providers.json");
         list.AddRange(ConfiguredHttpKeyProvider.LoadFromConfig(providersConfig, readEnv, httpHandler));
+        // The key page named in settings (key_endpoint). Nothing is sent but the request itself; what comes back is only
+        // candidates, and the scan keeps those that open a container of the selected game.
+        if (!string.IsNullOrWhiteSpace(settings.KeyEndpoint))
+            list.Add(new ConfiguredHttpKeyProvider(new HttpKeyProviderSpec("settings-key-endpoint", "Key page (settings: key_endpoint)", settings.KeyEndpoint,
+                AuthorizationScope: "A key page the user set in settings (key_endpoint); keys are used only when they open the selected game's containers",
+                TimeoutSeconds: 20, MaxRetries: 1), readEnv, httpHandler));
         if (!string.IsNullOrWhiteSpace(settings.GameDir))
             list.Add(new ExecutableStaticKeyProvider(settings.GameDir));
         return list;

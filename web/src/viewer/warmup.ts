@@ -19,7 +19,7 @@ export const warmUpStats = { moments: 0, visit: 0, settle: 0, compile: 0, draw: 
 export async function warmUp(renderer: THREE.WebGLRenderer, scene: THREE.Scene, times: number[],
   show: (time: number) => THREE.Camera, target: (camera: THREE.Camera) => THREE.WebGLRenderTarget | null,
   draw: () => void, onProgress: (p: WarmUpProgress) => void, signal: AbortSignal) {
-  const total = times.length * 2
+  const total = times.length * 3
   let done = 0
   const step = () => onProgress({ done: ++done, total })
   const stats = warmUpStats
@@ -45,30 +45,40 @@ export async function warmUp(renderer: THREE.WebGLRenderer, scene: THREE.Scene, 
     await sleep(250)
   }
   stats.settle = spent()
-  // 3. Hand every program to the driver before waiting for any, so it compiles them side by side. Each shot is
-  //    compiled with everything it could show (hidden objects too: they appear later in the shot), for the
-  //    target and light counts that playing uses.
+  // 3. Hand every program to the driver before waiting for any, so it compiles them side by side. Hidden objects are
+  //    included (they appear later in the shot). Only what has not been handed over yet goes: compiling the whole
+  //    scene at every moment walked thousands of meshes 65 times and took minutes on an open-world map.
   const compiling: Promise<unknown>[] = []
+  const handed = new Set<string>()
   for (const t of times) {
     if (signal.aborted) return
     spent()
     const camera = show(t)
     stats.show += spent()
-    // Showing hidden objects must not show lights with them: the light counts are part of each program.
-    const lit = new Set<THREE.Object3D>()
-    scene.traverseVisible((o) => { if ((o as THREE.Light).isLight) lit.add(o) })
-    const hidden: THREE.Object3D[] = [], unlit: THREE.Object3D[] = []
+    const lights = lightSignature(scene)
+    const fresh: THREE.Object3D[] = []
     scene.traverse((o) => {
-      if ((o as THREE.Light).isLight) { if (o.visible && !lit.has(o)) { unlit.push(o); o.visible = false } }
-      else if (!o.visible) { hidden.push(o); o.visible = true }
+      const m = o as THREE.Mesh
+      if (!(m.isMesh || (o as THREE.Points).isPoints || (o as THREE.Line).isLine || (o as THREE.Sprite).isSprite) || !m.material) return
+      const g = m.geometry
+      const shape = `${(m as THREE.InstancedMesh).isInstancedMesh ? 'i' : ''}${(m as THREE.InstancedMesh).instanceColor ? 'c' : ''}${(m as THREE.SkinnedMesh).isSkinnedMesh ? 's' : ''}|${g ? Object.keys(g.attributes).join() + '/' + Object.keys(g.morphAttributes).join() : ''}|${m.receiveShadow ? 1 : 0}|${o.type}`
+      let added = false
+      for (const material of Array.isArray(m.material) ? m.material : [m.material]) {
+        const key = `${material.uuid}.${material.version}|${shape}|${lights}`
+        if (handed.has(key)) continue
+        handed.add(key)
+        added = true
+      }
+      if (added) fresh.push(o)
     })
-    renderer.setRenderTarget(target(camera))
-    try { compiling.push(renderer.compileAsync(scene, camera)) }
-    finally {
-      renderer.setRenderTarget(null)
-      for (const o of hidden) o.visible = false
-      for (const o of unlit) o.visible = true
+    if (fresh.length) {
+      // compile() only walks the object it is given with traverse/traverseVisible; lights come from the target scene.
+      const batch = { traverse: (visit: (o: THREE.Object3D) => void) => fresh.forEach(visit), traverseVisible: () => {} }
+      renderer.setRenderTarget(target(camera))
+      try { compiling.push(renderer.compileAsync(batch as unknown as THREE.Object3D, camera, scene)) }
+      finally { renderer.setRenderTarget(null) }
     }
+    step()
     await sleep(0)
   }
   await Promise.all(compiling)
@@ -87,6 +97,18 @@ export async function warmUp(renderer: THREE.WebGLRenderer, scene: THREE.Scene, 
     step()
     await sleep(0)
   }
+}
+
+/** What of the visible lights is part of a shader program: how many of each kind, with and without shadows. */
+function lightSignature(scene: THREE.Scene) {
+  const count = new Map<string, number>()
+  scene.traverseVisible((o) => {
+    const l = o as THREE.Light
+    if (!l.isLight) return
+    const kind = `${l.type}${l.castShadow ? '+s' : ''}${(l as THREE.SpotLight).map ? '+m' : ''}`
+    count.set(kind, (count.get(kind) ?? 0) + 1)
+  })
+  return `${[...count].sort().join()}|${scene.fog ? 'f' : ''}|${scene.environment ? scene.environment.uuid : ''}`
 }
 
 /** Moments worth visiting: just inside each shot and camera cut of the root sequence, closer ones merged. */

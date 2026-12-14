@@ -4,7 +4,7 @@ using System.Text;
 
 namespace Deducer.Media;
 
-/// <summary>Converted files under <c>folder/stamp-vN</c>. Folders from older game files or converters are removed.</summary>
+/// <summary>Converted files under <c>folder/stamp-vN</c>. Sibling game stamps are preserved while older converters for the same stamp are removed.</summary>
 public sealed class DiskCache
 {
     /// <summary>Raise when any converter output changes.</summary>
@@ -24,8 +24,13 @@ public sealed class DiskCache
         Directory.CreateDirectory(_current);
         // Keep the cache from growing without limit: the oldest entries go first (they are never rewritten).
         _ = Task.Run(() => Trim(MaxBytes()));
+        var prefix = $"{stamp}-v";
         foreach (var old in Directory.GetDirectories(_root))
-            if (!old.Equals(_current, StringComparison.OrdinalIgnoreCase)) TryDelete(old);
+        {
+            var name = Path.GetFileName(old);
+            if (name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && !old.Equals(_current, StringComparison.OrdinalIgnoreCase))
+                TryDelete(old);
+        }
     }
 
     /// <summary>The size the cache may keep: 3 GB, or <c>DEDUCER_CACHE_MAX_MB</c> when set.</summary>
@@ -37,7 +42,7 @@ public sealed class DiskCache
     {
         try
         {
-            var files = new DirectoryInfo(_current).EnumerateFiles("*", SearchOption.AllDirectories).ToList();
+            var files = new DirectoryInfo(_root).EnumerateFiles("*", SearchOption.AllDirectories).ToList();
             var total = files.Sum(f => f.Length);
             if (total <= maxBytes) return;
             var target = maxBytes / 10 * 8;

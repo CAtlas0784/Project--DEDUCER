@@ -181,6 +181,8 @@ export class Viewport {
     this.timer.reset()
     this.renderer.setAnimationLoop(this.tick)
   }
+  /** True while a recording holds the viewport: the frame loop (and so the page's `onFrame`) is stopped. */
+  get holding() { return this.held !== null }
   draw() { this.render() }
 
   get bloom() { return this.bloomEnabled }
@@ -255,6 +257,10 @@ export class Viewport {
   /** Draws one frame now through the same path as the render loop (canvas or bloom composer). */
   renderNow() { this.render() }
 
+  get dofStats() {
+    return this.dofPass ? { lateCount: this.dofPass.lastLateCount, lateSkipped: this.dofPass.lastLateSkipped } : null
+  }
+
   private bars?: HTMLDivElement[]
   private barsKey = 'none'
 
@@ -327,8 +333,14 @@ export class Viewport {
     this.scene.environmentIntensity = texture ? 1 : presets[this.lighting].env
   }
 
+  /** A map's sky cube behind everything the scene does not draw; `setLighting` removes it. */
+  setSky(texture: THREE.Texture | null) {
+    this.scene.background = texture
+  }
+
   setLighting(name: Lighting, exposure?: number) {
     this.lighting = name
+    this.scene.background = null
     this.scene.environment = this.environment.texture
     const p = presets[name]
     this.renderer.toneMappingExposure = exposure ?? 0.88

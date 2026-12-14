@@ -24,6 +24,8 @@ export class DofPass extends Pass {
   private combine: THREE.ShaderMaterial
   private quad: FullScreenQuad
   private lensed = false
+  lastLateCount = 0
+  lastLateSkipped = 0
 
   constructor(scene: THREE.Scene, camera: THREE.Camera) {
     super()
@@ -165,7 +167,26 @@ export class DofPass extends Pass {
     // Unreal draws translucent effects after the depth of field (its materials' default), so they stay sharp
     // wherever the camera focuses: leave them out of the blurred picture and draw them over it.
     const late: THREE.Object3D[] = []
-    if (this.lensed) this.scene.traverseVisible((o) => { if (o.name.startsWith('vfx:')) late.push(o) })
+    let lateSkipped = 0
+    if (this.lensed) {
+      this.scene.traverseVisible((o) => {
+        if (!o.name.startsWith('vfx:')) return
+        if (o.userData.hasActiveParticles === false) { lateSkipped++; return }
+        let hasDrawable = false
+        o.traverseVisible((child) => {
+          if (hasDrawable) return
+          if ((child as THREE.InstancedMesh).isInstancedMesh) {
+            if ((child as THREE.InstancedMesh).count > 0) hasDrawable = true
+          } else if ((child as THREE.Mesh).isMesh || (child as THREE.Points).isPoints || (child as THREE.Line).isLine) {
+            hasDrawable = true
+          }
+        })
+        if (hasDrawable) late.push(o)
+        else lateSkipped++
+      })
+    }
+    this.lastLateCount = late.length
+    this.lastLateSkipped = lateSkipped
     for (const effect of late) effect.visible = false
     renderer.setRenderTarget(this.target)
     renderer.clear()

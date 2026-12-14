@@ -165,4 +165,49 @@ public class SequenceTests
         Assert.Contains(info.Missing, m => m.Path == "/G/KnownOnly" && m.Status == "KNOWN_PATH_ONLY" && m.Container == "pakchunk99");
         Assert.Contains(info.Missing, m => m.Path == "/G/TrulyMissing" && m.Status == "FILE_MISSING");
     }
+
+    [Fact] public void Group2TracksReadPlayedChannelsAndKeepUnplayedGrey()
+    {
+        var exports = Json(
+            """{"Type":"LevelSequence","Name":"S","Properties":{"MovieScene":</G/S.1>}}""",
+            """{"Type":"MovieScene","Name":"M","Properties":{"TickResolution":{"Numerator":24000},"DisplayRate":{"Numerator":30},"PlaybackRange":<frames 0 48000>,"Tracks":[</G/S.8>],"Possessables":[{"Guid":"A-1","Name":"Mesh","ParentGuid":"0-0"}],"ObjectBindings":[{"ObjectGuid":"A-1","Tracks":[</G/S.2>,</G/S.4>,</G/S.6>,</G/S.10>,</G/S.12>,</G/S.14>,</G/S.16>,</G/S.18>]}]}}""",
+            """{"Type":"MovieSceneNiagaraVectorParameterTrack","Properties":{"Parameter":{"Name":"MeshSize"},"Sections":[</G/S.3>]}}""",
+            """{"Type":"MovieSceneFloatVectorSection","Properties":{"ChannelsUsed":2,"Curves":<keys 0 0:1.5 24000:3.0>,"Curves[1]":<keys 0 0:2.0>}}""",
+            """{"Type":"MovieSceneNiagaraBoolParameterTrack","Properties":{"Parameter":{"Name":"Startdisappear"},"Sections":[</G/S.5>]}}""",
+            """{"Type":"MovieSceneBoolSection","Properties":{"BoolCurve":{"Times":[{"Value":12000}],"DefaultValue":true,"bHasDefaultValue":true,"Values":[false]}}}""",
+            """{"Type":"MovieSceneNiagaraColorParameterTrack","Properties":{"Parameter":{"Name":"GlowColor"},"Sections":[</G/S.7>]}}""",
+            """{"Type":"MovieSceneColorSection","Properties":{"RedCurve":<keys 0 0:0.2>,"GreenCurve":<keys 0 0:0.4>,"BlueCurve":<keys 0 0:0.6>,"AlphaCurve":<keys 0 0:1.0>}}""",
+            """{"Type":"MovieSceneSlomoTrack","Properties":{"Sections":[</G/S.9>]}}""",
+            """{"Type":"MovieSceneSlomoSection","Properties":{"FloatCurve":<keys 0 0:0.5>}}""",
+            """{"Type":"MovieSceneBoolTrack","Properties":{"PropertyBinding":{"PropertyPath":"CastShadow"},"Sections":[</G/S.11>]}}""",
+            """{"Type":"MovieSceneBoolSection","Properties":{"BoolCurve":{"bHasDefaultValue":true}}}""",
+            """{"Type":"MovieSceneBoolTrack","Properties":{"PropertyBinding":{"PropertyPath":"OverrideMainLightParam.bUseTemperature"},"Sections":[</G/S.13>]}}""",
+            """{"Type":"MovieSceneBoolSection","Properties":{"BoolCurve":{"Times":[{"Value":0}],"Values":[true]}}}""",
+            """{"Type":"MovieSceneDoubleVectorTrack","Properties":{"PropertyBinding":{"PropertyPath":"Settings.ColorSaturation"},"Sections":[</G/S.15>]}}""",
+            """{"Type":"MovieSceneDoubleVectorSection","Properties":{"ChannelsUsed":4,"Curves":<keys 0 0:1.2>,"Curves[1]":<keys 0 0:1.0>,"Curves[2]":<keys 0 0:0.8>,"Curves[3]":<keys 0 0:1.0>}}""",
+            """{"Type":"MovieSceneDoubleVectorTrack","Properties":{"PropertyBinding":{"PropertyPath":"Settings.Para1Scale"},"Sections":[</G/S.17>]}}""",
+            """{"Type":"MovieSceneDoubleVectorSection","Properties":{"ChannelsUsed":2,"Curves":<keys 0 0:0.3>}}""",
+            """{"Type":"MovieSceneBoolTrack","Properties":{"PropertyBinding":{"PropertyPath":"bAffectDynamicIndirectLighting"},"Sections":[</G/S.19>]}}""",
+            """{"Type":"MovieSceneBoolSection","Properties":{"BoolCurve":{"Times":[{"Value":0}],"Values":[false]}}}"""
+        );
+        var info = new SequenceReader(new Fake(new() { ["/G/S"] = exports })).Read("/G/S");
+
+        var nvec = info.Tracks.Single(t => t.Type == "niagara" && t.Name == "MeshSize").Sections[0].Channels!;
+        Assert.Equal([1.5, 3.0], nvec["x"].Select(k => k.V));
+        Assert.Equal([2.0], nvec["y"].Select(k => k.V));
+        Assert.False(nvec.ContainsKey("z"));
+
+        var nbool = info.Tracks.Single(t => t.Type == "niagara" && t.Name == "Startdisappear").Sections[0].Channels!["bool"];
+        Assert.Equal([(0.5, 0.0)], nbool.Select(k => (k.T, k.V)));
+
+        var ncol = info.Tracks.Single(t => t.Type == "niagara" && t.Name == "GlowColor").Sections[0].Channels!;
+        Assert.Equal((0.2, 0.4, 0.6, 1.0), (ncol["r"][0].V, ncol["g"][0].V, ncol["b"][0].V, ncol["a"][0].V));
+
+        Assert.Equal(0.5, info.Tracks.Single(t => t.Type == "slomo").Sections[0].Channels!["value"][0].V);
+        Assert.Equal(0.0, info.Tracks.Single(t => t.Type == "shadow" && t.Name == "CastShadow").Sections[0].Channels!["value"][0].V);
+        Assert.Equal(1.0, info.Tracks.Single(t => t.Type == "lightBool").Sections[0].Channels!["value"][0].V);
+        Assert.Equal(1.2, info.Tracks.Single(t => t.Type == "gradeVector" && t.Name == "Settings.ColorSaturation").Sections[0].Channels!["r"][0].V);
+        Assert.Equal("other", info.Tracks.Single(t => t.Name == "Settings.Para1Scale").Type);
+        Assert.Equal("other", info.Tracks.Single(t => t.Name == "bAffectDynamicIndirectLighting").Type);
+    }
 }

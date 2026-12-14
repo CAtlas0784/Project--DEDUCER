@@ -168,4 +168,22 @@ public sealed class ConfigTests : IDisposable
         Assert.True(PathGuard.IsInside(file, s.OutputDir));
         Assert.ThrowsAny<Exception>(() => exporter.Append("../escape.mp4", [1], true));
     }
+
+    [Fact]
+    public void ReadVersionFromGameDir_supports_cbt_beta_and_prod_layouts()
+    {
+        var beta = Path.Combine(_box.Root, "beta");
+        Directory.CreateDirectory(Path.Combine(beta, "SilverPalace", "Content", "Paks"));
+        File.WriteAllText(Path.Combine(beta, "SilverPalace", "Content", "Paks", "version.txt"), "version: 1.0.67.0\n");
+        Assert.Equal("1.0.67.0", DeducerSettings.ReadVersionFromGameDir(beta));
+
+        Directory.CreateDirectory(Path.Combine(beta, "SilverPalace", "Saved", "PersistentDownloadDir", "Paks", "Normal-1.0.67.8-001"));
+        Directory.CreateDirectory(Path.Combine(beta, "SilverPalace", "Saved", "PersistentDownloadDir", "Paks", "DLC-1.0.67.1-001"));
+        Assert.Equal("1.0.67.8", DeducerSettings.ReadVersionFromGameDir(beta));
+
+        var prod = Path.Combine(_box.Root, "prod");
+        Directory.CreateDirectory(Path.Combine(prod, "SDKGamedata", "Version"));
+        File.WriteAllText(Path.Combine(prod, "SDKGamedata", "Version", "game.conf.dat"), """{"gamePackageVersion":"1.0.0.17"}""");
+        Assert.Equal("1.0.0.17", DeducerSettings.ReadVersionFromGameDir(prod));
+    }
 }

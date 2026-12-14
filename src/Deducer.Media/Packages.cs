@@ -14,6 +14,14 @@ public enum PackageState { Readable, Locked, NotFound }
 /// <summary>Package lookups over a mounted provider.</summary>
 public sealed class Packages
 {
+    static Packages()
+    {
+        // Game classes that only add behaviour to an instanced static mesh store their instances like one: have the parser read
+        // them as that (PCG water planes: the rivers), instead of as an untyped object without its instance data.
+        foreach (var name in new[] { "PCGWaterISMComponent" })
+            CUE4Parse.UE4.Assets.ObjectTypeRegistry.RegisterClass(name, typeof(CUE4Parse.UE4.Assets.Exports.Component.StaticMesh.UInstancedStaticMeshComponent));
+    }
+
     private readonly Lazy<HashSet<ulong>> _locked;
 
     public Packages(DefaultFileProvider provider)

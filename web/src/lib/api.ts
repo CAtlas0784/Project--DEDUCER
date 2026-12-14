@@ -1014,6 +1014,10 @@ export type WorldStreamingCellInfo = {
   boundsMax: [number, number, number]
   /** Grid streaming distance in metres (XZ); 0 when the grid is unknown. */
   loadingRange?: number
+  /** World Partition data layers of the cell (short asset names). */
+  dataLayers?: string[] | null
+  /** False when every data layer of the cell that the map lists is off at the start; absent or true otherwise. */
+  dataLayerActive?: boolean
 }
 export type WorldSublevelInfo = {
   name: string
@@ -1023,6 +1027,23 @@ export type WorldSublevelInfo = {
   position: [number, number, number]
   rotation: [number, number, number, number]
   scale: [number, number, number]
+  /** Data layers of a level instance actor, and whether it is on at the start (false: every listed layer is off). */
+  dataLayers?: string[] | null
+  dataLayerActive?: boolean
+}
+export type WorldDataLayerInfo = {
+  name: string
+  instanceName: string
+  assetPath?: string | null
+  /** Runtime | Editor */
+  type: string
+  /** Activated | Loaded | Unloaded */
+  initialState: string
+  /** False when the map stores no initial state for the layer (the engine default Unloaded is assumed). */
+  stateFromData: boolean
+  /** What the viewer loads: the initial state, or the game's default for its time-of-day / weather groups. */
+  active: boolean
+  reason: string
 }
 export type WorldOverview = {
   mapPath: string
@@ -1043,6 +1064,8 @@ export type WorldOverview = {
   cells: WorldStreamingCellInfo[]
   streamingLevels: WorldSublevelInfo[]
   recommendedFocus?: [number, number, number] | null
+  /** The map's data layers with their initial state; absent or empty for a map without data layers. */
+  dataLayers?: WorldDataLayerInfo[] | null
 }
 export type WorldMeshRef = {
   meshId: string
@@ -1102,6 +1125,8 @@ export type WorldScenePage = {
   meshCatalog: WorldMeshRef[]
   containerName?: string | null
   warnings?: string[] | null
+  /** Data layers (short asset names) of the actors on this page, by actor id; only actors that have some. */
+  actorDataLayers?: Record<string, string[]> | null
 }
 export type AssetParentPackageRef = {
   path: string
@@ -1247,7 +1272,13 @@ export type Section = {
   socket?: string | null; startOffset?: number | null; playRate?: number | null; channels?: Record<string, Key[]> | null
   /** Level visibility sections: the sublevels shown or hidden while the section runs. */
   levels?: string[] | null; shown?: boolean | null
+  /** Material tracks: the slot the section acts on; swap tracks: asset files the `index` channel picks from (-1 = none). */
+  slot?: number | null; paths?: string[] | null
 }
+/**
+ * `type` `path`: sections hold the spline baked to `tx ty tz` (viewer metres) and `binding` names the path actor.
+ * `customData`: channels `cpdN` (custom primitive data index N), read but not applied (no viewer material uses them).
+ */
 export type Track = { id: string; binding?: string | null; type: string; rawType: string; name: string; sections: Section[] }
 export type Binding = { id: string; name: string; kind: 'actor' | 'camera' | 'spawnable' | 'vfx' | 'geocache'; hidden?: Record<string, number[]> | null; state?: number; parent?: string | null; model?: string | null; missing?: boolean | string | null; assemble?: boolean
   /** Package of the level the actor is placed in, and its object name there (possessed level actors only). */
@@ -1264,6 +1295,8 @@ export type SequenceEnvironmentCandidate = {
   name: string
   kind: string
   source: string
+  /** Where the game places this level instance in the world (viewer space); the map is drawn there. */
+  placement?: { position: [number, number, number]; quaternion: [number, number, number, number]; radius: number } | null
 }
 export type SequenceStageBounds = {
   min: number[]

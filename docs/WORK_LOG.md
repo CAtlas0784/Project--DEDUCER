@@ -20,6 +20,22 @@
 - [x] **หมวด 4 — Mind Palace White Materials** (`MI_Scene_MindGhost*`, `MI_RMFMP_CombineTex*`): แก้ไขแล้ว (`Materials.cs`, `MediaService.cs`, `0.7.13`; รอเช็กภาพเทียบในเกม)
 - [x] **หมวด 5 — Test failures + regression + push** *(Claude 2026-12-09)*: `Phase10UnrealReadinessTests` และ `MultiEngineAndPocTests` แก้แล้ว (`b67d69a`), resolver test ผ่านแล้ว (`ff83a07`), เทสต์ 73 ตัวผ่าน, push แล้ว
 
+## 2026-12-14 — Claude (Opus 5.5), 0.7 closed, 0.8 opened, roadmap to 1.0
+
+- **Asked by**: user ("push, close 0.7, tag the last 0.7.m.k", then "start 0.8, plan to 1.0", add native render and Genshin).
+- **State**: done. Branch pushed, tag `v0.7.24.3` annotated and pushed. `docs/ROADMAP.md` rewritten (0.8.1-0.8.12,
+  0.9 story, 0.10 Genshin, 1.0 criteria), `AGENTS.md` version rule now 0.8.x, ADR-001 status note. No code changed.
+- **Decisions (user)**: 1.0 = game-like look + story + Genshin basic; effects first, then lighting/sky; WebGPU in 0.8;
+  native Unreal at the end of 0.8; Genshin is line 0.10. Plan with Opus; switch to Sonnet before implementing, and
+  tell the user before real work starts.
+- **Next**: 0.8.1 Niagara data interfaces (probe the spline DI data in the Cut020_H FXMap first).
+
+## 2026-12-14 — Claude (Sonnet 5.5), bug list after 0.7.24
+- **Asked by**: user (fluid at Cut020_H 0:19, jerky figure, light beam at 0:50, orange squares, foliage colours, keys, missing bed, reactor core).
+- **State**: partly done. Committed but not seen on screen: key page source, foliage LUT decode, carrier actors, story-level latch. Not fixed: Shot009a fluid position (cause found), orange squares (not reproduced at Cut020_H 0:40 on this machine), jerky figure (not checked), bed, reactor core.
+- **Evidence**: Release build and `tsc` pass; selftest scans of Cut020_H (seek 1 s, 0.25 s around 0:40, play 1x/5x) found no opaque orange sprite; `vfxCulled:1` for the Shot009a effect.
+- **Stopped because**: user asked for speed; Beta key run stopped on request, no result.
+
 ## 2026-12-09 — Claude (Sonnet 5.5), continuing 0.7.x
 
 - **Asked by**: user, "ทำงานค้างทั้งหมด", then "ทำ 0.7.xx ให้หมดก่อน; ถ้ามีข้อสงสัยให้ทำอย่างอื่นก่อนแล้วรวมถามทีเดียว".
@@ -104,16 +120,86 @@
 
 - **Later**: `0.7.17.4` prestreaming (LGTMaps per range from the game's track), checks owed by .2/.3 run, full audit 98.5 % of 237,337 tracks. L17 group 1 done; tag `v0.7.17.4` (asked by the user). Next: group 2.
 
-## START HERE (next session) — 0.7.x order, written 2026-12-10 by Claude (Sonnet 5.5)
+- **2026-12-10 evening (Claude Sonnet 5.5, asked by the user)**: fixes 0.7.17.5-0.7.17.8 (CI tests, release notes from tag, overview/cues cache, monotonic loading %, river water colour, view-failure log, camera cuts). Tags v0.7.17.4 and v0.7.17.5 pushed; v0.7.17.5 CI passed. **State**: 0.7.17.8 committed, NOT pushed (Gitea auth failed; user pushes). Release not rebuilt (DEDUCER was open): rebuild Release + web/dist first. **Next (user decided 2026-12-10)**: (1) make the Cut020/Cut020_H office (`LI_LD_PD_AbandonedOffice`) follow the cut's anchor point; (2) shots on a run-time anchor with no position in the game data (Cut004 `MainAnchorActor`) stay where they are and show a warning in the Timeline. **Open**: flicker in open world (202 duplicates only, cause not found); 16 vs 160 cells (frustum check was broken); freezes: read `%LOCALAPPDATA%\DEDUCERiew-failures.log`; L17 groups 2-4.
 
-The previous chat was too long to continue cheaply; a new chat should read `AGENTS.md`, `docs/ROADMAP.md` (L1-L17) and this list, and work it top to bottom without asking before each item. Save state here after each item (2-3 lines), one commit per category, push at the end of a block.
+### 2026-12-11 (13:18–13:37) — Gemini (Gemini 4 Hydrogen High): Step 0 + Prod 1.0.0.17 pre-edit inspection (blocked on Prod AES keys)
 
-1. **Check last night's unverified changes** (regression risk): close the user's app, `dotnet build src/Deducer.App -c Release`; open Chapter800 Cut002_H (characters must stand on terrain, `be5d618`), Chapter000 Cut020_H (airship set must load, about 2,956 records), Chapter001 Act001 Sec001 Cut011 (open world must not load the whole world, `734e9ba`). One screenshot each, delete afterwards. Fix whatever is wrong as `0.7.14.K`.
-2. **L16 Play waits for the map** (empty set when Play is pressed at once): small, the user hits it every time.
-3. **L15 open-world lighting** (red tint, white ground in Chapter800 A032 Cut006): sun/sky colour and exposure of `SP_OW_Main` when the shot's LGTMap lights are missing.
-4. **L17 grey timeline tracks as a class**, starting with material swaps (`ComponentMaterialTrack`, `PrimitiveMaterialTrack`), `LevelVisibilityTrack`, `MaterialParameterCollectionTrack`; rerun `scripts/selftest/audit_sequences.js` on 60+ cuts first.
-5. **L3 open world**: stream cells by distance and size to the camera, scene-cache single-flight, the per-map audit probe.
-6. **L4 textures**: 422 falls back to PNG and the failure is cached; one DTEX per path.
-7. **L5 culling leftovers**, then L8 (Cut014 eye, a guess: say so), L6, L7, L10, L11, L1 (compare with the game), L13 (tags only when asked).
+- **Who**: Gemini (Antigravity, Gemini 4 Hydrogen High).
+- **When**: 2026-12-11 13:18–13:37 ICT.
+- **Asked by**: User — Step 0 (`git push` + Release build), Step 1 (update DEDUCER to support Production `1.0.0.17` as `0.7.18`), then Step 2 (pending work).
+- **State**: Step 0 build done (`web/dist` + `Deducer.App` Release 0 errors; `git push` failed with `Authentication failed`). Step 1 inspected read-only without code edits; **stopped to ask the user** because 471/576 Prod containers are encrypted with unknown per-container GUIDs. Step 2 not started (gated on Step 1 passing). Also checked `%LOCALAPPDATA%\DEDUCER\view-failures.log` (file does not exist yet).
+- **Evidence**:
+  - Release build: `cd web && npm run build` (943 ms) and `dotnet build src/Deducer.App -c Release` (0 errors; Deducer was not running). `git push origin feat/world-streaming-and-vfx-0.7` failed (`Authentication failed`, `7f16bfc` remains 1 commit ahead of origin).
+  - Prod install found at `C:\Program Files\SilverPalaceLauncherGlobal\Silver Palace` (`1.0.0.17`, `glb_release`); CBT is at `E:\Silver Palace PICBT 1.0.63.6\Silver Palace` (`1.0.63.6`; `config/settings.json` still points to missing Desktop path).
+  - Prod vs CBT comparison (read-only `ProdAudit` using isolated temp cache; CBT cache `output/CacheMedia/media/6f95ec610592bdf5-v3` untouched):
+    - **Format & UE**: both `IoPackage` UE5.4 (`UE4=522, UE5=1012, Lic=LIC_NONE, Unversioned=False`), `0` `.usmap` files. CUE4Parse read `1,501/1,501` sampled `.uasset` (536 unique export types, 0 failures) and `18/18` readable `MAINSEQ` (0 failures) in Prod.
+    - **Archives & AES keys**: Prod has `575` `.pak`, `554` `.utoc`, `554` `.ucas` (576 containers total). `KeyDiscoveryService` + `ContainerScanner` unlocked **105/576** (`1` validated Zero-GUID key from `config/settings.json` -> 88 containers, plus 10 unencrypted + others; CBT's 376 DPAPI keys matched 0 Prod containers; `pe-static-eval` saw packed `.std`/`.tvm0` binaries with 3 static candidates that did not unlock the missing 471 GUIDs). **471 containers** (`229` Pak + `242` UtocUcas, 471 unique GUIDs including `SP_OW_Main`, `ArtRes*`, `CommonChapter*`, `Audio*`, `Text*`) remain `KEY_MISSING` (`0.21%` key coverage vs `414/415` = `99.73%` in CBT).
+    - **Content counts (readable only)**: Prod `230,099` files, `18` `MAINSEQ`, `1,003` non-generated + `17` `_Generated_` `.umap`, `2,291` models (`1,901` static, `390` skeletal), `1,726` sequences in index; vs CBT `679,953` files, `202` `MAINSEQ` (`192` ok / `10` no level sequence), `5,804` + `17,853` `.umap`, `17,947` models (`15,231` static, `2,716` skeletal), `10,042` sequences.
+  - **Cache note (code read)**: `DiskCache` separates folders by `_packages.Stamp()` (`<stamp>-v3`), so Prod and CBT caches will not collide, **but** `DiskCache.cs:27-28` deletes every sibling directory in `output/CacheMedia/media/` other than `_current` (asserted by `FormatTests.CacheKeepsAndReplacesVersions`), so opening Prod with the same `CacheDir` would delete CBT's cached media folder unless changed or separated.
+- **Stopped because**: Blocked on 471 locked Prod containers (`KEY_MISSING`); awaiting user instruction on Prod AES keys before editing code or running Step 1/Step 2.
 
-Token rule: the user is on Claude Pro with little weekly quota; no long repeated runs, no 6-minute PoC test, clean scratch output, and set a shutdown when asked.
+### 2026-12-13 (17:05–18:35) — Gemini (Gemini 4 Hydrogen High): CBT Step 2 done (`0.7.17.9`–`0.7.17.10`) before Beta 1.05 work
+
+- **Who**: Gemini (Antigravity, Gemini 4 Hydrogen High).
+- **When**: 2026-12-13 17:05–18:35 ICT.
+- **Asked by**: User (option 1 from prior session + "ทำต่อให้จบงานอะนะ แล้วก็ไปทำให้ support เวอร์ชั่น Beta 1.05").
+- **State**: Done and checked on CBT `1.0.63.6` (`web/dist`, Release build, `Deducer.Media.Tests` 60/60, Release selftests for Cut004 warning, 192-cut full MAINSEQ audit, and `Cut011_H` frustum cell measurement); committing `0.7.17.9`–`0.7.17.10` now before inspecting Beta `1.0.67.x`.
+- **Evidence**:
+  - Runtime-anchor warning (`0.7.17.9`): `Chapter000 Cut004` shows `MainAnchorActor` banner in DOM (`t = 35s`, `domWarn35 = true`); 13/192 `MAINSEQ`s use `MainAnchorActor` (`camChain = true` on all 13).
+  - L17 Group 2 (`0.7.17.10`): `sequence-v26`; full CBT audit across 192/192 readable `MAINSEQ`s (8,111 sequences) -> `270,463 / 274,000` played (`98.71%`), `3,537` grey (`other`). `Deducer.Media.Tests`: 60/60 passed (`Deducer.Tests` had 2 pre-existing `WAITING_FOR_INPUT` -> `PARTIAL_COMPLETED` failures due to installed games detected on disk; `Deducer.App.Tests` 61/62 with `Backend_serves_library_unsupported_and_library_file_with_traversal_protection` 404).
+  - `Cut011_H` frustum measurement (read-only, Release selftest with `p011.group.updateMatrixWorld(true)`): across all 9 shots, **12/16** recommended and **113/144** extra cells intersect camera frustum by cell AABB, and **5/16** recommended + **46/144** extra cells contain non-culled visible meshes inside camera frustum (`11–32` extra cells/shot).
+  - `%LOCALAPPDATA%\DEDUCER\view-failures.log`: checked, does not exist.
+
+### 2026-12-13 (17:40–18:55) — Gemini (Gemini 4 Hydrogen High): Beta 1.05 (`1.0.67.8`) audit + version detection prep (blocked on 367 missing AES keys)
+
+- **Who**: Gemini (Antigravity, Gemini 4 Hydrogen High).
+- **When**: 2026-12-13 17:40–18:55 ICT.
+- **Asked by**: User — add support for Beta 1.05 (`C:\Program Files\SilverPalaceLauncherGlobalXq\Silver Palace`).
+- **State**: Partly done (Beta `1.0.67.8` inspected read-only without modifying CBT `config/settings.json` or `output/CacheMedia`; `DeducerSettings.ReadVersionFromGameDir` + `PipelineOrchestrator.DetectGameVersionQuick` updated for Beta/Prod version layout; `web/dist`, `Deducer.App -c Release`, `ConfigTests`, `Deducer.Media.Tests` passed). **Stopped to ask user** because **367 / 416** Beta `1.0.67.8` containers are `KEY_MISSING` (awaiting Beta 1.05 per-container keys; no key guessed).
+- **Evidence**:
+  - Beta 1.05 install: `C:\Program Files\SilverPalaceLauncherGlobalXq\Silver Palace` (`Version = 1.0.67.8`, `gamePackageRegion = glb_xq_release`, `gamePackageVersion = 1.0.67.0`). Archive files under `SilverPalace`: `1,237` files (`39.21 GB`) — `.pak` `415` (`5.94 GB`), `.ucas` `411` (`33.19 GB`), `.utoc` `411` (`0.08 GB`), `.usmap` `0` across `Content/Paks` (9), `Saved/Paks/BaseResource` (1), and 68 folders in `Saved/PersistentDownloadDir/Paks/*-1.0.67.*`.
+  - AES keys (`KeyDiscoveryService` + `ContainerScanner`): `49 / 416` containers (`6.93 GB`) readable (`KEY_VALIDATED=46` with zero-GUID main key, `NOT_REQUIRED=3`); **`367 / 416` (`32.28 GB`, `230` Pak + `137` UtocUcas)** are `KEY_MISSING` (`pakkeys_received.json`'s 375 CBT keys and `SilverPalaceClient-Win64-ShippingBase.dll`'s 3 static keys did not match those 367 GUIDs).
+  - Package compatibility (on 49 readable containers, isolated temp cache, `Stamp = 03b22030393bfb6a`): `IoPackage UE4=522 UE5=1012 Lic=LIC_NONE CustomVer=0 Unversioned=False`; `1,507 / 1,507` sampled `.uasset` ok (`547` export types, `0` errors); `250,209` files (`1,916` static, `378` skeletal, `1,624` sequences, `6,132` anims, `991` non-gen umaps incl. `Dun_Airship_P`, `98,046` tables); `18 / 18` readable `MAINSEQ` (`ReadSequence` + `ResolveSequenceEnvironment` 18/18 ok, `54,664 / 55,034` = `99.33%` tracks played); `15 / 15` sampled maps ok, `20 / 20` GLBs ok, `20 / 20` anims ok, `10 / 10` textures ok.
+  - Fix applied (`DeducerSettings.cs`, `PipelineOrchestrator.cs`, `ConfigTests.cs`): `ContainerScanner.Scan` previously reported empty `GameBuild` on Beta `1.0.67.8` because `ReadVersionFromGameDir` and `DetectGameVersionQuick` only checked `Saved/Version/Version.txt`; both now share `ReadVersionFromGameDir`, which checks `Saved/Version/Version.txt`, `Saved/PersistentDownloadDir/Paks` package folder versions via `CopyRules.VersionOf`, `Content/Paks/version.txt`, and `SDKGamedata/Version/game.conf.dat`.
+  - Verified: `npm run build` (`1.45s`), `dotnet build src/Deducer.App -c Release` (`0` errors), `dotnet test tests/Deducer.Tests -c Release --filter "FullyQualifiedName~ConfigTests"` (`24/24` passed), `dotnet test tests/Deducer.Media.Tests -c Release` (`60/60` passed). `clean-test-output.ps1` run; `BetaAudit` scratch removed.
+- **Stopped because**: Blocked on 367 locked Beta 1.05 containers (`KEY_MISSING`); awaiting user input on Beta 1.05 keys (and whether to switch `config/settings.json` to Beta 1.05 yet; note `DiskCache` replaces sibling stamp dirs under `output/CacheMedia/media/`).
+
+### 2026-12-13 (18:45–19:05) — Gemini (Gemini 4 Neon High): Camera frustum culling and frustum-aware cell streaming (`0.7.18`)
+
+- **Who**: Gemini (Antigravity, Gemini 4 Neon High).
+- **When**: 2026-12-13 18:45–19:05 ICT.
+- **Asked by**: User ("ฉันไม่รู้แค่ว่ามันควรจะทำงานแบบที่ culling ควรจะเป็นอะนะ จะได้ไม่กระตุก พวก path หรือ mesh ที่ถูกบังหรืออยู่ข้างหลังก็ไม่โหลดอะไรแบบนั้น").
+- **State**: Done and checked (`web/src/viewer/world.ts`, `web/src/viewer/sequence.ts`, `web/src/pages/Timeline.tsx`, `web/src/pages/World.tsx`, `web/src/lib/util.ts`, `docs/CHANGELOG.md`, `docs/WORK_LOG.md`). Not visually compared frame-by-frame against live game video.
+- **Evidence**:
+  - `cd web && npm run build` (`tsc --noEmit && vite build`, `843ms`, 0 errors), `dotnet build src/Deducer.App -c Release` (`0` errors).
+  - Release `--selftest` on CBT `1.0.63.6`: `Cut011_H` (`SP_OW_Main`) `cellSelection: { inRange: 295, inFrustum: 259, picked: 96, frustumCount: 18 }`, `streamedCells` dropped `160 -> 96` (`9,027` renderables, `12,425` instances), shots 1–9 `frustumCulled: 2,221–4,214` (`shown: 66–1,366`, center ray probes hit stone ground/arches/pillars/trees), free camera `frustumCulled: 2,376`; `Chapter000 Cut004` (`20` sublevels, `4,191` renderables, `cull35.frustumCulled: 602`, `domWarn35: true`). Temp selftest files deleted and `clean-test-output.ps1` run (`Free on C: 110.4 GB`).
+
+### 2026-12-13 (18:45–19:05) — Gemini (Gemini 4 Neon High): Multi-build cache preservation (`0.7.19`, Beta 1.05 prep)
+
+- **Who**: Gemini (Antigravity, Gemini 4 Neon High).
+- **When**: 2026-12-13 18:45–19:05 ICT.
+- **Asked by**: User ("1 pakkeys_received.json ฉันจำไม่ได้แล้วว่าตอน 0.7.18 เราได้มายังไง แต่ไม่ลบ cache key ก็ได้ เอาจริงๆเราก็ควรจะเอาคีย์ออกมาได้เหมือนตอน 0.7.18 นั่นและ").
+- **State**: Done and unit-tested (`src/Deducer.Media/DiskCache.cs`, `tests/Deducer.Media.Tests/FormatTests.cs`, `docs/CHANGELOG.md`, `docs/WORK_LOG.md`). Beta 1.05 (`1.0.67.8`) still awaits runtime `SC_PAK_KEY_NTF` (`PakKeyDump`) keys for its `367` `KEY_MISSING` containers.
+- **Evidence**:
+  - `DiskCache` now preserves sibling game stamps in `output/CacheMedia/media/` (only pruning `{stamp}-v*` older converter dirs of the active stamp) and trims across `_root` under `MaxBytes()`.
+  - `dotnet test tests/Deducer.Media.Tests -c Release --filter "FullyQualifiedName!~Poc&FullyQualifiedName!~Phase"`: `60/60` passed (including `FormatTests.CacheKeepsAndReplacesVersions`); `dotnet test tests/Deducer.Tests -c Release --filter "FullyQualifiedName~ConfigTests"`: `24/24` passed; `dotnet build src/Deducer.App -c Release`: `0` errors.
+
+### 2026-12-13 (19:06–19:45) — Gemini (Gemini 4 Neon High): `/goal` Full multi-stage culling pipeline (`0.7.20`) & `mods/PakKeyDump` check
+
+- **Who**: Gemini (Antigravity, Gemini 4 Neon High).
+- **When**: 2026-12-13 19:06–19:45 ICT.
+- **Asked by**: User (`/goal`: `mods/PakKeyDump` missing code + all forms of culling across every function).
+- **State**: Done and checked (`occlusion.ts`, `world.ts`, `mapLights.ts`, `vfxLights.ts`, `vfx.ts`, `dof.ts`, `mapEffects.ts`, `character.ts`, `geocache.ts`, `sequence.ts`, `viewport.ts`, `Timeline.tsx`, `World.tsx`, `util.ts`, `check-culling.ts`, `CHANGELOG.md`, `ROADMAP.md`, `WORK_LOG.md`). `mods/PakKeyDump` confirmed absent from `Project--DEDUCER` git history and disk (external live-game mod; cannot be recreated per security boundaries).
+- **Evidence**:
+  - `cd web && npm run build` (`720ms`), `npx tsx mock/check-culling.ts` (all 7 Hi-Z wall/doorway assertions passed), `npx tsx mock/check-vfx.ts` (passed), `dotnet build src/Deducer.App -c Release` (`0` errors), `Deducer.Media.Tests` (`60/60`), `ConfigTests` (`24/24`).
+  - Release `--selftest` on CBT `1.0.63.6`: `Cut011_H` (`streamedCells: 96`, Shot 2 `occlusionCulled: 155` with A/B pixel diff `meanRgbDiff = 0`, `pctOver10 = 0`, `instancesCulled: 146–915`, `charsCulled: 8–14`, `cullMs: 3.9–5.7 ms`, playback `avgMs: 36.86 ms`), `Chapter000 Cut020_H` (`t = 51 s`: `frustumCulled: 1,334`, `shadowCastersCulled: 2,651`, `seqCull.vfxCulled: 6`, `mapEffects.culling.distanceCulled: 18`, `cullMs: 1.8 ms`), `Chapter000 Cut004` (`t = 35 s`: `occlusionCulled: 136`, `shadowCastersCulled: 3,542`, `domWarn35: true`). Temp selftest files deleted and `clean-test-output.ps1` run.
+
+### 2026-12-13 (night) — Claude (Sonnet 5.5): 0.7.20.1, four agents in parallel
+- **Asked by**: user, "clear all 0.7.x work, several agents at once". **State**: see changelog 0.7.20.1 (what is and is not checked). Office anchor: not done (no pose found). L9 colours and the Mind Palace frame: not checked.
+- **Next, in order**: L21 (shader preparation wait), L22, L23, the flicker in cutscenes (near plane 0.02 and occlusion hysteresis are candidates), then the long items L17, L3, L18, L6, L10, L8, L7, L2 as one workflow. Needs the user: L1 (clip download), shared texture store, tags, Beta/Prod keys.
+
+### 2026-12-13 (night) — Claude (Sonnet 5.5, advisor Opus 5.5): 0.7.x closed, 0.8 not opened
+- **Asked by**: user: clear 0.7.xx, then prepare 0.8 without opening it ("0.8.0 is not pushed yet").
+- **State**: versions 0.7.20.1 to 0.7.23 committed and pushed; everything after (shadows always on, planning guard, water class registration, `world-scene-v3`) is described in the changelog under 0.7.24. Closing ledger and the 0.8 start list: `docs/ROADMAP.md`. No `0.8.0` heading, branch or tag exists. No tag was created for 0.7.8 to 0.7.23.
+- **Not checked on screen**: see the "Done, not seen on screen" row of the ledger. Failing tests `PipelineOrchestratorTests` (2, WAITING_FOR_INPUT) predate today (Gemini's 12-13 log) and do not pass through planning.
+- **Next**: when the user says so, open 0.8 with item 1 or 2 of the start list.

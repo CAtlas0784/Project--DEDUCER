@@ -22,7 +22,9 @@ public sealed record MapLight(string Id, string Actor, string Kind, float[] Posi
     /// <summary>Factor from the component's <c>Intensity</c> to <see cref="Intensity"/>, for a sequence's keys.</summary>
     float Unit = 1,
     /// <summary>The temperature tint in <see cref="Color"/>, which a keyed colour still gets.</summary>
-    float[]? Tint = null);
+    float[]? Tint = null,
+    /// <summary>Whether <c>bUseTemperature</c> starts on, and the tint for its <c>Temperature</c> even when it starts off.</summary>
+    bool UseTemperature = false, float[]? TempTint = null);
 
 /// <param name="Sh">Radiance as 9 spherical-harmonic RGB coefficients (27 floats, three.js axes and basis).</param>
 public sealed record MapSky(float[] Sh, float Intensity, float[] Color, string? Source);
@@ -78,7 +80,8 @@ public sealed record MapReflection(string Shape, float[] Position, float[] Exten
 /// <param name="Intensity">Unreal's directional intensity (lux).</param>
 /// <param name="Color">Linear RGB, temperature tint applied.</param>
 /// <param name="Direction">three.js unit vector the light travels along (57 of 64 airship shots point it down).</param>
-public sealed record MapMainLight(float Intensity, float[] Color, float[] Direction);
+public sealed record MapMainLight(float Intensity, float[] Color, float[] Direction,
+    bool UseTemperature = false, float[]? TempTint = null);
 
 /// <summary>
 /// Lights placed in a level. Silver Palace bakes no lightmaps (every airship <c>_BuiltData</c> outside the
@@ -161,7 +164,10 @@ public sealed class MapLightReader(Packages packages)
             var unit = squared ? Units(Text(e, "IntensityUnits", templates), kind == "spot" ? MathF.Cos(outer * MathF.PI / 180f) : -1f) : 1f;
             intensity *= unit;
             var color = LinearColor(e, templates);
-            var warmth = Bool(e, "bUseTemperature", templates) == true ? Tint([1, 1, 1], Float(e, "Temperature", templates) ?? 6500f) : null;
+            var useTemp = Bool(e, "bUseTemperature", templates) == true;
+            var tempK = Float(e, "Temperature", templates);
+            var tempTint = tempK is { } k ? Tint([1, 1, 1], k) : null;
+            var warmth = useTemp ? (tempTint ?? Tint([1, 1, 1], 6500f)) : null;
             if (warmth != null) color = [color[0] * warmth[0], color[1] * warmth[1], color[2] * warmth[2]];
             var forward = world.Rotation.RotateVector(new FVector(1, 0, 0));
             lights.Add(new MapLight(e.GetPathName(), e.Outer?.Name.Text ?? "", kind, Coord.Position(world.Translation),
@@ -176,7 +182,7 @@ public sealed class MapLightReader(Packages packages)
                     (false, true) => "world",
                     (false, false) => "none",
                     _ => "both",
-                }, unit, warmth));
+                }, unit, warmth, useTemp, tempTint ?? warmth));
         }
         if (exports.FirstOrDefault(e => e.ExportType == "SkyManager") is { } manager && TimeOfDay(manager, templates) is { } tod)
         {
@@ -374,10 +380,13 @@ public sealed class MapLightReader(Packages packages)
         if (float.IsNaN(dir.X + dir.Y + dir.Z)) return null;
         float[] color = [1, 1, 1];
         if (Prop(p.Properties, "LightColor") is FScriptStruct { StructType: FColor c }) color = [Srgb(c.R), Srgb(c.G), Srgb(c.B)];
-        if (Prop(p.Properties, "bUseTemperature") is true) color = Tint(color, Num("Temperature") ?? 6500f);
+        var useTemp = Prop(p.Properties, "bUseTemperature") is true;
+        var tempK = Num("Temperature");
+        var tempTint = tempK is { } k ? Tint([1, 1, 1], k) : null;
+        if (useTemp) color = Tint(color, tempK ?? 6500f);
         var d = Coord.Direction((float)dir.X, (float)dir.Y, (float)dir.Z);
         var length = MathF.Sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
-        return length > 1e-6f ? new MapMainLight(intensity, color, [d[0] / length, d[1] / length, d[2] / length]) : null;
+        return length > 1e-6f ? new MapMainLight(intensity, color, [d[0] / length, d[1] / length, d[2] / length], useTemp, tempTint) : null;
     }
 
     private static float Srgb(byte v) { var c = v / 255f; return c <= 0.04045f ? c / 12.92f : MathF.Pow((c + 0.055f) / 1.055f, 2.4f); }

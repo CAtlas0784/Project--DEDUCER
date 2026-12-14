@@ -11,10 +11,11 @@ const prewarm = 10
 const range = 60
 // While playing, one effect may spend this long per frame catching up with the clock (ms), shared out over frames.
 const catchUpBudgetMs = 4
-// An effect farther than this behind the camera is skipped while playing (m).
-const behindMeters = 15
-const forward = new THREE.Vector3()
-const toItem = new THREE.Vector3()
+const frustum = new THREE.Frustum()
+const invMat = new THREE.Matrix4()
+const projMat = new THREE.Matrix4()
+const eye = new THREE.Vector3()
+const sphere = new THREE.Sphere()
 
 /** Runs the effects placed in the map's levels, which no sequence drives. */
 export class MapEffects {
@@ -24,6 +25,7 @@ export class MapEffects {
   /** The effects' own clock. A system is simulated step by step, so it only ever runs forward. */
   private clock = prewarm
   private last = 0
+  private lastCull = { drawn: 0, frustumCulled: 0, distanceCulled: 0, levelCulled: 0 }
 
   async load(effects: readonly MapEffect[], textures: TextureStore, signal?: AbortSignal) {
     const token = ++this.token
@@ -46,16 +48,35 @@ export class MapEffects {
     this.last = time
     if (step > 0 && step < 0.5) this.clock += step
     const live = step > 0 && step < 0.5
-    const eye = camera.getWorldPosition(new THREE.Vector3())
-    camera.getWorldDirection(forward)
+    camera.updateMatrixWorld(true)
+    camera.getWorldPosition(eye)
+    invMat.copy(camera.matrixWorld).invert()
+    projMat.multiplyMatrices(camera.projectionMatrix, invMat)
+    frustum.setFromProjectionMatrix(projMat)
+    let drawn = 0, frustumCulled = 0, distanceCulled = 0, levelCulled = 0
     for (const item of this.items) {
-      const away = toItem.copy(item.place.position).sub(eye)
-      item.place.visible = !levelsOff.has(item.level) && away.length() < range
-      // While playing, an effect well behind the camera is neither seen nor simulated (it catches up when the camera
-      // turns back, a few ms a frame). Cut020_H at 51 s had 11 of 14 effects behind the camera, 19 ms of a 76 ms frame.
-      if (live && item.place.visible && away.dot(forward) < -behindMeters) { item.place.visible = false; continue }
-      if (item.place.visible) item.vfx.setTime(this.clock, camera, live ? catchUpBudgetMs : undefined)
+      if (levelsOff.has(item.level)) {
+        item.place.visible = false
+        levelCulled++
+        continue
+      }
+      const dist = item.place.position.distanceTo(eye)
+      if (dist >= range) {
+        item.place.visible = false
+        distanceCulled++
+        continue
+      }
+      const r = item.vfx.boundingRadiusMeters
+      if (dist > 10 && !frustum.intersectsSphere(sphere.set(item.place.position, r))) {
+        item.place.visible = false
+        frustumCulled++
+        continue
+      }
+      item.place.visible = true
+      drawn++
+      item.vfx.setTime(this.clock, camera, live ? catchUpBudgetMs : undefined)
     }
+    this.lastCull = { drawn, frustumCulled, distanceCulled, levelCulled }
   }
 
   /** For debugging: how many effects were placed and what their emitters simulate on. */
@@ -69,7 +90,7 @@ export class MapEffects {
     const names: string[] = []
     for (const item of this.items) { const sim = item.vfx.vm; if (!sim) continue; runnable++; const d = new Set([...sim.gpuParticles().keys(), ...sim.gpuShaderData().keys()]); drawn += d.size; for (const n of d) names.push(n) }
     const noVm = this.items.filter((i) => !i.vfx.vm).map((i) => i.system.split('/').pop())
-    return { effects: this.items.length, runnable, gpuDrawn: drawn, names, targets, noVm }
+    return { effects: this.items.length, runnable, gpuDrawn: drawn, names, targets, noVm, culling: this.lastCull }
   }
 
   private clear() {

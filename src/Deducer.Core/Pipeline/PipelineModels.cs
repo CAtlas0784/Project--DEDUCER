@@ -84,6 +84,8 @@ public sealed class PipelineCheckpoint
     public ExtractScope Scope { get; set; } = ExtractScope.Core;
     public PipelineState LastCompletedStage { get; set; } = PipelineState.IDLE;
     public string KeySourcesFingerprint { get; set; } = "";
+    /// <summary>The inputs of the last run that planned no work and failed nothing; the same inputs skip planning.</summary>
+    public string CleanPlanFingerprint { get; set; } = "";
     public string ContainerInventoryFingerprint { get; set; } = "";
     public DateTimeOffset? LastKeyDiscoveryAt { get; set; }
     public Dictionary<string, string> ContainerFingerprints { get; set; } = new(StringComparer.OrdinalIgnoreCase);

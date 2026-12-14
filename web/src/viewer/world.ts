@@ -3,6 +3,7 @@ import { get, getBinary, send, type WorldComponentNode, type WorldMeshRef, type 
 import { Container, type MaterialInfo, type ModelJson } from './binary'
 import { buildMaterial } from './material'
 import { TextureStore } from './textures'
+import { OcclusionCuller, type OccluderEntry } from './occlusion'
 
 export type WorldLayerKey = 'terrain' | 'buildings' | 'props' | 'vegetation' | 'other'
 
@@ -32,6 +33,23 @@ export type StreamedNodeRecord = {
   sphere?: THREE.Sphere
   /** Hidden by distance / size culling at the last pass; a hidden record needs to come a little closer to show again. */
   culled?: boolean
+  /** Eligible large opaque single-sided occluder entry for software Hi-Z occlusion culling. */
+  occluder?: OccluderEntry
+  /** Per-instance culling and dynamic LOD state for InstancedMesh nodes. */
+  instanceData?: {
+    total: number
+    matrices: Float32Array
+    centers: Float32Array
+    radii: Float32Array
+    geometries: THREE.BufferGeometry[]
+    lodSources: number[]
+    screenSize: number[] | null
+    minLod: number
+    baseRadius: number
+    lastLod: number
+    lastCount: number
+    lastHash: number
+  }
 }
 
 export type WorldStreamStats = {
@@ -141,6 +159,25 @@ export function cellDistanceXZ(cell: WorldStreamingCellInfo, p: THREE.Vector3): 
   return Math.hypot(dx, dz)
 }
 
+/** Debug switch for checking what the loading rules leave out: `window.deducerLoadEverything = true` before a map opens. */
+const loadEverything = () => (window as unknown as { deducerLoadEverything?: boolean }).deducerLoadEverything === true
+
+type PlacedSublevel = WorldOverview['streamingLevels'][number] & { boundsMin?: number[] | null; boundsMax?: number[] | null }
+
+/**
+ * Ground distance from a point to a level instance's content. A cached overview may have no bounds: then the instance's
+ * position stands for it, and one at the world origin (its content is elsewhere) counts as near.
+ */
+function sublevelDistanceXZ(sub: PlacedSublevel, p: THREE.Vector3): number {
+  if (sub.sourceKind !== 'LevelInstance') return 0
+  let { boundsMin: min, boundsMax: max } = sub
+  if (!min || !max) {
+    if (Math.hypot(sub.position[0], sub.position[2]) < 20) return 0
+    min = max = sub.position
+  }
+  return Math.hypot(Math.max(0, min[0] - p.x, p.x - max[0]), Math.max(0, min[2] - p.z, p.z - max[2]))
+}
+
 /** Width of a distance ring. Inside one ring the biggest cells go first, so ground and roads beat props. */
 const PRIORITY_RING_METERS = 40
 /** Content toggled by quest state (on/off per save game): stream it after everything that is always visible. */
@@ -184,23 +221,88 @@ function hlodLevelRanges(cells: WorldStreamingCellInfo[]): Map<number, number> {
  * HLOD levels nest like the game: HLOD0 fills the ring between the detail range and its own range,
  * HLOD1 the ring beyond HLOD0, and so on — so proxies never draw on top of the real meshes they replace.
  */
+const cellBoxScratch = new THREE.Box3()
+
+/** True when a streaming cell's world AABB (expanded by adaptive or explicit `padMeters`) intersects any camera frustum. */
+function cellIntersectsFrustums(
+  cell: WorldStreamingCellInfo,
+  source: THREE.Vector3,
+  frustums: THREE.Frustum[],
+  padMeters?: number,
+): boolean {
+  const hasBounds = [...cell.boundsMin, ...cell.boundsMax].every(Number.isFinite)
+  if (hasBounds) {
+    cellBoxScratch.min.set(cell.boundsMin[0], cell.boundsMin[1], cell.boundsMin[2])
+    cellBoxScratch.max.set(cell.boundsMax[0], cell.boundsMax[1], cell.boundsMax[2])
+  } else {
+    cellBoxScratch.min.set(cell.center[0] - cell.extent[0], cell.center[1] - cell.extent[1], cell.center[2] - cell.extent[2])
+    cellBoxScratch.max.set(cell.center[0] + cell.extent[0], cell.center[1] + cell.extent[1], cell.center[2] + cell.extent[2])
+  }
+  if (cellBoxScratch.max.y - cellBoxScratch.min.y < 1) {
+    cellBoxScratch.min.y = Math.min(cellBoxScratch.min.y, source.y - 200)
+    cellBoxScratch.max.y = Math.max(cellBoxScratch.max.y, source.y + 200)
+  }
+  const pad = padMeters ?? Math.min(8, Math.max(2, Math.max(cell.extent[0], cell.extent[2]) * 0.25))
+  cellBoxScratch.expandByScalar(pad)
+  return frustums.some((f) => f.intersectsBox(cellBoxScratch))
+}
+
+/**
+ * World Partition data layers: an object (cell, level instance, actor) named in the layers it belongs to is drawn when it
+ * names none, none that the map lists, or at least one that is on (`layerOn`: lower-case short name to on/off).
+ */
+export function dataLayersOn(names: readonly string[] | null | undefined, layerOn: ReadonlyMap<string, boolean>): boolean {
+  if (!names || names.length === 0 || layerOn.size === 0) return true
+  let known = false
+  for (const n of names) {
+    const on = layerOn.get(n.toLowerCase())
+    if (on === undefined) continue
+    if (on) return true
+    known = true
+  }
+  return !known
+}
+
+/** Layers of a map by lower-case short name, from the overview: on when their initial state is Activated (see `WorldDataLayerInfo.active`). */
+export function dataLayerStates(ov: WorldOverview | null): Map<string, boolean> {
+  const m = new Map<string, boolean>()
+  for (const l of ov?.dataLayers ?? []) {
+    m.set(l.name.toLowerCase(), l.active)
+    if (l.instanceName) m.set(l.instanceName.toLowerCase(), l.active)
+  }
+  return m
+}
+
 export function selectStreamingCells(
   cells: WorldStreamingCellInfo[],
   source: THREE.Vector3,
-  opts: { hlod: boolean; rangeScale?: number; skip?: Set<string>; detailRange?: number },
+  opts: {
+    hlod: boolean
+    rangeScale?: number
+    skip?: Set<string>
+    detailRange?: number
+    frustums?: THREE.Frustum[]
+    nearRadius?: number
+    frustumPad?: number
+  },
 ): WorldStreamingCellInfo[] {
   const scale = opts.rangeScale ?? 1
   const detailRange = (opts.detailRange ?? DEFAULT_LOADING_RANGE) * scale
   const hlodRanges = opts.hlod ? hlodLevelRanges(cells) : null
+  const nearRadius = opts.nearRadius ?? 6
+  const frustums = !opts.hlod && opts.frustums && opts.frustums.length > 0 ? opts.frustums : null
   const picked: { cell: WorldStreamingCellInfo; dist: number }[] = []
   for (const c of cells) {
     if (c.isHlod !== opts.hlod || c.state !== 'readable' || !c.packagePath) continue
     if (opts.skip?.has(c.packagePath) || NON_GEOMETRY_GRID.test(c.gridName)) continue
+    // A cell whose data layers all start off (Dawn, Night and Rain actors while the game is at noon, dry) is not loaded.
+    if (c.dataLayerActive === false && !loadEverything()) continue
     if (![...c.center, c.extent[0], c.extent[2]].every(Number.isFinite)) continue
     const dist = cellDistanceXZ(c, source)
     const range = (c.loadingRange && c.loadingRange > 0 ? c.loadingRange : DEFAULT_LOADING_RANGE) * scale
     if (dist > range) continue
     if (hlodRanges && dist < hlodInnerRange(c, hlodRanges, detailRange, scale)) continue
+    if (frustums && dist > nearRadius && !cellIntersectsFrustums(c, source, frustums, opts.frustumPad)) continue
     picked.push({ cell: c, dist })
   }
   picked.sort((a, b) => cellStreamPriority(a.cell, a.dist) - cellStreamPriority(b.cell, b.dist))
@@ -286,6 +388,7 @@ export class WorldSceneStreamer {
   private readonly levelsOff = new Set<string>()
   get hiddenLevels(): ReadonlySet<string> { return this.levelsOff }
   get mapOverview(): WorldOverview | null { return this.overview }
+  get isLoading(): boolean { return this.loading || this.requiring > 0 }
   private readonly byLevel = new Map<string, StreamedNodeRecord[]>()
 
   /**
@@ -334,6 +437,8 @@ export class WorldSceneStreamer {
   private disposed = false
   private activeAbort: AbortController | null = null
   private overview: WorldOverview | null = null
+  /** Data layers of the map by lower-case short name: on or off at the start. Empty for a map without data layers. */
+  private layerOn: ReadonlyMap<string, boolean> = new Map()
   private streamedCellPaths = new Set<string>()
   private streamedSublevels = 0
   /** What the first pass will load (sublevels kept, cells picked): the progress counts against these, not the whole world. */
@@ -381,7 +486,7 @@ export class WorldSceneStreamer {
       renderables: this.renderableCount,
       instancedCount: this.instancedCount,
       missingMeshCount: this.missingMeshCount,
-      loading: this.loading,
+      loading: this.isLoading,
       progress: Math.min(1, done / denom),
       warnings: this.warnings.slice(0, 12),
     }
@@ -413,37 +518,219 @@ export class WorldSceneStreamer {
     })
   }
 
+  private readonly cullFrustum = new THREE.Frustum()
+  private readonly cullInvMatrix = new THREE.Matrix4()
+  private readonly cullProjScreen = new THREE.Matrix4()
+  private readonly cullSphere = new THREE.Sphere()
+  private readonly cullPoint = new THREE.Vector3()
+  private readonly streamCamScratch = new THREE.PerspectiveCamera()
+  private readonly occlusion = new OcclusionCuller()
+  private readonly occluderScratch: OccluderEntry[] = []
+  occlusionEnabled = true
+  lastCellSelection: { inRange: number; inFrustum: number; picked: number; frustumCount: number } | null = null
+
   /**
-   * Distance + screen-size culling, like Unreal's cull distance volumes: an object is drawn while its bounding
-   * sphere covers at least MIN_SCREEN_RATIO of the view (radius / distance), and never past maxDistanceMeters.
-   * Small props drop out first, buildings and ground stay — this is what keeps tens of thousands of meshes fast.
+   * Full multi-stage scene culling:
+   * 1) Distance & screen-size culling (with hysteresis),
+   * 2) Camera-frustum culling (preserving near shadow casters when shadows are enabled),
+   * 3) Software Hi-Z occlusion culling (using large opaque single-sided occluders),
+   * 4) Per-instance culling & dynamic LOD for InstancedMesh foliage/props,
+   * 5) Shadow-caster distance & size culling.
    */
-  updateCulling(cameraPos: THREE.Vector3, maxDistanceMeters = 1400, minScreenRatio = MIN_SCREEN_RATIO, camera?: THREE.Camera) {
-    // A narrow lens makes the same object cover more of the picture: scale the size test by the zoom relative to a
-    // 40 degree camera, never below 1 so a wide lens hides no more than before.
+  updateCulling(
+    cameraPos: THREE.Vector3,
+    maxDistanceMeters = 1400,
+    minScreenRatio = MIN_SCREEN_RATIO,
+    camera?: THREE.Camera,
+    shadowsEnabled = false,
+  ) {
+    const t0 = performance.now()
     const proj = camera && (camera as THREE.PerspectiveCamera).isPerspectiveCamera ? camera.projectionMatrix.elements : null
     const zoom = proj ? Math.max(1, Math.max(Math.abs(proj[0]), Math.abs(proj[5])) / 2.747) : 1
-    let shown = 0, hidden = 0
+    const projScreenScale = proj ? Math.max(Math.abs(proj[0]), Math.abs(proj[5])) : 0
+
+    if (camera) {
+      camera.updateMatrixWorld(true)
+      this.cullInvMatrix.copy(camera.matrixWorld).invert()
+      this.cullProjScreen.multiplyMatrices(camera.projectionMatrix, this.cullInvMatrix)
+      this.cullFrustum.setFromProjectionMatrix(this.cullProjScreen)
+
+      if (this.occlusionEnabled) {
+        this.occluderScratch.length = 0
+        for (const [, rec] of this.nodeRecords) {
+          if (rec.occluder && !rec.isHlod && rec.object.userData.userHidden !== true && rec.object.userData.levelOff !== true
+            && !(rec.object.userData.streamedOut === true && this.hlodGroup.visible)) {
+            this.occluderScratch.push(rec.occluder)
+          }
+        }
+        this.occlusion.build(camera, cameraPos, this.cullFrustum, this.occluderScratch)
+      }
+    }
+
+    let shown = 0, hidden = 0, frustumCulled = 0, occlusionCulled = 0, distanceCulled = 0
+    let instancesShown = 0, instancesCulled = 0, shadowCastersActive = 0, shadowCastersCulled = 0
+
     for (const [, rec] of this.nodeRecords) {
       if (rec.isHlod) continue
+      if (rec.object.userData.userHidden === true || rec.object.userData.levelOff === true
+        || (rec.object.userData.streamedOut === true && this.hlodGroup.visible)) {
+        rec.object.visible = false
+        hidden++
+        continue
+      }
+
       const sp = rec.sphere
       let visible: boolean
       // Hysteresis: a record that is shown stays up to 10% past the limits, one that is hidden returns 10% inside them.
       const slack = rec.culled ? 0.9 : 1.1
+      let d = 0
       if (sp) {
-        const d = Math.max(0, sp.center.distanceTo(cameraPos) - sp.radius)
+        d = Math.max(0, sp.center.distanceTo(cameraPos) - sp.radius)
         visible = rec.layer === 'terrain' ? d <= maxDistanceMeters * 2 * slack : d <= maxDistanceMeters * slack && sp.radius * zoom * slack >= d * minScreenRatio
       } else {
         const p = rec.node.position
-        visible = Math.hypot(p[0] - cameraPos.x, p[1] - cameraPos.y, p[2] - cameraPos.z) <= maxDistanceMeters * slack
+        d = Math.hypot(p[0] - cameraPos.x, p[1] - cameraPos.y, p[2] - cameraPos.z)
+        visible = d <= maxDistanceMeters * slack
       }
+      if (!visible) distanceCulled++
+
+      let keptForShadow = false
+      if (visible && camera && d > 8) {
+        if (sp) {
+          this.cullSphere.set(sp.center, sp.radius * 1.15 + 4)
+        } else {
+          const p = rec.node.position
+          this.cullSphere.set(this.cullPoint.set(p[0], p[1], p[2]), 6)
+        }
+        if (!this.cullFrustum.intersectsSphere(this.cullSphere)) {
+          if (shadowsEnabled && d <= 25 && (sp?.radius ?? 0) >= 1.5 && rec.object.userData.baseCastShadow === true) {
+            keptForShadow = true
+          } else {
+            visible = false
+            frustumCulled++
+          }
+        }
+      }
+
+      if (visible && !keptForShadow && camera && this.occlusionEnabled && !rec.instanceData && rec.layer !== 'terrain' && sp && d > 12) {
+        if (this.occlusion.isSphereOccluded(sp.center, sp.radius, cameraPos)) {
+          visible = false
+          occlusionCulled++
+        }
+      }
+
+      if (visible && rec.instanceData) {
+        const data = rec.instanceData
+        const inst = rec.object as THREE.InstancedMesh
+        const total = data.total
+        const outMat = inst.instanceMatrix.array as Float32Array
+        const srcMat = data.matrices
+        const centers = data.centers
+        const radii = data.radii
+        let visCount = 0
+        let hash = 2166136261
+        let minInstDist = Infinity
+        const maxDist = rec.layer === 'terrain' ? maxDistanceMeters * 2 * slack : maxDistanceMeters * slack
+
+        for (let i = 0; i < total; i++) {
+          const cx = centers[i * 3], cy = centers[i * 3 + 1], cz = centers[i * 3 + 2]
+          const r = radii[i]
+          const instD = Math.max(0, Math.hypot(cx - cameraPos.x, cy - cameraPos.y, cz - cameraPos.z) - r)
+          if (instD > maxDist) continue
+          if (rec.layer !== 'terrain' && r * zoom * slack < instD * minScreenRatio) continue
+          if (camera && instD > 8) {
+            this.cullPoint.set(cx, cy, cz)
+            this.cullSphere.set(this.cullPoint, r * 1.15 + 3)
+            if (!this.cullFrustum.intersectsSphere(this.cullSphere)) continue
+            if (this.occlusionEnabled && rec.layer !== 'terrain' && instD > 12) {
+              if (this.occlusion.isSphereOccluded(this.cullPoint, r, cameraPos)) continue
+            }
+          }
+          if (instD < minInstDist) minInstDist = instD
+          hash = Math.imul(hash ^ (i + 1), 16777619)
+          if (visCount !== data.lastCount || hash !== data.lastHash) {
+            outMat.set(srcMat.subarray(i * 16, i * 16 + 16), visCount * 16)
+          } else {
+            // Still copy if any earlier element shifted; simpler and cheap to copy when visCount < total or hash differs.
+            outMat.set(srcMat.subarray(i * 16, i * 16 + 16), visCount * 16)
+          }
+          visCount++
+        }
+
+        if (visCount === 0) {
+          visible = false
+          instancesCulled += total
+        } else {
+          instancesShown += visCount
+          instancesCulled += total - visCount
+          if (visCount !== data.lastCount || hash !== data.lastHash) {
+            inst.count = visCount
+            inst.instanceMatrix.needsUpdate = true
+            data.lastCount = visCount
+            data.lastHash = hash
+          }
+          if (data.geometries.length > 1) {
+            let pick = data.geometries.length - 1
+            if (data.screenSize && projScreenScale > 0) {
+              const screen = projScreenScale * data.baseRadius / Math.max(0.01, minInstDist)
+              let want = data.minLod
+              for (let i = data.screenSize.length - 1; i >= 0; i--) {
+                if (data.screenSize[i] > screen) { want = Math.max(i, data.minLod); break }
+              }
+              for (let i = 0; i < data.geometries.length; i++) if (data.lodSources[i] >= want) { pick = i; break }
+            } else {
+              pick = 0
+              for (let i = 1; i < data.geometries.length; i++) {
+                if (minInstDist >= data.baseRadius * LOD_DISTANCE_FACTORS[i]) pick = i
+              }
+            }
+            if (pick !== data.lastLod) {
+              inst.geometry = data.geometries[pick]
+              data.lastLod = pick
+            }
+          }
+        }
+      }
+
+      if (visible) {
+        const allowShadow = shadowsEnabled && d <= 55 && !((sp?.radius ?? 1) < 0.35 && d > 18)
+        const applyShadowCull = (o: THREE.Object3D) => {
+          const m = o as THREE.Mesh
+          if (!m.isMesh) return
+          if (m.userData.baseCastShadow === undefined && m.userData.shadowed) m.userData.baseCastShadow = m.castShadow
+          if (m.userData.baseCastShadow === true) {
+            m.castShadow = allowShadow
+            if (allowShadow) shadowCastersActive++
+            else shadowCastersCulled++
+          }
+        }
+        if ((rec.object as THREE.Mesh).isMesh) {
+          applyShadowCull(rec.object)
+        } else {
+          rec.object.traverse(applyShadowCull)
+        }
+      }
+
       rec.culled = !visible
-      const on = rec.object.userData.userHidden !== true && rec.object.userData.levelOff !== true && visible
-      rec.object.visible = on
+      rec.object.visible = visible
       if (visible) shown++
       else hidden++
     }
-    return { shown, hidden }
+
+    return {
+      shown,
+      hidden,
+      frustumCulled,
+      occlusionCulled,
+      distanceCulled,
+      instancesShown,
+      instancesCulled,
+      shadowCastersActive,
+      shadowCastersCulled,
+      occludersDrawn: camera && this.occlusionEnabled ? this.occlusion.occludersDrawn : 0,
+      occluderTris: camera && this.occlusionEnabled ? this.occlusion.occluderTris : 0,
+      cullMs: +(performance.now() - t0).toFixed(2),
+    }
   }
 
   /**
@@ -505,9 +792,16 @@ export class WorldSceneStreamer {
       includeHlod?: boolean
       /** Multiplies every grid's loading range (1 = what the game uses). */
       rangeScale?: number
+      cameraFrustums?: THREE.Frustum[]
+      /** `levelKey`s of sublevels not to load (another world's places). `requireLevels` loads one after all. */
+      skipSublevels?: Promise<ReadonlySet<string>>
+      /** Where the whole map stands, for a level instance the cutscene plays at its place in the world. */
+      placement?: THREE.Matrix4
     },
   ) {
     this.resetScene()
+    this.skipSublevels = opts?.skipSublevels ?? null
+    this.base = opts?.placement?.clone() ?? new THREE.Matrix4()
     const ac = new AbortController()
     this.activeAbort = ac
     this.loading = true
@@ -519,10 +813,42 @@ export class WorldSceneStreamer {
       const ov = await get<WorldOverview>('world/overview', { path: mapPath }, ac.signal)
       if (ac.signal.aborted || this.disposed) return
       this.overview = ov
+      this.layerOn = dataLayerStates(ov)
+      // Pick the cells now, so the progress counts against the final number from the start (it used to expect the
+      // cutscene's 16, then 160 after the sublevels: 49 % fell to 23 %).
+      const focus = ov.cells.length > 0
+        ? (opts?.stageCenter ? new THREE.Vector3(opts.stageCenter[0], opts.stageCenter[1], opts.stageCenter[2]) : this.pickInitialFocus(ov))
+        : null
+      this.rangeScale = opts?.rangeScale ?? 1
+      this.includeHlod = !!opts?.includeHlod
+      const recSet = new Set((opts?.recommendedCells ?? []).map((x) => x.toLowerCase()))
+      const seen = new Set<string>()
+      let detailCells: WorldStreamingCellInfo[] = []
+      if (focus) {
+        const allInRange = selectStreamingCells(ov.cells, focus, { hlod: false, rangeScale: this.rangeScale })
+        const frustumFiltered = opts?.cameraFrustums?.length
+          ? selectStreamingCells(ov.cells, focus, { hlod: false, rangeScale: this.rangeScale, frustums: opts.cameraFrustums })
+          : allInRange
+        detailCells = [
+          ...ov.cells.filter((c) => !c.isHlod && c.state === 'readable' && c.packagePath && recSet.has(c.packagePath.toLowerCase())),
+          ...frustumFiltered,
+        ]
+          .filter((c) => !seen.has(c.packagePath!) && !!seen.add(c.packagePath!))
+          .slice(0, opts?.maxInitialDetailCells ?? 800)
+        this.lastCellSelection = {
+          inRange: allInRange.length,
+          inFrustum: frustumFiltered.length,
+          picked: detailCells.length,
+          frustumCount: opts?.cameraFrustums?.length ?? 0,
+        }
+      } else {
+        this.lastCellSelection = null
+      }
+      this.plannedCells = detailCells.length
       this.emitStats()
 
       // 1. Stream all pages of the root map
-      try { await this.streamAllPages(mapPath, new THREE.Matrix4(), false, ac.signal) }
+      try { await this.streamAllPages(mapPath, this.base.clone(), false, ac.signal) }
       catch (error) {
         // The root map failing must not leave the cells and sublevels unloaded.
         if (!ac.signal.aborted && !this.disposed && this.warnings.length < 200) this.warnings.push(`Root map failed: ${error instanceof Error ? error.message : String(error)}`)
@@ -531,26 +857,11 @@ export class WorldSceneStreamer {
 
       // Sublevels (a dungeon's environment levels, level instances) come before the cells: for maps like the factory
       // dungeons they are the scene, and they used to load last, one at a time, after every cell.
-      await this.streamSublevels(ov, ac, opts?.maxSublevels)
+      await this.streamSublevels(ov, ac, focus, opts?.maxSublevels)
       if (ac.signal.aborted || this.disposed) return
 
       // 2. Stream nearby World Partition _Generated_ cells first so Open World cities appear promptly
-      if (ov.cells.length > 0) {
-        const focus = opts?.stageCenter
-          ? new THREE.Vector3(opts.stageCenter[0], opts.stageCenter[1], opts.stageCenter[2])
-          : this.pickInitialFocus(ov)
-
-        this.rangeScale = opts?.rangeScale ?? 1
-        this.includeHlod = !!opts?.includeHlod
-        const recSet = new Set((opts?.recommendedCells ?? []).map((x) => x.toLowerCase()))
-        const recommended = ov.cells.filter((c) => !c.isHlod && c.state === 'readable' && c.packagePath && recSet.has(c.packagePath.toLowerCase()))
-        const inRange = selectStreamingCells(ov.cells, focus, { hlod: false, rangeScale: this.rangeScale })
-        const seen = new Set<string>()
-        const detailCells = [...recommended, ...inRange]
-          .filter((c) => !seen.has(c.packagePath!) && !!seen.add(c.packagePath!))
-          .slice(0, opts?.maxInitialDetailCells ?? 800)
-        this.plannedCells = detailCells.length
-
+      if (focus) {
         await this.streamCellBatch(detailCells, false, ac.signal)
 
         if (opts?.includeHlod) {
@@ -572,7 +883,58 @@ export class WorldSceneStreamer {
    * with the map's own name goes first; the others follow instead of being dropped (the factory dungeon's environment
    * levels do not share its name). A level that fails is reported in the warnings.
    */
-  private async streamSublevels(ov: WorldOverview, ac: AbortController, maxSublevels = 48) {
+  private skipSublevels: Promise<ReadonlySet<string>> | null = null
+  private base = new THREE.Matrix4()
+  /** Sublevels left out by `skipSublevels`, and keys asked for before the skip set was known. */
+  private skippedSubs: WorldOverview['streamingLevels'] = []
+  private requiredLevels = new Set<string>()
+  private requiring = 0
+  /** An open world's level instances beyond the loading range; `streamAround` loads them as the view gets near. */
+  private farSubs: WorldOverview['streamingLevels'] = []
+
+  /** Level instances load within the main grid's range, like the cells around them. */
+  private sublevelRange() {
+    const main = this.overview?.grids.find((g) => /^MainGrid$/i.test(g.name))?.loadingRangeMeters
+    return (main && main > 0 ? main : DEFAULT_LOADING_RANGE) * this.rangeScale
+  }
+
+  /** Loads any skipped sublevel among these `levelKey`s (the cutscene turned out to use it). */
+  async requireLevels(keys: Iterable<string>) {
+    for (const key of keys) this.requiredLevels.add(key)
+    const required = (s: { packagePath?: string | null }) => this.requiredLevels.has(levelKey(s.packagePath!))
+    const wanted = [...this.skippedSubs.filter(required), ...this.farSubs.filter(required)]
+    this.skippedSubs = this.skippedSubs.filter((s) => !required(s))
+    this.farSubs = this.farSubs.filter((s) => !required(s))
+    await this.loadLateSublevels(wanted)
+  }
+
+  private async loadLateSublevels(wanted: WorldOverview['streamingLevels']) {
+    const ac = this.activeAbort
+    if (!wanted.length || !ac) return
+    this.plannedSublevels += wanted.length
+    // Counts as loading: the page hides actors of unloaded levels and looks again only when loading ends.
+    this.requiring++
+    this.emitStats()
+    try {
+      for (const sub of wanted) {
+        if (ac.signal.aborted || this.disposed) return
+        try { await this.streamAllPages(sub.packagePath!, this.base.clone().multiply(makeTransformMatrix(sub.position, sub.rotation, sub.scale)), false, ac.signal) }
+        catch (error) {
+          if (!ac.signal.aborted && this.warnings.length < 200) this.warnings.push(`Sublevel failed: ${error instanceof Error ? error.message : String(error)}`)
+        }
+        this.streamedSublevels++
+        this.emitStats()
+      }
+    } finally {
+      // After a reset the count already restarted.
+      if (!ac.signal.aborted) {
+        this.requiring--
+        this.emitStats()
+      }
+    }
+  }
+
+  private async streamSublevels(ov: WorldOverview, ac: AbortController, focus: THREE.Vector3 | null, maxSublevels = 48) {
     const mapBase = (ov.mapName || '').replace(/_(P|Persistent|Main)$/i, '').toLowerCase()
     const subs = ov.streamingLevels.filter((s) => s.state === 'readable' && s.packagePath && isPresentationSublevel(s.packagePath))
     const name = (s: { packagePath?: string | null }) => (s.packagePath ?? '').split('/').pop()?.replace(/\.umap$/i, '').toLowerCase() ?? ''
@@ -580,15 +942,28 @@ export class WorldSceneStreamer {
     // An open world (it has a cell list) holds separate areas as sublevels: only the ones named after the map belong to it,
     // the rest is other places and would load the whole world. A map without cells (a dungeon) keeps every sublevel.
     const ownOnly = ov.cells.length > 0 && subs.some((s) => own(s) === 0)
-    const ordered = subs.filter((s) => !ownOnly || own(s) === 0).map((s, i) => ({ s, i })).sort((a, b) => own(a.s) - own(b.s) || a.i - b.i).map((x) => x.s).slice(0, maxSublevels)
+    const foreign = (await this.skipSublevels?.catch(() => null)) ?? new Set<string>()
+    if (ac.signal.aborted || this.disposed) return
+    // A level instance in data layers that all start off is kept back like another world's level: a cutscene can still ask for it.
+    const held = (s: PlacedSublevel) => !loadEverything() && (foreign.has(levelKey(s.packagePath!)) || s.dataLayerActive === false)
+    const skip = (s: PlacedSublevel) => held(s) && !this.requiredLevels.has(levelKey(s.packagePath!))
+    this.skippedSubs = subs.filter(skip)
+    const required = (s: PlacedSublevel) => held(s) && this.requiredLevels.has(levelKey(s.packagePath!))
+    const wanted = subs.filter((s) => !skip(s) && (!ownOnly || own(s) === 0 || required(s)))
+    // An open world's level instances are places inside it (building interiors): only those near the view load.
+    const range = this.sublevelRange()
+    const far = (s: PlacedSublevel) => !loadEverything() && !!focus && !this.requiredLevels.has(levelKey(s.packagePath!)) && sublevelDistanceXZ(s, focus) > range
+    this.farSubs = wanted.filter(far)
+    const ordered = wanted.filter((s) => !far(s)).map((s, i) => ({ s, i })).sort((a, b) => own(a.s) - own(b.s) || a.i - b.i).map((x) => x.s).slice(0, maxSublevels)
     this.plannedSublevels = ordered.length
     this.emitStats()
-    if (subs.length > ordered.length && !ownOnly && this.warnings.length < 200) this.warnings.push(`Sublevels: ${subs.length - ordered.length} of ${subs.length} not loaded (limit ${maxSublevels})`)
+    const kept = subs.length - this.skippedSubs.length - this.farSubs.length
+    if (kept > ordered.length && !ownOnly && this.warnings.length < 200) this.warnings.push(`Sublevels: ${kept - ordered.length} of ${kept} not loaded (limit ${maxSublevels})`)
     let next = 0
     const worker = async () => {
       while (next < ordered.length && !ac.signal.aborted && !this.disposed) {
         const sub = ordered[next++]
-        const parentMat = makeTransformMatrix(sub.position, sub.rotation, sub.scale)
+        const parentMat = this.base.clone().multiply(makeTransformMatrix(sub.position, sub.rotation, sub.scale))
         try { await this.streamAllPages(sub.packagePath!, parentMat, false, ac.signal) }
         catch (error) {
           if (!ac.signal.aborted && !this.disposed && this.warnings.length < 200) this.warnings.push(`Sublevel ${name(sub)} failed: ${error instanceof Error ? error.message : String(error)}`)
@@ -600,15 +975,34 @@ export class WorldSceneStreamer {
     await Promise.all(Array.from({ length: Math.min(3, ordered.length) }, worker))
   }
 
-  async streamAround(target: THREE.Vector3, maxAdditionalCells = 12) {
+  async streamAround(target: THREE.Vector3, maxAdditionalCells = 12, camera?: THREE.Camera) {
     if (this.disposed || this.streamingCellsBusy || !this.overview || !this.overview.cells.length) return
     const ac = this.activeAbort
     if (!ac || ac.signal.aborted) return
+
+    let frustums: THREE.Frustum[] | undefined
+    if (camera) {
+      camera.updateMatrixWorld(true)
+      this.cullInvMatrix.copy(camera.matrixWorld).invert()
+      if ((camera as THREE.PerspectiveCamera).isPerspectiveCamera) {
+        const pCam = camera as THREE.PerspectiveCamera
+        this.streamCamScratch.fov = Math.min(130, Math.max(15, pCam.fov) * 1.15)
+        this.streamCamScratch.aspect = pCam.aspect > 0 ? pCam.aspect : 16 / 9
+        this.streamCamScratch.near = 0.1
+        this.streamCamScratch.far = Math.max(pCam.far || 2000, 2000)
+        this.streamCamScratch.updateProjectionMatrix()
+        this.cullProjScreen.multiplyMatrices(this.streamCamScratch.projectionMatrix, this.cullInvMatrix)
+      } else {
+        this.cullProjScreen.multiplyMatrices(camera.projectionMatrix, this.cullInvMatrix)
+      }
+      frustums = [new THREE.Frustum().setFromProjectionMatrix(this.cullProjScreen)]
+    }
 
     const candidates = selectStreamingCells(this.overview.cells, target, {
       hlod: false,
       rangeScale: this.rangeScale,
       skip: this.streamedCellPaths,
+      frustums,
     }).slice(0, maxAdditionalCells)
 
     const hlodCandidates = this.includeHlod
@@ -616,6 +1010,12 @@ export class WorldSceneStreamer {
       : []
 
     this.refreshHlodRing(target)
+    const range = this.sublevelRange()
+    const near = this.farSubs.filter((s) => sublevelDistanceXZ(s, target) <= range)
+    if (near.length) {
+      this.farSubs = this.farSubs.filter((s) => !near.includes(s))
+      void this.loadLateSublevels(near)
+    }
     if (!candidates.length && !hlodCandidates.length) return
     this.streamingCellsBusy = true
     this.loading = true
@@ -631,16 +1031,24 @@ export class WorldSceneStreamer {
     }
   }
 
-  /** Show each loaded HLOD cell only while the source is inside its ring, as the game swaps HLOD for detail. */
+  /**
+   * Show each loaded HLOD cell only while the source is inside its ring, as the game swaps HLOD for detail. Detail
+   * cells stay loaded here (the game unloads them), so one the source has left is marked and not drawn while the
+   * HLOD layer is shown: its proxy would otherwise be drawn over it and the two surfaces flicker.
+   */
   private refreshHlodRing(source: THREE.Vector3) {
     const ov = this.overview
     if (!ov) return
     const byPath = new Map<string, WorldStreamingCellInfo>()
-    for (const c of ov.cells) if (c.isHlod && c.packagePath) byPath.set(c.packagePath, c)
+    for (const c of ov.cells) if (c.packagePath) byPath.set(c.packagePath, c)
     for (const rec of this.nodeRecords.values()) {
-      if (!rec.isHlod) continue
       const cell = byPath.get(rec.sourceMapPath)
       if (!cell) continue
+      if (!rec.isHlod) {
+        const range = (cell.loadingRange && cell.loadingRange > 0 ? cell.loadingRange : DEFAULT_LOADING_RANGE) * this.rangeScale
+        rec.object.userData.streamedOut = this.includeHlod && cellDistanceXZ(cell, source) > range
+        continue
+      }
       rec.object.visible = rec.object.userData.userHidden !== true && rec.object.userData.levelOff !== true && hlodCellActive(ov.cells, cell, source, this.rangeScale)
     }
   }
@@ -709,7 +1117,7 @@ export class WorldSceneStreamer {
       const catalog = new Map<string, WorldMeshRef>()
       for (const m of pg.meshCatalog) catalog.set(m.meshId, m)
 
-      await this.instantiateNodes(mapPath, pg.containerName ?? '', pg.renderables, catalog, parentMatrix, isHlod, signal)
+      await this.instantiateNodes(mapPath, pg.containerName ?? '', pg.renderables, catalog, parentMatrix, isHlod, signal, pg.actorDataLayers)
       if (!pg.hasMore) break
       offset += pg.limit
     }
@@ -723,8 +1131,12 @@ export class WorldSceneStreamer {
     parentMatrix: THREE.Matrix4,
     isHlod: boolean,
     signal: AbortSignal,
+    actorDataLayers?: Record<string, string[]> | null,
   ) {
-    const newNodes = nodes.filter((n) => !this.nodeObjects.has(`${sourceMapPath}::${n.id}`))
+    // Actors in data layers that start off (a Dawn or Rain actor inside a cell that also holds noon ones) are not drawn.
+    const layered = actorDataLayers && this.layerOn.size > 0
+    const newNodes = nodes.filter((n) => !this.nodeObjects.has(`${sourceMapPath}::${n.id}`) &&
+      (!layered || dataLayersOn(actorDataLayers[n.actorId], this.layerOn)))
     if (!newNodes.length) return
 
     // Batch-resolve any OverrideMaterials not yet in cache
@@ -788,12 +1200,19 @@ export class WorldSceneStreamer {
       const mats = await this.resolveMaterialsForNode(parsed.materials, node.overrideMaterials)
       const geom = parsed.geometries[0]
       let obj: THREE.Object3D
+      let instanceData: StreamedNodeRecord['instanceData']
 
       if (node.instanceCount > 0 && node.instanceTransforms?.length) {
         const count = Math.floor(node.instanceTransforms.length / 10)
         const inst = new THREE.InstancedMesh(geom, mats.length === 1 ? mats[0] : mats, count)
         inst.name = node.componentName
         const t = node.instanceTransforms
+        const matrices = new Float32Array(count * 16)
+        const centers = new Float32Array(count * 3)
+        const radii = new Float32Array(count)
+        const baseRadius = Math.max(0.25, geom.boundingSphere?.radius ?? 1)
+        const localCenter = geom.boundingSphere?.center ?? new THREE.Vector3()
+        const tmpCenter = new THREE.Vector3()
         for (let i = 0; i < count; i++) {
           const o = i * 10
           dummy.position.set(t[o], t[o + 1], t[o + 2])
@@ -804,11 +1223,31 @@ export class WorldSceneStreamer {
             dummy.matrix.premultiply(parentMatrix)
           }
           inst.setMatrixAt(i, dummy.matrix)
+          matrices.set(dummy.matrix.elements, i * 16)
+          tmpCenter.copy(localCenter).applyMatrix4(dummy.matrix)
+          centers[i * 3] = tmpCenter.x
+          centers[i * 3 + 1] = tmpCenter.y
+          centers[i * 3 + 2] = tmpCenter.z
+          radii[i] = baseRadius * dummy.matrix.getMaxScaleOnAxis()
         }
         inst.instanceMatrix.needsUpdate = true
         inst.computeBoundingSphere()
         obj = inst
         this.instancedCount += count
+        instanceData = {
+          total: count,
+          matrices,
+          centers,
+          radii,
+          geometries: parsed.geometries,
+          lodSources: parsed.lodSources,
+          screenSize: parsed.screenSize,
+          minLod: parsed.minLod,
+          baseRadius,
+          lastLod: 0,
+          lastCount: count,
+          lastHash: 0,
+        }
       } else {
         const material = mats.length === 1 ? mats[0] : mats
         const m = parentMatrix.clone().multiply(makeTransformMatrix(node.position, node.rotation, node.scale))
@@ -843,10 +1282,27 @@ export class WorldSceneStreamer {
       } else {
         sphere = (geom.boundingSphere ?? new THREE.Sphere(new THREE.Vector3(), 1)).clone().applyMatrix4(obj.matrixWorld)
       }
+      let occluder: OccluderEntry | undefined
+      if (
+        !isHlod
+        && !instanceData
+        && (layer === 'buildings' || layer === 'terrain' || layer === 'other')
+        && sphere.radius >= 2
+        && sphere.radius < 500
+        && mats.every((m) => m.depthWrite && !m.transparent && m.alphaTest === 0 && m.blending === THREE.NormalBlending && m.side === THREE.FrontSide)
+      ) {
+        const occGeom = parsed.geometries[parsed.geometries.length - 1]
+        const triCount = occGeom.index ? Math.floor(occGeom.index.count / 3) : Math.floor((occGeom.getAttribute('position')?.count ?? 0) / 3)
+        if (triCount > 0 && triCount <= 2500) {
+          occluder = { geometry: occGeom, matrixWorld: obj.matrixWorld, sphere }
+        }
+      }
+
       this.nodeObjects.set(nodeKey, obj)
       this.nodeRecords.set(nodeKey, {
         node, meshRef: ref, layer, sourceMapPath, containerName, object: obj,
         vertexCount: parsed.vertexCount, triangleCount: parsed.triangleCount, isHlod, sphere,
+        occluder, instanceData,
       })
       this.applyOwned(this.nodeRecords.get(nodeKey)!)
       this.loadedNodeCount++
@@ -908,15 +1364,18 @@ export class WorldSceneStreamer {
     const geometries = json.lods.slice(0, MAX_LODS).map((lod) => {
       const n = lod.vertexCount
       const g = new THREE.BufferGeometry()
-      g.setAttribute('position', new THREE.BufferAttribute(container.array(lod.position, n * 3), 3))
-      if (lod.normal) g.setAttribute('normal', new THREE.BufferAttribute(container.array(lod.normal, n * 3), 3))
-      if (lod.uvs?.[0]) g.setAttribute('uv', new THREE.BufferAttribute(container.array(lod.uvs[0], n * 2), 2))
+      // Views into the model's one buffer would keep all of it alive: position and index (needed on the CPU by occlusion
+      // and picking) are copied, and the attributes only the GPU reads let go of their arrays once uploaded.
+      const gpuOnly = (attribute: THREE.BufferAttribute) => attribute.onUpload(function (this: THREE.BufferAttribute) { (this as { array: unknown }).array = null })
+      g.setAttribute('position', new THREE.BufferAttribute(container.array(lod.position, n * 3).slice(), 3))
+      if (lod.normal) { const a = new THREE.BufferAttribute(container.array(lod.normal, n * 3), 3); gpuOnly(a); g.setAttribute('normal', a) }
+      if (lod.uvs?.[0]) { const a = new THREE.BufferAttribute(container.array(lod.uvs[0], n * 2), 2); gpuOnly(a); g.setAttribute('uv', a) }
       if (lod.color) {
         // Bytes 0–255 read as 0–1 in the shader (TexArray materials recover the slice as round(a × 255)).
         const color = container.array(lod.color, n * 4)
-        g.setAttribute('color', new THREE.BufferAttribute(color, 4, color instanceof Uint8Array))
+        const a = new THREE.BufferAttribute(color, 4, color instanceof Uint8Array); gpuOnly(a); g.setAttribute('color', a)
       }
-      g.setIndex(new THREE.BufferAttribute(container.array(lod.index), 1))
+      g.setIndex(new THREE.BufferAttribute(container.array(lod.index).slice(), 1))
       if (!lod.normal) g.computeVertexNormals()
       for (const sec of lod.sections) {
         g.addGroup(sec.first, sec.count, Math.max(0, Math.min(sec.material, Math.max(0, json.materials.length - 1))))
@@ -943,6 +1402,10 @@ export class WorldSceneStreamer {
   }
 
   resetScene() {
+    this.skippedSubs = []
+    this.farSubs = []
+    this.requiredLevels = new Set()
+    this.requiring = 0
     this.activeAbort?.abort()
     this.activeAbort = null
     for (const k of Object.keys(this.layers) as WorldLayerKey[]) this.layers[k].clear()
@@ -968,6 +1431,7 @@ export class WorldSceneStreamer {
     this.warnings = []
     this.loading = false
     this.streamingCellsBusy = false
+    this.lastCellSelection = null
   }
 
   dispose() {
