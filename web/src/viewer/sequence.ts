@@ -1309,7 +1309,10 @@ export class SequencePlayer {
         this.applyState(actor, actor.character, time)
         object.updateMatrixWorld(true)
         const dist = this.hasEvalFrustum ? this.evalCamPos.distanceTo(actor.character.worldSphere(this.evalSphere).center) : 0
-        const lodPeriod = dist > 50 ? 0.066 : dist > 25 ? 0.033 : 0
+        // By apparent size, not distance alone: a human at 50 m is small on screen, a boss many metres tall at 50 m is not,
+        // and posing it every other frame read as stepping motion (Cut020_H about 0:50). A human keeps the old distances.
+        const apparent = dist > 0 ? this.evalSphere.radius / dist : 1
+        const lodPeriod = apparent < 0.03 ? 0.066 : apparent < 0.06 ? 0.033 : 0
         if (lodPeriod > 0 && actor.lastAnimEvalTime !== undefined && Math.abs(time - actor.lastAnimEvalTime) < lodPeriod) {
           this.cullStats.charsAnimLodSkipped++
         } else {

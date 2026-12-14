@@ -13,6 +13,9 @@
 - **Play waits for the story's levels (`Timeline.tsx`)**: the first-pass latch also needs the story's levels to be requested; **not checked** on the missing bed of Cut019 Shot007a (cause there not found: culling off still showed no bed).
 - **Found, not fixed**: Cut020_H Shot009a fluid effect `..._H_Shot009a_003` sits at world 0,0,0 while the camera is at x=-66, so it is culled; it also uses Niagara spline data interfaces.
 
+### 0.7.24.2 (2026-12-14)
+- **Jerky large figures (`sequence.ts`)**: the rate of posing a far character depended on distance only, so a boss at over 50 m was posed every other frame (15 fps). It now depends on apparent size (radius / distance; humans keep the old limits). Cut020_H at 50 s, frame-to-frame change at 1/30 s steps: alternating 4.6 / 9.7 before, 7.1 to 8.1 after.
+
 ## 0.7.23 (2026-12-13) — Map content the World page missed, layers and paths
 
 _What the all-maps audit found missing, data layers per cell, the world around a placed set, and two more timeline tracks._
