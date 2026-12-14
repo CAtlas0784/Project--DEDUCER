@@ -1095,6 +1095,8 @@ export type WorldComponentNode = {
   truncatedInstances: number
   instanceTransforms?: number[] | null
   sourceTag?: string | null
+  /** Custom primitive data of the component (float 5 = foliage species, see `foliageSpeciesVariant`). */
+  customPrimitiveData?: number[] | null
 }
 export type WorldActorSummary = {
   id: string

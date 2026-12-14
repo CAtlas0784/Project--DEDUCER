@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import { get, getBinary, send, type WorldComponentNode, type WorldMeshRef, type WorldOverview, type WorldScenePage, type WorldStreamingCellInfo } from '@/lib/api'
 import { Container, type MaterialInfo, type ModelJson } from './binary'
-import { buildMaterial } from './material'
+import { buildMaterial, foliageSpeciesVariant } from './material'
 import { TextureStore } from './textures'
 import { OcclusionCuller, type OccluderEntry } from './occlusion'
 
@@ -431,6 +431,9 @@ export class WorldSceneStreamer {
   private readonly overrideMatCache = new Map<string, Promise<THREE.Material>>()
   private readonly overrideInfoCache = new Map<string, MaterialInfo>()
   private readonly extraMaterials: THREE.Material[] = []
+  /** Foliage LUT material copies per species (see `foliageSpeciesVariant`); `speciesApplied` counts nodes that got one. */
+  private readonly speciesMaterials = new Map<string, THREE.Material>()
+  speciesApplied = 0
   private readonly fallbackBoxGeom = new THREE.BoxGeometry(0.8, 0.8, 0.8)
   private readonly missingLineMat = new THREE.LineBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.45 })
 
@@ -1197,7 +1200,13 @@ export class WorldSceneStreamer {
       const parsed = await this.getOrLoadMesh(ref, sourceMapPath)
       if (!parsed || signal.aborted || this.disposed) continue
 
-      const mats = await this.resolveMaterialsForNode(parsed.materials, node.overrideMaterials)
+      let mats = await this.resolveMaterialsForNode(parsed.materials, node.overrideMaterials)
+      // Foliage LUT materials take their species from the placement's custom primitive data float 5.
+      const species = node.customPrimitiveData?.[5]
+      if (species != null && species >= 1 && mats.some((m) => m.userData.foliageLut)) {
+        mats = mats.map((m) => foliageSpeciesVariant(m, species, this.speciesMaterials))
+        this.speciesApplied++
+      }
       const geom = parsed.geometries[0]
       let obj: THREE.Object3D
       let instanceData: StreamedNodeRecord['instanceData']
@@ -1446,6 +1455,8 @@ export class WorldSceneStreamer {
     this.meshCache.clear()
     this.overrideMatCache.clear()
     this.extraMaterials.forEach((m) => m.dispose())
+    this.speciesMaterials.forEach((m) => m.dispose())
+    this.speciesMaterials.clear()
     this.extraMaterials.length = 0
     this.fallbackBoxGeom.dispose()
     this.missingLineMat.dispose()

@@ -326,7 +326,7 @@ public static class MaterialRules
         float panV = ScalarOf(p, ["speedv", "pannery", "vscrollspeed"], 0f);
         var warnings = new List<string>();
         if (foliageLut is { PlaceholderSpecies: true })
-            warnings.Add("Foliage LUT: the species row comes from each placement's custom primitive data (not read by the viewer yet); a placeholder green ramp (rows 100-103) is drawn.");
+            warnings.Add("Foliage LUT: the species row comes from each placement's custom primitive data (the world viewer reads float 5 per placement and swaps in the species row); a placeholder green ramp (rows 100-103) is drawn where a placement has none.");
         if (layered)
         {
             su *= ScalarOf(p, ["detailmapcolortiling"], 1f);

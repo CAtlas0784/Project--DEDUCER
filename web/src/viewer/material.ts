@@ -491,6 +491,32 @@ export function setFoliageSpecies(material: THREE.Material, customData5: number)
   return true
 }
 
+/**
+ * A copy of a foliage LUT material for one species (custom primitive data float 5 of a placement). The copy compiles the same
+ * program but owns its LUT row uniform, so placements of other species keep theirs. Returns the material itself when it is no
+ * foliage LUT material or the value is not a species (< 1). Copies are cached per source material and value in `cache`.
+ */
+export function foliageSpeciesVariant(material: THREE.Material, customData5: number, cache: Map<string, THREE.Material>): THREE.Material {
+  const lut = material.userData.foliageLut as { row: { value: THREE.Vector4 } } | undefined
+  if (!lut || !Number.isFinite(customData5) || customData5 < 1) return material
+  const key = `${material.uuid}:${customData5.toFixed(3)}`
+  let copy = cache.get(key)
+  if (!copy) {
+    copy = material.clone()
+    const row = { value: lut.row.value.clone() }
+    copy.userData = { ...material.userData, foliageLut: { row, placeholderSpecies: false } }
+    // The clone keeps the source's onBeforeCompile (which closes over the source's row); swap in its own after it has run.
+    const source = material.onBeforeCompile
+    copy.onBeforeCompile = (shader, renderer) => {
+      source.call(copy, shader, renderer)
+      shader.uniforms.uLutRow = row
+    }
+    setFoliageSpecies(copy, customData5)
+    cache.set(key, copy)
+  }
+  return copy
+}
+
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, Number.isFinite(v) ? v : lo))
 /** The game's parameter names compared with case and separators ignored, as the C# material reader does. */
 const normalizeParameter = (name: string) => name.toLowerCase().replace(/[^a-z0-9]/g, '')

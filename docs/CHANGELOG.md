@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.3 (2026-12-14) — Foliage species from custom primitive data
+*Foliage colour per placement (part of the grey-track work).*
+- **Species row per placement (`material.ts` `foliageSpeciesVariant`, `world.ts`, `api.ts`)**: foliage "Lut" materials took a placeholder green ramp (rows 100-103) because the viewer ignored the placement's custom primitive data that the reader already sent; float 5 now picks the species row, with one material copy per species. Cut020_H: 539 nodes got a species copy (9 copies). Not shown by a before/after picture (that frame has no foliage); not compared with the game; instanced meshes use one value per component.
+- **Still grey (bug queue)**: sequence `CustomPrimitiveDataTrack` (20 of 70 cuts; the material inputs it drives are unknown), `MaterialParameterCollectionTrack`, Cascade `ParticleTrack`.
+
 ## 0.8.2 (2026-12-14) — World audit, level index, river planes
 *Which map content the World reader still drops, a fast index of all maps, and the rivers' missing mesh.*
 - **Audit of every map (`WorldAuditProbe.cs`, `WorldSceneReader.cs`)**: all 23,657 audit groups (was 5,804): 698,309 components, 3,708 groups with a skipped class not accounted for, 0 unresolved parents, 6,409 of 6,412 sublevels readable, 261 unreadable cells. Table: `docs/proof/world-audit/summary.tsv` (re-runnable, resumable).
