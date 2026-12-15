@@ -267,6 +267,39 @@ export class MapLightRig {
    * seen through windows) and its height fog are taken, each where the instance has none: its sun and sky light would
    * light the interior through the ceiling while shadows are off, and its grades, lights and effects belong elsewhere.
    */
+  /**
+   * Forgets the previous map's look at once (Q17): lights, grade volumes, fog, sky, exposure, shot lights. The rig lives
+   * as long as the page, and `load` only replaces them after the next map has streamed, so until then a cutscene on
+   * another map was graded and exposed with the previous one's (ch001cut011h_9s7 kept Cut020_H's WhiteTemp 6800).
+   * Drops a load or shot read still in flight.
+   */
+  /** The shot lights of the previous cutscene (`loadShots` fills them for the new player). */
+  clearShots() {
+    this.shotToken++
+    this.shots = []
+    this.lastPos.set(Infinity, 0, 0)
+  }
+
+  clearMap() {
+    this.loadToken++
+    this.lights = []
+    this.sunSource = null
+    this.skyBase = null
+    this.exposure = null
+    this.reflections = []
+    this.reflection = null
+    this.sky = null
+    this.effects = []
+    this.grades = []
+    this.fogs = []
+    this.exposureNow = null
+    this.postNow = null
+    this.gradeNow = null
+    this.fogNow = null
+    this.pooled = new Set()
+    this.applyStatic()
+  }
+
   async load(mapPath: string, overview: WorldOverview, signal?: AbortSignal, base = new THREE.Matrix4(), world?: string) {
     const token = ++this.loadToken
     this.lights = []

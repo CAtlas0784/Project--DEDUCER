@@ -826,7 +826,45 @@ export class SequencePlayer {
     return v !== undefined && Number.isFinite(v) ? Math.min(10, Math.max(0.05, v)) : 1
   }
 
-  evaluate(time: number, camera?: THREE.Camera) {
+  /** Off only for a before/after test (scripts/selftest/stale_cull.js): the old single pass. */
+  static recullOnJump = true
+  private readonly cullPosBefore = new THREE.Vector3()
+  private readonly cullDirBefore = new THREE.Vector3()
+  private readonly cullPosAfter = new THREE.Vector3()
+  private readonly cullDirAfter = new THREE.Vector3()
+
+  /**
+   * Evaluates the sequence at `time`. The cull needs the camera of THIS time, but the game camera is posed by the
+   * evaluation itself, so the pose handed in is the one of the previous call. After a jump (seek, camera cut, new
+   * sequence) that is another shot's view (Q16: Cut020_H at 19.9 s drew 36 characters alone and 16 after 12 s), so
+   * when the game camera ended up somewhere else than the pose the cull used, the time is evaluated once more with the
+   * camera now posed. A playback step moves the camera well inside the cull's padding and stays a single pass.
+   * `gameCamera`: the camera passed is the game camera (the one this player poses), not the free viewer camera.
+   */
+  evaluate(time: number, camera?: THREE.Camera, gameCamera?: boolean) {
+    const prevGame = this.camera
+    const used = camera ?? this.activeCameraRef
+    const track = SequencePlayer.recullOnJump && this.cullingEnabled && !this.showingPreviewPool && !!used
+      && (gameCamera ?? (camera !== undefined && camera === prevGame))
+    let fovBefore = 0
+    if (track) {
+      used.updateMatrixWorld(true)
+      used.getWorldPosition(this.cullPosBefore)
+      used.getWorldDirection(this.cullDirBefore)
+      fovBefore = (used as THREE.PerspectiveCamera).fov ?? 0
+    }
+    this.evaluateOnce(time, camera)
+    const cam = this.camera as THREE.PerspectiveCamera | null
+    if (!track || !cam) return
+    cam.updateMatrixWorld(true)
+    cam.getWorldPosition(this.cullPosAfter)
+    cam.getWorldDirection(this.cullDirAfter)
+    const moved = this.cullPosAfter.distanceTo(this.cullPosBefore) > 1 || this.cullDirAfter.dot(this.cullDirBefore) < 0.985
+      || Math.abs((cam.fov ?? 0) - fovBefore) > 2
+    if (moved) this.evaluateOnce(time, cam)
+  }
+
+  private evaluateOnce(time: number, camera?: THREE.Camera) {
     this.activeCameraRef = camera ?? this.activeCameraRef
     this.cullStats = { charsDrawn: 0, charsCulled: 0, charsAnimLodSkipped: 0, vfxDrawn: 0, vfxCulled: 0, geoDrawn: 0, geoCulled: 0 }
     const cullCam = this.cullingEnabled && !this.showingPreviewPool ? (camera ?? this.activeCameraRef) : undefined

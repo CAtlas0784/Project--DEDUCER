@@ -57,7 +57,8 @@ await sleep(1500)
 
 // Nothing is loading and no shader warm-up notice has been on screen for `ms`. The warm-up can start long after the
 // streamer says done (an open-world cut showed "Preparing shaders 33%" in its first baseline), so this runs again before each capture.
-const busy = () => /Preparing shaders/.test(document.body.innerText) || window.deducer.warming || window.deducer.world?.loading
+// lightsReady (0.8.4.5): the map's lights, grade volumes and exposure are read after the first streaming pass; a capture before that shows the previous cutscene's look (Q17).
+const busy = () => /Preparing shaders/.test(document.body.innerText) || window.deducer.warming || window.deducer.world?.loading || (window.deducer.world && window.deducer.lightsReady === false)
 const quiet = async (ms) => { let since = performance.now(); const limit = performance.now() + 900000; while (performance.now() - since < ms) { await sleep(500); if (busy()) since = performance.now(); if (performance.now() > limit) throw new Error('still loading after 15 min') } }
 const results = []
 let lastSeq = null

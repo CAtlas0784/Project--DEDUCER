@@ -172,6 +172,7 @@ export default function Timeline({ params }: PageProps) {
   const [mapLit, setMapLit] = useState(false)
   /** The map's lights have been read (or there are none): the scene's light set is final. */
   const [lightsReady, setLightsReady] = useState(false)
+  const lightsReadyRef = useRef(false)
   /** Puts the scene in its state at a time and returns the camera; set once the player is ready. */
   const applyTimeRef = useRef<((time: number) => Camera) | null>(null)
   /** Shader warm-up before playing; null when done or not started. */
@@ -429,14 +430,23 @@ export default function Timeline({ params }: PageProps) {
   useEffect(() => {
     const streamer = envStreamerRef.current
     const overview = streamer?.mapOverview
+    if (!envReady) {
+      // A new cutscene or map: the rig still holds the previous map's grade and exposure until this map has loaded.
+      mapLightsRef.current?.clearMap()
+      lightsReadyRef.current = false
+      setMapLit(false)
+      setLightsReady(false)
+    }
     if (!showEnv || !effectiveEnvMap || !overview || !envReady) return
     const abort = new AbortController()
     const rig = (mapLightsRef.current ??= new MapLightRig())
+    lightsReadyRef.current = false
     setLightsReady(false)
     // The world a level instance stands in brings the sky cube (seen through the windows) and fog the instance has none of.
     void rig.load(effectiveEnvMap, overview, abort.signal, placementOf(envInfo, effectiveEnvMap), parentWorld?.world).finally(() => {
       if (abort.signal.aborted) return
       setMapLit(rig.count > 0)
+      lightsReadyRef.current = true
       setLightsReady(true)
       evalDirty.current = true
       const v = viewport.current, textures = envTexturesRef.current
@@ -451,6 +461,7 @@ export default function Timeline({ params }: PageProps) {
   // Each shot's own lights (its LGTMap). They only fill the fixed light pool, so shaders do not change and the
   // warm-up need not wait for them.
   useEffect(() => {
+    if (!player?.root) mapLightsRef.current?.clearShots()
     if (!player?.root || !showEnv) return
     const abort = new AbortController()
     const rig = (mapLightsRef.current ??= new MapLightRig())
@@ -591,7 +602,7 @@ export default function Timeline({ params }: PageProps) {
         // Pre-compile shaders for every shot and actor up front so camera cuts do not hitch during playback.
         p.revealAll()
         await v.show(p.group)
-        p.evaluate(Math.min(c.time, sequence.end - 1e-4), v.activeCamera ?? v.camera)
+        p.evaluate(Math.min(c.time, sequence.end - 1e-4), v.activeCamera ?? v.camera, !!v.activeCamera)
         abort.signal.throwIfAborted()
         // The whole set can be 100 m wide with parked props, so start at the game camera or at one character.
         v.setRange(0.03, 3000)
@@ -616,7 +627,7 @@ export default function Timeline({ params }: PageProps) {
           const seqLevels = p.levelVisibilityAt(time, story)
           const levels = story || seqLevels.size ? new Map([...(story ?? []), ...seqLevels]) : null
           p.storyHiddenLevels = new Set(levels ? [...levels].filter(([, shown]) => !shown).map(([key]) => key) : [])
-          p.evaluate(Math.min(time, sequence.end - 1e-4), v.activeCamera ?? v.camera)
+          p.evaluate(Math.min(time, sequence.end - 1e-4), v.activeCamera ?? v.camera, !!v.activeCamera)
           const fade = p.fadeAt(time), fadeEl = fadeRef.current
           if (fadeEl) {
             fadeEl.style.opacity = String(fade?.amount ?? 0)
@@ -739,7 +750,7 @@ export default function Timeline({ params }: PageProps) {
         }
         setState({})
         setPlayer(p)
-        window.deducer = { player: p, viewport: v, clock: c, audio: audio.current, apply: applyTime, record, get world() { return envStreamerRef.current }, get parentWorld() { return parentStreamerRef.current },get lights() { return mapLightsRef.current }, get warming() { return warmingRef.current }, get warmRuns() { return warmRunsRef.current }, get mapEffectStats() { return mapEffectsRef.current?.stats() }, get mapEffects() { return mapEffectsRef.current }, warmUpStats, textureMemory }
+        window.deducer = { player: p, viewport: v, clock: c, audio: audio.current, apply: applyTime, record, get world() { return envStreamerRef.current }, get parentWorld() { return parentStreamerRef.current },get lights() { return mapLightsRef.current }, get lightsReady() { return lightsReadyRef.current }, get warming() { return warmingRef.current }, get warmRuns() { return warmRunsRef.current }, get mapEffectStats() { return mapEffectsRef.current?.stats() }, get mapEffects() { return mapEffectsRef.current }, warmUpStats, textureMemory }
       } catch (error) {
         if (!abort.signal.aborted) setState({ error: errorText(error) })
       }

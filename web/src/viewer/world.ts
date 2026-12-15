@@ -360,6 +360,8 @@ export class WorldSceneStreamer {
   /** Map records by `level|actor`, for actors a sequence possesses but does not draw (blueprints such as lamps). */
   private readonly byActor = new Map<string, StreamedNodeRecord[]>()
   private readonly drivenHidden = new Set<THREE.Object3D>()
+  /** The `level|actor` keys the last `driveActorVisibility` hid: a record streamed in afterwards follows them (Q19). */
+  private drivenKeys = new Set<string>()
 
   /**
    * Shows or hides the map's own copy of possessed actors the sequence does not draw, as the sequence's
@@ -374,6 +376,7 @@ export class WorldSceneStreamer {
     this.drivenHidden.clear()
     const hide = [...possessed]
     for (const [key, visible] of shown) if (!visible) hide.push(key)
+    this.drivenKeys = new Set(hide)
     for (const key of hide) {
       for (const rec of this.byActor.get(key) ?? []) {
         if (this.ownedHidden.has(rec.object)) continue
@@ -419,6 +422,13 @@ export class WorldSceneStreamer {
     const list = this.byActor.get(key)
     if (list) list.push(rec)
     else this.byActor.set(key, [rec])
+    // The map streams in while the sequence stands still: a lamp that arrives after the last evaluation was drawn until
+    // the next time change, though the shot hides it.
+    if (this.drivenKeys.has(key) && !this.ownedHidden.has(rec.object)) {
+      rec.object.userData.userHidden = true
+      rec.object.visible = false
+      this.drivenHidden.add(rec.object)
+    }
     if (!this.ownedActors.size || !this.ownedActors.has(key)) return
     rec.object.userData.userHidden = true
     rec.object.visible = false
@@ -1426,6 +1436,7 @@ export class WorldSceneStreamer {
     this.byLevel.clear()
     this.levelsOff.clear()
     this.drivenHidden.clear()
+    this.drivenKeys = new Set()
     this.cellGroups.clear()
     this.streamedCellPaths.clear()
     this.actorSet.clear()

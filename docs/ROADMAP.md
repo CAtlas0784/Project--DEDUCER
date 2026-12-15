@@ -49,9 +49,11 @@ fast interactive view; native Unreal is the exact final render and the reference
 | Q13 | Golden shots depended on load history. Cause: `sequence.ts` `evaluate` culls with the previous game-camera pose after a jump (Q16). Runner now applies the time twice; baselines re-recorded; full run passes | 0.8.4.4 | Runner fixed, viewer cause open (Q16) |
 | Q14 | `cut020h_19s9` solo failure: same cause as Q13 (stale cull, the edge character is correct). Baseline re-recorded with it | 0.8.4.4 | Closed |
 | Q15 | Eye look (Q1): wire the materials' unused HDR dissolve-edge colours, find the dark disc's mesh (isolation run; app start sometimes hangs), decide on refraction for "Scene" translucent parents | next effects category | Open |
-| Q16 | **Stale cull after a time jump**: `SequencePlayer.evaluate` (`sequence.ts` ~833-850, 1333-1337) culls characters and geometry with the previous evaluation's game-camera pose; `applyTime` only reruns when the time changes. After a seek characters/props can be missing (maybe the user's lamp report: 630 kettle actors, 42 with a mesh) until the next frame at a new time | next, fix in 0.8.4.5 | Open |
-| Q17 | Grade leak: `ch001cut011h_9s7` sometimes keeps the previous cutscene's grade (WhiteTemp 6800, midtone contrast 1.1) instead of its own; `baseGrade` carried over between sequences | 0.8.4.5 | Open |
+| Q16 | Stale cull after a time jump (`sequence.ts` evaluate) | 0.8.4.5 | Fixed, counts match the true ones |
+| Q17 | Grade/fog/exposure of the previous cutscene leaked into the next until its lights loaded | 0.8.4.5 | Fixed (0 of 5 alternations) |
 | Q18 | Mind Palace spire looks flat and untextured in the new golden frame (placeholder material?); compare with the game | effects/materials | Open |
+| Q19 | Map lamps a shot hides were visible while the map streamed in (user: lamps back) | 0.8.4.5 | Fixed; unconfirmed against the user's own screenshot |
+| Q20 | Grass is neon purple/magenta (free camera, garden scene with a balustrade): foliage LUT species not applied to grass (per-instance data or other material?) | next | Agent working |
 
 ## 0.9: the story (after the user moves to 0.9)
 
