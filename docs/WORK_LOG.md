@@ -28,6 +28,10 @@
 - **Still running when written**: grass colour agent (Q20, worktree agent-ad4a78d94b970ae92): finish it, do not start more bug agents.
 - **Queue, not started**: Q1/Q15 eye look, Q2, Q3 spline fluid (branch `wip/q3-spline-fluid`), Q4, Q5, Q7-Q9, Q18.
 
+- **Wrap-up 04:31 (weekly limit 97 % used, user asked to commit, push and shut down)**: merged and committed since the entry above: 0.8.5 (WebGPU spike + `docs/WEBGPU_PORT_PLAN.md`, `319f466`), 0.8.5.1 (grass uses the foliage LUT, `c03139e`; colour rule unverified against the game), Q24 note (`1c406cd`). Nothing uncommitted except the untracked `config/settings.json.bak-before-desktop-copy` (left). No agents or app running.
+- **Next open step**: WebGPU port, first step Q22 (only 174 of 1216 geometries reach `renderer.info` under WebGPURenderer, find why) and, if the user agrees, an evaluation step for translating the game's DXIL shaders to WGSL (DXIL -> SPIR-V -> Tint/Naga) on 2-3 materials before writing TSL by hand. Tell the user before starting (model switch).
+- **Open questions to the user**: API choice Auto / WebGPU / WebGL (proposal: Auto may pick WebGPU only after golden passes); compare grass colour with the game.
+- **Queue (not started)**: Q1/Q15 eye look, Q2, Q3, Q4, Q5, Q7-Q9, Q18, Q21-Q24.
 ## 2026-12-15 — Claude (Sonnet 5.5 lead, Sonnet agents), 0.8.4.1-0.8.4.3 and bug queue
 
 - **Asked by**: user "continue today's work", easy before hard, one category at a time; eye effect Q1 first, then others; user asked to shut the PC down after the eye work (done after push).
