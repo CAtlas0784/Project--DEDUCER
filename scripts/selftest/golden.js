@@ -22,10 +22,8 @@ const SHOTS = [
   { name: 'ch001cut011h_24s2', seq: 'Chapter001_Act001_Sec001_Cut011_H_MAINSEQ', t: 24.2 },
   { name: 'airship_cut014h', seq: 'Chapter000_Act001_Sec001_Cut014_H_MAINSEQ', frac: 0.4, note: 'Dun_Airship_P, other cut' },
   { name: 'charcreate_cut002', seq: 'Chapter000_Act001_Sec001_Cut002_MAINSEQ', frac: 0.4, note: 'CharatorCreation_Role map; stands in for the Mind Palace shot' },
-  // The only Mind Palace sequence, Sq_Abyss_ToBatte (map Dun_MindPalace_Abyss_Env). It opens since 0.8.4.1 (the event-track
-  // reader no longer throws), but it has no baseline yet: record it (--only mindpalace_abyss) and look at the frame first.
-  // It runs only when asked for with --only mindpalace_abyss.
-  { name: 'mindpalace_abyss', seq: 'Sq_Abyss_ToBatte', frac: 0.5, note: 'Dun_MindPalace_Abyss_Env', optIn: true },
+  // The only Mind Palace sequence, Sq_Abyss_ToBatte (map Dun_MindPalace_Abyss_Env). It opens since 0.8.4.1.
+  { name: 'mindpalace_abyss', seq: 'Sq_Abyss_ToBatte', frac: 0.5, note: 'Dun_MindPalace_Abyss_Env' },
   { name: 'openworld_ch001cut012h', seq: 'Chapter001_Act001_Sec001_Cut012_H_MAINSEQ', frac: 0.4, note: 'SP_OW_Main' },
   { name: 'battle_paraffin_qte', seq: 'BattleRepeatShow_Paraffin_QTE_H_MAINSEQ', frac: 0.4, note: 'battle show' },
 ].filter((s) => (G.only ? G.only.includes(s.name) : !s.optIn))
@@ -85,6 +83,11 @@ for (const s of SHOTS) {
     await sleep(2500)
     await quiet(6000)
     c.time = t; await sleep(1500)
+    // Q13/Q14: SequencePlayer.evaluate culls characters (and geometry) with the pose of the game camera from the PREVIOUS
+    // evaluation, and evaluate only runs when the time changes. A seek therefore culled with the camera of the last shot
+    // (cut020h_19s9 lost a character at the frame edge after cut020h_12s). Evaluating the same time twice uses the camera
+    // of this time, so a shot no longer depends on the one before it.
+    D.apply(t); await sleep(400); D.apply(t); await sleep(400)
     const cv = document.querySelector('canvas'), rr = cv.getBoundingClientRect()
     const rect = { x: Math.round(rr.left), y: Math.round(rr.top), w: Math.round(rr.width), h: Math.round(rr.height) }
     res.rect = rect
@@ -96,6 +99,9 @@ for (const s of SHOTS) {
       if (settle.mean < 0.05) break
     }
     res.settle = settle
+    // Look-state of the frame, to tell a lighting difference between two runs from a streaming one.
+    { const L = D.lights, fe = [...document.querySelectorAll('div')].filter((e) => e.style && e.style.opacity && e.style.backgroundColor).map((e) => e.style.opacity + ' ' + e.style.backgroundColor).slice(0, 2)
+      res.look = { exposure: +(D.viewport.renderer.toneMappingExposure ?? 0).toFixed(4), rigExposure: L?.exposureNow ?? null, post: L?.postNow ? JSON.stringify(L.postNow).slice(0, 160) : null, grade: L?.gradeNow ? JSON.stringify(L.gradeNow).slice(0, 160) : null, fog: L?.fogNow ? JSON.stringify(L.fogNow).slice(0, 120) : null, fade: fe } }
     const png = await grab(rect), cur = await pixels(png)
     if (busy()) throw new Error('loading notice during capture')
     const out = new Uint8Array(await (await cur.canvas.convertToBlob({ type: 'image/png' })).arrayBuffer())

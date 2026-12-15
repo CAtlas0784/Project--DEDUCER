@@ -46,9 +46,12 @@ fast interactive view; native Unreal is the exact final render and the reference
 | Q10 | Shader warm-up starts again on a second time jump and hides the view | 0.8 fix | Open |
 | Q11 | Mind Palace `Sq_Abyss_ToBatte`: `api/sequence` answers 500 ("Cannot access child value on JValue"), no golden shot for it | plan 0.8.3 / 0.8 fix | Open |
 | Q12 | Airship Cut014_H at 0.4 of its length renders almost fully blurred blue | The blur is expected (user, 2026-12-15): the game draws the eye effect over it. Same shot as Q1; the golden baseline `airship_cut014h` must be re-recorded when Q1 is fixed. Game reference frame: scratchpad `ref/eye_game_frame.webp` (glowing white-blue sphere, dark centre, radial streaks) | Not a bug by itself |
-| Q13 | Golden shots depend on load history (record all ten in one start); a full run takes 10-12 min and is not in CI | 0.8 fix | Open |
-| Q14 | Golden shot `cut020h_19s9` fails (mean 8.46) when checked alone, identical on the recording commit `ce4b16b`, so not a regression and not caused by 0.8.4.1-3. Passes pixel-exact (mean 0) when run after `cut020h_12s` as recorded. The solo frame draws a skinned character (hat, head, shoulders, ~25 % of the frame, right edge) that the baseline lacks: which of the two matches the game is unchecked. Workaround: check/record together with 12s (`--only cut020h_12s,cut020h_19s9`). Fix = Q13 (shots must not depend on the previous one) | Q13 | Load-history dependence, baseline kept |
+| Q13 | Golden shots depended on load history. Cause: `sequence.ts` `evaluate` culls with the previous game-camera pose after a jump (Q16). Runner now applies the time twice; baselines re-recorded; full run passes | 0.8.4.4 | Runner fixed, viewer cause open (Q16) |
+| Q14 | `cut020h_19s9` solo failure: same cause as Q13 (stale cull, the edge character is correct). Baseline re-recorded with it | 0.8.4.4 | Closed |
 | Q15 | Eye look (Q1): wire the materials' unused HDR dissolve-edge colours, find the dark disc's mesh (isolation run; app start sometimes hangs), decide on refraction for "Scene" translucent parents | next effects category | Open |
+| Q16 | **Stale cull after a time jump**: `SequencePlayer.evaluate` (`sequence.ts` ~833-850, 1333-1337) culls characters and geometry with the previous evaluation's game-camera pose; `applyTime` only reruns when the time changes. After a seek characters/props can be missing (maybe the user's lamp report: 630 kettle actors, 42 with a mesh) until the next frame at a new time | next, fix in 0.8.4.5 | Open |
+| Q17 | Grade leak: `ch001cut011h_9s7` sometimes keeps the previous cutscene's grade (WhiteTemp 6800, midtone contrast 1.1) instead of its own; `baseGrade` carried over between sequences | 0.8.4.5 | Open |
+| Q18 | Mind Palace spire looks flat and untextured in the new golden frame (placeholder material?); compare with the game | effects/materials | Open |
 
 ## 0.9: the story (after the user moves to 0.9)
 
