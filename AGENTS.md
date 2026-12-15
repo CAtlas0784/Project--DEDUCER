@@ -27,6 +27,15 @@ How the numbers work (decided with the user on 2026-12-09):
   what the category covers; a fix to it is a `### 0.7.N.K (date)` block under that heading.
 - `1.0.63.6` (shown in the app's footer) is the Silver Palace client version, not DEDUCER's.
 
+## Work order (user rule 2026-12-16)
+
+- The main work is the next row of the 0.8 table in `docs/ROADMAP.md`, one category at a time. Take the next row, not the next bug.
+- A bug found on the way goes into the bug queue in `docs/ROADMAP.md` (`Q` number, one line: what, where, suspected cause) and the main work goes on.
+  Fix a queued bug only when the main work cannot continue without it. Do not start bug fixes just because they are easy.
+- One step open at a time, as a workflow; no jumping between fixes and features. Several agents may work on the same repo, and a
+  compressed context forgets half-done work: write the state of the open step in `docs/WORK_LOG.md` when you start and when you stop.
+- A fix an agent already started is finished; do not start new ones for the queue unless the rule above applies.
+
 ## Commits
 
 - One commit per **category of work** (for example lighting, characters, performance), not per fix. Small

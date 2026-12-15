@@ -20,6 +20,14 @@
 - [x] **หมวด 4 — Mind Palace White Materials** (`MI_Scene_MindGhost*`, `MI_RMFMP_CombineTex*`): แก้ไขแล้ว (`Materials.cs`, `MediaService.cs`, `0.7.13`; รอเช็กภาพเทียบในเกม)
 - [x] **หมวด 5 — Test failures + regression + push** *(Claude 2026-12-09)*: `Phase10UnrealReadinessTests` และ `MultiEngineAndPocTests` แก้แล้ว (`b67d69a`), resolver test ผ่านแล้ว (`ff83a07`), เทสต์ 73 ตัวผ่าน, push แล้ว
 
+## 2026-12-16 — Claude (Sonnet 5.5), work order and open step
+
+- **Asked by**: user rule: main roadmap first, bugs queued, one step at a time (now in `AGENTS.md` "Work order"); then "start WebGPU".
+- **Done and checked**: 0.8.4.4 (golden independent shots, Mind Palace shot) and 0.8.4.5 (cull after a jump, grade leak, hidden lamps while streaming) merged locally (`e83e648`); golden 11/11 twice. **Not pushed**: git asked for a login (5 commits: `543636b` .. `e83e648`).
+- **Open step**: WebGPU renderer foundation (plan row 0.8.4, changelog heading `0.8.5`), first as a spike: inventory of WebGL-only code, a switchable `WebGPURenderer` prototype (WebGL stays default), frame-time numbers, `docs/WEBGPU_PORT_PLAN.md`. Branch/worktree of the agent: see the commit "wip: webgpu spike" when it lands.
+- **Still running when written**: grass colour agent (Q20, worktree agent-ad4a78d94b970ae92): finish it, do not start more bug agents.
+- **Queue, not started**: Q1/Q15 eye look, Q2, Q3 spline fluid (branch `wip/q3-spline-fluid`), Q4, Q5, Q7-Q9, Q18.
+
 ## 2026-12-15 — Claude (Sonnet 5.5 lead, Sonnet agents), 0.8.4.1-0.8.4.3 and bug queue
 
 - **Asked by**: user "continue today's work", easy before hard, one category at a time; eye effect Q1 first, then others; user asked to shut the PC down after the eye work (done after push).
