@@ -20,6 +20,13 @@
 - [x] **หมวด 4 — Mind Palace White Materials** (`MI_Scene_MindGhost*`, `MI_RMFMP_CombineTex*`): แก้ไขแล้ว (`Materials.cs`, `MediaService.cs`, `0.7.13`; รอเช็กภาพเทียบในเกม)
 - [x] **หมวด 5 — Test failures + regression + push** *(Claude 2026-12-09)*: `Phase10UnrealReadinessTests` และ `MultiEngineAndPocTests` แก้แล้ว (`b67d69a`), resolver test ผ่านแล้ว (`ff83a07`), เทสต์ 73 ตัวผ่าน, push แล้ว
 
+## 2026-12-15 — Claude (Sonnet 5.5 lead, Sonnet agents), 0.8.4.1-0.8.4.3 and bug queue
+
+- **Asked by**: user "continue today's work", easy before hard, one category at a time; eye effect Q1 first, then others; user asked to shut the PC down after the eye work (done after push).
+- **Done and checked**: 0.8.4.1 warm-up restart on a second cutscene (Cut020_H then Cut014_H) and Mind Palace `Sq_Abyss_ToBatte` opens (tsc clean, selftests); 0.8.4.2 eye FX with a self-attach track are now in the scene (they were never added); 0.8.4.3 particle alpha above 1 brightens (golden `cut020h_40s` mean 0). All pushed (`96d6a54`, docs `543636b` local).
+- **Not done**: the eye still looks nothing like the game (dark disc; Q15: HDR dissolve edge colours, disc mesh, refraction). Q14 golden `cut020h_19s9` is load-history dependence (Q13), baseline kept. Lamps reported buggy again by the user (Cut014 at 0:00): agent diagnosing (not finished when this was written). Spline fluid Q3 stays on branch `wip/q3-spline-fluid`.
+- **Evidence**: eye screenshots in the scratchpad `eye4/final/`; game reference frame `ref/eye_game_frame.webp`.
+
 ## 2026-12-14 (evening) — Claude (Sonnet 5.5 / Opus 5.5 lead, Sonnet agents), 0.8 first categories
 
 - **Asked by**: user goal "work through 0.8.m.k, queue bugs, use agents/ultracode"; fix the failing GitHub Actions; merge what finishes first.
