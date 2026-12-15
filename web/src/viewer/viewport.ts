@@ -32,6 +32,32 @@ const presets: Record<Lighting, { env: number; key: number; fill: number; rim: n
 // Strength of this viewer's bloom per unit of the game's `BloomIntensity` (4 to 10 in cutscenes).
 const shotBloomScale = 0.005
 
+/**
+ * WebGPU prototype switch (0.8.4 spike, docs/WEBGPU_PORT_PLAN.md). Off by default: nothing below runs unless
+ * `localStorage.deducerRenderer = 'webgpu'` or `window.deducerWebGPU = true`. `WebGPURenderer` needs an async `init()`, so a
+ * renderer is made ahead of time by `prepareRenderer()` (main.tsx awaits it at start); a `Viewport` made without one uses WebGL.
+ */
+let pendingGpu: THREE.WebGLRenderer | null = null
+let gpuModule: typeof import('three/webgpu') | null = null
+const wantsWebGPU = () => (window as unknown as { deducerWebGPU?: boolean }).deducerWebGPU === true || localStorage.getItem('deducerRenderer') === 'webgpu'
+export async function prepareRenderer(): Promise<boolean> {
+  if (!wantsWebGPU() || pendingGpu) return Boolean(pendingGpu)
+  try {
+    gpuModule ??= await import('three/webgpu')
+    const r = new gpuModule.WebGPURenderer({ antialias: true, powerPreference: 'high-performance' })
+    await r.init()
+    // The WebGL renderer has these; the textures code reads them. BC formats are not asked for here yet (see the plan), so every texture takes the host's PNG path.
+    const shim = r as unknown as { capabilities: unknown; extensions: unknown }
+    shim.capabilities = { getMaxAnisotropy: () => 16 }
+    shim.extensions = { has: () => false }
+    pendingGpu = r as unknown as THREE.WebGLRenderer
+    return true
+  } catch (e) {
+    console.warn('[deducer] WebGPU renderer failed to start, using WebGL:', e)
+    return false
+  }
+}
+
 export class Viewport {
   readonly renderer: THREE.WebGLRenderer
   readonly scene = new THREE.Scene()
@@ -73,6 +99,9 @@ export class Viewport {
   private removeListeners: () => void
   private readonly effectLights = new VfxLightPool()
   private bloomEnabled = false
+  /** True when `renderer` is a WebGPURenderer (prototype): the post chain is bypassed and ShaderMaterials are hidden. */
+  gpu = false
+  private gpuFrame = 0
   private composer: EffectComposer | null = null
   private renderPass: RenderPass | null = null
   private bloomPass: UnrealBloomPass | null = null
@@ -86,7 +115,12 @@ export class Viewport {
 
   constructor(host: HTMLElement) {
     this.host = host
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, stencil: true, powerPreference: 'high-performance' })
+    if (pendingGpu) {
+      this.renderer = pendingGpu
+      this.gpu = true
+      pendingGpu = null
+      void prepareRenderer() // the next viewport (a page change) gets one too
+    } else this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, stencil: true, powerPreference: 'high-performance' })
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping
     this.renderer.toneMappingExposure = 0.88
@@ -96,7 +130,8 @@ export class Viewport {
     canvas.style.cssText = 'display:block;width:100%;height:100%;touch-action:none'
     host.append(canvas)
 
-    const pmrem = new THREE.PMREMGenerator(this.renderer), room = new RoomEnvironment()
+    const Pmrem = this.gpu && gpuModule ? (gpuModule.PMREMGenerator as unknown as typeof THREE.PMREMGenerator) : THREE.PMREMGenerator
+    const pmrem = new Pmrem(this.renderer), room = new RoomEnvironment()
     this.environment = pmrem.fromScene(room, 0.04)
     room.dispose()
     pmrem.dispose()
@@ -300,6 +335,11 @@ export class Viewport {
     const lens = camera.userData.lens as Lens | null | undefined
     const post = camera.userData.post as PostSettings | null | undefined
     const fog = camera.userData.fog as MapFogJson | null | undefined
+    if (this.gpu) {
+      this.hideUnsupported()
+      this.renderer.render(this.scene, camera)
+      return
+    }
     if (lens || post || camera.userData.grade || fog) this.ensureComposer()
     if ((lens || post || camera.userData.grade || fog || this.bloomEnabled) && this.composer && this.renderPass && this.dofPass && this.bloomPass && this.gradePass) {
       this.renderPass.camera = camera
@@ -326,6 +366,27 @@ export class Viewport {
       this.renderer.render(this.scene, camera)
     }
   }
+
+  private stand: THREE.Material | null = null
+  /** WebGPU prototype: three's WebGPURenderer has no ShaderMaterial. Swap each for an invisible material (original kept in userData) every 10th frame. */
+  private hideUnsupported() {
+    if (this.gpuFrame++ % 10 !== 0) return
+    this.stand ??= new THREE.MeshBasicMaterial({ visible: false })
+    const swap = (m: THREE.Material) => ((m as THREE.ShaderMaterial).isShaderMaterial ? this.stand! : m)
+    this.scene.traverse((o) => {
+      const mesh = o as THREE.Mesh
+      if (!mesh.material) return
+      const was = mesh.material
+      const now = Array.isArray(was) ? was.map(swap) : swap(was)
+      if (Array.isArray(was) ? was.some((m, i) => m !== (now as THREE.Material[])[i]) : was !== now) {
+        mesh.userData.webglMaterial = was
+        mesh.material = now
+        this.hidden++
+      }
+    })
+  }
+  /** Meshes whose ShaderMaterial the WebGPU prototype swapped out (diagnostic). */
+  hidden = 0
 
   /** A map's own reflection source in place of the stand-in room; call after `setLighting('map')`. */
   setReflection(texture: THREE.Texture | null) {
@@ -524,7 +585,7 @@ export class Viewport {
     this.composer?.dispose()
     this.timer.dispose()
     this.renderer.dispose()
-    this.renderer.forceContextLoss()
+    ;(this.renderer as { forceContextLoss?: () => void }).forceContextLoss?.()
     this.renderer.domElement.remove()
   }
 }
