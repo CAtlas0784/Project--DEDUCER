@@ -277,10 +277,16 @@ public static class MaterialRules
         // Foliage "Lut" (M_Foliage with the static switch UseLut, see FoliageLutParams): the DA atlas holds lookup values,
         // not colours. Impostors (M_Impostor_Foliage) pack their atlas differently and are left alone.
         FoliageLutParams? foliageLut = null;
-        if (p.Switches.TryGetValue("UseLut", out var useLut) && useLut && HasParent("M_Foliage") && baseColor != null && layout == "nr" && orm == normal && Suffix(normal!) == "nr")
+        // Grass (M_Grass_Lut: Gen_Foliage_Grass_Lawn…) has the same CPDSpecies / LutNum parameters and per-placement float 5, always on;
+        // its packed map is "NR" or "NS" (same channels as far as known). Unverified against the compiled shader: assumed to use the same table.
+        var isGrassLut = HasParent("M_Grass_Lut");
+        var foliageLutOn = isGrassLut || (p.Switches.TryGetValue("UseLut", out var useLut) && useLut && HasParent("M_Foliage"));
+        if (foliageLutOn && baseColor != null && layout == "nr" && orm == normal && (Suffix(normal!) == "nr" || (isGrassLut && Suffix(normal!) == "ns")))
         {
-            var lutObject = p.ReferencedTextures.FirstOrDefault(t => t.Contains("ColorLUT", StringComparison.OrdinalIgnoreCase))
-                            ?? "/Game/ArtRes/Common/Textures/LUT/T_Foliage_ColorLUT2D.T_Foliage_ColorLUT2D";
+            // The grass material's own "LUT" parameter is T_SatMap_D, a landscape global colour map (world position, not a species table);
+            // the species rows (CPDSpecies 528.4, 952.4) index the shared foliage colour table.
+            var lutObject = p.ReferencedTextures.FirstOrDefault(t => t.Contains("ColorLUT", StringComparison.OrdinalIgnoreCase));
+            lutObject ??= "/Game/ArtRes/Common/Textures/LUT/T_Foliage_ColorLUT2D.T_Foliage_ColorLUT2D";
             if (file(lutObject) is { } lutFile)
             {
                 // CPDSpecies packs the first row (integer part) and the rows per slot (first decimal digit, 0 = blocks of 4).

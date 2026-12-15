@@ -53,7 +53,8 @@ fast interactive view; native Unreal is the exact final render and the reference
 | Q17 | Grade/fog/exposure of the previous cutscene leaked into the next until its lights loaded | 0.8.4.5 | Fixed (0 of 5 alternations) |
 | Q18 | Mind Palace spire looks flat and untextured in the new golden frame (placeholder material?); compare with the game | effects/materials | Open |
 | Q19 | Map lamps a shot hides were visible while the map streamed in (user: lamps back) | 0.8.4.5 | Fixed; unconfirmed against the user's own screenshot |
-| Q20 | Grass is neon purple/magenta (free camera, garden scene with a balustrade): foliage LUT species not applied to grass (per-instance data or other material?) | next | Agent working |
+| Q20 | Grass neon purple (Cut012_H, `SP_OW_Main` garden): `M_Grass_Lut` materials were not treated as foliage LUT | 0.8.5.1 | Fixed to teal-green; the colour rule is a guess (compiled shader not read), compare with the game |
+| Q23 | Per-instance species: the FastGeo reader keeps the first 16 floats of per-instance custom data (about 14 per instance, species at index 5), so one species per component; an instance attribute through reader, builder, `binary.ts`, `world.ts` is needed if species differ inside a component (unchecked) | next foliage work | Open |
 | Q21 | `Viewport.show` and the shader warm-up call `compileAsync` with a plain object, not a Scene (throws "reading 'test'" under WebGPURenderer); `renderer.info` resets per composer pass so WebGL draw counts read ~1 unless `autoReset` is off | in the WebGPU port | Open |
 | Q22 | Under WebGPURenderer only 174 of 1216 geometries of Cut020_H reach `renderer.info`: find why before the port continues (loader/culling/instancing path) | first step of the WebGPU port | Open |
 

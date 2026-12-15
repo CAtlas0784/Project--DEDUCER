@@ -176,7 +176,7 @@ export async function buildMaterial(info: MaterialInfo, textures: TextureStore):
   const emissiveColUniform = { value: new THREE.Vector4(emCol[0] ?? 1, emCol[1] ?? 0.5, emCol[2] ?? 0.1, Math.min(2.5, emCol[3] ?? 1)) }
   // Foliage LUT: x = LutNum, y = first row, z = rows per slot, w = 1 / LUT height. The NR texture (normal + mask) is the roughness map of this material.
   const foliage = info.foliageLut && lutTable && map && orm && material.roughnessMap === orm ? info.foliageLut : null
-  const lutRowUniform = { value: new THREE.Vector4(foliage?.lutNum ?? 1, foliage?.rowStart ?? 0, foliage?.rowsPerSlot ?? 4, 1 / 1024) }
+  const lutRowUniform = { value: new THREE.Vector4(foliage?.lutNum ?? 1, foliage?.rowStart ?? 0, foliage?.rowsPerSlot ?? 4, 1 / Math.max(1, (lutTable?.image as { height?: number } | undefined)?.height || 1024)) }
   if (foliage) material.userData.foliageLut = { row: lutRowUniform, placeholderSpecies: foliage.placeholderSpecies }
   const cameraFadeUniform = { value: cameraFade }
 
